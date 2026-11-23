@@ -1,0 +1,179 @@
+:root {
+  --bg-canvas: #f3f5f8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f8fafc;
+  --border-hairline: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --rail-bg: #0f172a;
+  --rail-bg-hover: #1e293b;
+  --rail-border: #1e293b;
+  --rail-text: #cbd5e1;
+  --rail-text-muted: #64748b;
+  --rail-active-accent: #38bdf8;
+
+  --brand-primary: #0f4c81;
+  --brand-hover: #1560a0;
+  --brand-soft: #eff6ff;
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+
+  --status-ok: #0d9488;
+  --status-warn: #d97706;
+  --status-danger: #dc2626;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 等宽数字对齐：让所有表格、KPI、耗时和行号拥有专业仪器级对齐感 */
+.ant-statistic-content-value,
+.ant-table-cell,
+.tabular-num {
+  font-variant-numeric: tabular-nums;
+}
+
+code, pre, .mono-text {
+  font-family: var(--font-mono);
+}
+
+/* 统一工作面容器：精密发丝边框替代厚重模糊阴影 */
+.page-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 20px 24px;
+}
+
+/* 顶部汇总指标带 */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+@media (max-width: 1100px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kpi-tile {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kpi-tile-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.kpi-tile-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-tile-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* 表格表头与行交互精细化 */
+.ant-table-wrapper .ant-table-thead > tr > th {
+  background: var(--bg-subtle) !important;
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+  font-size: 12px !important;
+  border-bottom: 1px solid var(--border-hairline) !important;
+}
+
+.ant-table-wrapper .ant-table-tbody > tr:hover > td {
+  background: #f8fafc !important;
+}
+
+/* 深色左侧控制栏菜单定制 */
+.dc-sider {
+  background: var(--rail-bg) !important;
+  border-right: 1px solid var(--rail-border);
+}
+
+.dc-sider .ant-layout-sider-trigger {
+  background: #0b1220 !important;
+  border-top: 1px solid var(--rail-border);
+  color: var(--rail-text) !important;
+}
+
+.dc-sider-menu.ant-menu-dark {
+  background: transparent !important;
+}
+
+.dc-sider-menu.ant-menu-dark .ant-menu-item-group-title {
+  color: var(--rail-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 14px 18px 6px;
+}
+
+.dc-sider-menu.ant-menu-dark .ant-menu-item {
+  margin: 2px 10px !important;
+  width: calc(100% - 20px) !important;
+  border-radius: 6px !important;
+  color: var(--rail-text) !important;
+  height: 38px !important;
+  line-height: 38px !important;
+}
+
+.dc-sider-menu.ant-menu-dark .ant-menu-item:hover {
+  background: var(--rail-bg-hover) !important;
+  color: #ffffff !important;
+}
+
+.dc-sider-menu.ant-menu-dark .ant-menu-item-selected {
+  background: rgba(56, 189, 248, 0.14) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--rail-active-accent);
+}
+
+/* 清晰可访问焦点环 */
+:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
+/* 尊重用户减弱动画偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

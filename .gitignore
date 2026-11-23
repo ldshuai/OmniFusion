@@ -1,0 +1,22 @@
+# IDE & 系统文件
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Java / Maven 构建产物（含 162MB fat jar）
+backend-core/target/
+
+# 前端依赖与构建产物
+frontend-web/node_modules/
+frontend-web/dist/
+
+# Python 缓存与虚拟环境
+python-engine/**/__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 本地环境变量文件
+.env
+*.env.local

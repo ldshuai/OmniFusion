@@ -1,0 +1,75 @@
+package com.datacollect.realtime;
+
+import com.datacollect.auth.AuthPrincipal;
+import com.datacollect.common.Result;
+import com.datacollect.etl.DagModels.DagDefinition;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/realtime")
+public class RealtimeController {
+    private final RealtimeOperatorRegistry operatorRegistry;
+    private final RealtimeJobManager jobManager;
+
+    public RealtimeController(RealtimeOperatorRegistry operatorRegistry, RealtimeJobManager jobManager) {
+        this.operatorRegistry = operatorRegistry;
+        this.jobManager = jobManager;
+    }
+
+    public record SaveJobReq(@NotBlank String name, DagDefinition dag) {}
+    public record SimulateReq(@NotBlank String jsonMessage, boolean sendViaKafka) {}
+
+    @GetMapping("/operators")
+    public Result<List<Map<String, Object>>> operators() {
+        return Result.ok(operatorRegistry.listGrouped());
+    }
+
+    @GetMapping("/jobs")
+    public Result<List<Map<String, Object>>> list() {
+        return Result.ok(jobManager.list());
+    }
+
+    @GetMapping("/jobs/{id}")
+    public Result<Map<String, Object>> get(@PathVariable Long id) {
+        return Result.ok(jobManager.getById(id));
+    }
+
+    @PostMapping("/jobs")
+    public Result<Map<String, Long>> create(@Valid @RequestBody SaveJobReq req, @AuthenticationPrincipal AuthPrincipal user) {
+        Long id = jobManager.create(req.name(), req.dag(), user != null ? user.userId() : null);
+        return Result.ok(Map.of("id", id));
+    }
+
+    @PutMapping("/jobs/{id}")
+    public Result<Void> update(@PathVariable Long id, @Valid @RequestBody SaveJobReq req) {
+        jobManager.update(id, req.name(), req.dag());
+        return Result.ok();
+    }
+
+    @DeleteMapping("/jobs/{id}")
+    public Result<Void> delete(@PathVariable Long id) {
+        jobManager.delete(id);
+        return Result.ok();
+    }
+
+    @PostMapping("/jobs/{id}/start")
+    public Result<Map<String, Object>> start(@PathVariable Long id) {
+        return Result.ok(jobManager.startJob(id));
+    }
+
+    @PostMapping("/jobs/{id}/stop")
+    public Result<Map<String, Object>> stop(@PathVariable Long id) {
+        return Result.ok(jobManager.stopJob(id));
+    }
+
+    @PostMapping("/jobs/{id}/simulate")
+    public Result<Map<String, Object>> simulate(@PathVariable Long id, @Valid @RequestBody SimulateReq req) {
+        return Result.ok(jobManager.simulateMessage(id, req.jsonMessage(), req.sendViaKafka()));
+    }
+}

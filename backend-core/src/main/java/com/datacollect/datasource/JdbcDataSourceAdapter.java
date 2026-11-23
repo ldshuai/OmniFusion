@@ -1,0 +1,278 @@
+package com.datacollect.datasource;
+
+import com.datacollect.common.BusinessException;
+import com.datacollect.common.PageResult;
+import org.springframework.stereotype.Component;
+
+import java.sql.*;
+import java.util.*;
+import java.util.regex.Pattern;
+
+@Component
+public class JdbcDataSourceAdapter implements DataSourceAdapter {
+    private static final Set<String> SUPPORTED = Set.of("POSTGRESQL", "MYSQL", "ORACLE", "DAMENG", "HIVE", "ICEBERG", "TRINO");
+    private static final Pattern SAFE_IDENT = Pattern.compile("^[a-zA-Z_][a-zA-Z0-9_$.]*$");
+
+    @Override
+    public boolean supports(String dsType) {
+        return dsType != null && SUPPORTED.contains(dsType.toUpperCase());
+    }
+
+    @Override
+    public String buildJdbcUrl(DataSourceConfigDto.ConnInfo info) {
+        String type = info.dsType().toUpperCase();
+        int port = info.port() != null ? info.port() : defaultPort(type);
+        String db = info.databaseName() != null ? info.databaseName() : "";
+        return switch (type) {
+            case "POSTGRESQL" -> String.format("jdbc:postgresql://%s:%d/%s", info.host(), port, db);
+            case "MYSQL" -> String.format("jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai", info.host(), port, db);
+            case "ORACLE" -> String.format("jdbc:oracle:thin:@//%s:%d/%s", info.host(), port, db);
+            case "DAMENG" -> String.format("jdbc:dm://%s:%d/%s", info.host(), port, db);
+            case "HIVE" -> String.format("jdbc:hive2://%s:%d/%s", info.host(), port, db);
+            case "ICEBERG", "TRINO" -> String.format("jdbc:trino://%s:%d/%s", info.host(), port, db);
+            default -> throw new BusinessException("不支持的 JDBC 数据源类型: " + type);
+        };
+    }
+
+    private int defaultPort(String type) {
+        return switch (type) {
+            case "POSTGRESQL" -> 5432;
+            case "MYSQL" -> 3306;
+            case "ORACLE" -> 1521;
+            case "DAMENG" -> 5236;
+            case "HIVE" -> 10000;
+            case "ICEBERG", "TRINO" -> 8080;
+            default -> 5432;
+        };
+    }
+
+    private String driverClassName(String type) {
+        return switch (type) {
+            case "POSTGRESQL" -> "org.postgresql.Driver";
+            case "MYSQL" -> "com.mysql.cj.jdbc.Driver";
+            case "ORACLE" -> "oracle.jdbc.OracleDriver";
+            case "DAMENG" -> "dm.jdbc.driver.DmDriver";
+            case "HIVE" -> "org.apache.hive.jdbc.HiveDriver";
+            case "ICEBERG", "TRINO" -> "io.trino.jdbc.TrinoDriver";
+            default -> throw new BusinessException("未知驱动类型: " + type);
+        };
+    }
+
+    private Connection openConnection(DataSourceConfigDto.ConnInfo info) throws SQLException {
+        String type = info.dsType().toUpperCase();
+        String driver = driverClassName(type);
+        try {
+            Class.forName(driver);
+        } catch (ClassNotFoundException e) {
+            throw new BusinessException("当前运行环境未加载 " + type + " 驱动 (" + driver + ")，请将对应 JDBC 驱动放入 lib 目录后重试");
+        }
+        DriverManager.setLoginTimeout(8);
+        return DriverManager.getConnection(buildJdbcUrl(info), info.username(), info.plainPassword());
+    }
+
+    private void validateIdent(String ident, String label) {
+        if (ident == null || !SAFE_IDENT.matcher(ident).matches()) {
+            throw new BusinessException("非法的" + label + "名称: " + ident);
+        }
+    }
+
+    @Override
+    public Map<String, Object> testConnection(DataSourceConfigDto.ConnInfo info) {
+        long start = System.currentTimeMillis();
+        try (Connection conn = openConnection(info)) {
+            DatabaseMetaData meta = conn.getMetaData();
+            long elapsed = System.currentTimeMillis() - start;
+            return Map.of(
+                    "success", true,
+                    "latencyMs", elapsed,
+                    "productName", meta.getDatabaseProductName(),
+                    "productVersion", meta.getDatabaseProductVersion(),
+                    "jdbcUrl", buildJdbcUrl(info)
+            );
+        } catch (Exception e) {
+            return Map.of(
+                    "success", false,
+                    "latencyMs", System.currentTimeMillis() - start,
+                    "message", e.getMessage() != null ? e.getMessage() : "连接失败",
+                    "jdbcUrl", buildJdbcUrl(info)
+            );
+        }
+    }
+
+    @Override
+    public List<String> listTables(DataSourceConfigDto.ConnInfo info) {
+        List<String> tables = new ArrayList<>();
+        try (Connection conn = openConnection(info)) {
+            DatabaseMetaData meta = conn.getMetaData();
+            String schema = "POSTGRESQL".equalsIgnoreCase(info.dsType()) ? "public" : null;
+            try (ResultSet rs = meta.getTables(conn.getCatalog(), schema, "%", new String[]{"TABLE", "VIEW"})) {
+                while (rs.next()) {
+                    tables.add(rs.getString("TABLE_NAME"));
+                }
+            }
+            Collections.sort(tables);
+            return tables;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("获取表列表失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public List<Map<String, Object>> getTableSchema(DataSourceConfigDto.ConnInfo info, String tableName) {
+        validateIdent(tableName, "表");
+        List<Map<String, Object>> cols = new ArrayList<>();
+        try (Connection conn = openConnection(info)) {
+            DatabaseMetaData meta = conn.getMetaData();
+            String schema = "POSTGRESQL".equalsIgnoreCase(info.dsType()) ? "public" : null;
+            try (ResultSet rs = meta.getColumns(conn.getCatalog(), schema, tableName, "%")) {
+                while (rs.next()) {
+                    Map<String, Object> col = new LinkedHashMap<>();
+                    col.put("name", rs.getString("COLUMN_NAME"));
+                    col.put("type", rs.getString("TYPE_NAME"));
+                    col.put("size", rs.getInt("COLUMN_SIZE"));
+                    col.put("nullable", rs.getInt("NULLABLE") == DatabaseMetaData.columnNullable);
+                    col.put("remarks", rs.getString("REMARKS"));
+                    cols.add(col);
+                }
+            }
+            return cols;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("获取表结构失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public PageResult<Map<String, Object>> queryTable(DataSourceConfigDto.ConnInfo info, DataSourceConfigDto.QueryRequest req) {
+        validateIdent(req.tableName(), "表");
+        StringBuilder where = new StringBuilder();
+        List<Object> args = new ArrayList<>();
+        if (req.filterColumn() != null && !req.filterColumn().isBlank() && req.filterValue() != null && !req.filterValue().isBlank()) {
+            validateIdent(req.filterColumn(), "过滤字段");
+            String op = req.filterOp() == null ? "LIKE" : req.filterOp().toUpperCase();
+            switch (op) {
+                case "EQ", "=" -> { where.append(" WHERE CAST(").append(req.filterColumn()).append(" AS TEXT) = ?"); args.add(req.filterValue()); }
+                case "NE", "!=" -> { where.append(" WHERE CAST(").append(req.filterColumn()).append(" AS TEXT) <> ?"); args.add(req.filterValue()); }
+                case "GT", ">" -> { where.append(" WHERE ").append(req.filterColumn()).append(" > ?"); args.add(parseNumberOrString(req.filterValue())); }
+                case "LT", "<" -> { where.append(" WHERE ").append(req.filterColumn()).append(" < ?"); args.add(parseNumberOrString(req.filterValue())); }
+                default -> { where.append(" WHERE CAST(").append(req.filterColumn()).append(" AS TEXT) LIKE ?"); args.add("%" + req.filterValue() + "%"); }
+            }
+        }
+
+        String countSql = "SELECT COUNT(*) FROM " + req.tableName() + where;
+        int offset = (req.safePage() - 1) * req.safeSize();
+        String dataSql = "SELECT * FROM " + req.tableName() + where + " LIMIT " + req.safeSize() + " OFFSET " + offset;
+
+        try (Connection conn = openConnection(info)) {
+            long total = 0;
+            try (PreparedStatement ps = conn.prepareStatement(countSql)) {
+                bindArgs(ps, args);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) total = rs.getLong(1);
+                }
+            }
+            List<Map<String, Object>> rows = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(dataSql)) {
+                bindArgs(ps, args);
+                try (ResultSet rs = ps.executeQuery()) {
+                    ResultSetMetaData md = rs.getMetaData();
+                    int colCount = md.getColumnCount();
+                    while (rs.next()) {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        for (int i = 1; i <= colCount; i++) {
+                            row.put(md.getColumnLabel(i), rs.getObject(i));
+                        }
+                        rows.add(row);
+                    }
+                }
+            }
+            return new PageResult<>(rows, total, req.safePage(), req.safeSize());
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("数据查询失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public Map<String, Object> statsTable(DataSourceConfigDto.ConnInfo info, String tableName) {
+        validateIdent(tableName, "表");
+        List<Map<String, Object>> schema = getTableSchema(info, tableName);
+        try (Connection conn = openConnection(info)) {
+            long rowCount = 0;
+            try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + tableName)) {
+                if (rs.next()) rowCount = rs.getLong(1);
+            }
+            List<Map<String, Object>> columnStats = new ArrayList<>();
+            for (Map<String, Object> col : schema) {
+                String colName = (String) col.get("name");
+                String colType = String.valueOf(col.get("type")).toUpperCase();
+                boolean numeric = colType.contains("INT") || colType.contains("NUM") || colType.contains("DEC")
+                        || colType.contains("FLOAT") || colType.contains("DOUBLE") || colType.contains("REAL");
+                Map<String, Object> stat = new LinkedHashMap<>();
+                stat.put("column", colName);
+                stat.put("type", colType);
+
+                String sql = numeric
+                        ? String.format("SELECT COUNT(*) - COUNT(%1$s) AS null_cnt, COUNT(DISTINCT %1$s) AS distinct_cnt, MIN(%1$s) AS min_val, MAX(%1$s) AS max_val, AVG(%1$s) AS avg_val FROM %2$s", colName, tableName)
+                        : String.format("SELECT COUNT(*) - COUNT(%1$s) AS null_cnt, COUNT(DISTINCT %1$s) AS distinct_cnt FROM %2$s", colName, tableName);
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+                    if (rs.next()) {
+                        stat.put("nullCount", rs.getLong("null_cnt"));
+                        stat.put("distinctCount", rs.getLong("distinct_cnt"));
+                        if (numeric) {
+                            stat.put("min", rs.getObject("min_val"));
+                            stat.put("max", rs.getObject("max_val"));
+                            stat.put("avg", rs.getObject("avg_val"));
+                        }
+                    }
+                }
+                columnStats.add(stat);
+            }
+            return Map.of("tableName", tableName, "rowCount", rowCount, "columnCount", schema.size(), "columns", columnStats);
+        } catch (Exception e) {
+            throw new BusinessException("表统计失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public Map<String, Object> executeSql(DataSourceConfigDto.ConnInfo info, String sql) {
+        try (Connection conn = openConnection(info); Statement st = conn.createStatement()) {
+            boolean hasResultSet = st.execute(sql);
+            if (hasResultSet) {
+                List<Map<String, Object>> rows = new ArrayList<>();
+                try (ResultSet rs = st.getResultSet()) {
+                    ResultSetMetaData md = rs.getMetaData();
+                    int c = md.getColumnCount();
+                    while (rs.next()) {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        for (int i = 1; i <= c; i++) row.put(md.getColumnLabel(i), rs.getObject(i));
+                        rows.add(row);
+                    }
+                }
+                return Map.of("type", "QUERY", "rows", rows, "count", rows.size());
+            } else {
+                return Map.of("type", "UPDATE", "affectedRows", st.getUpdateCount());
+            }
+        } catch (Exception e) {
+            throw new BusinessException("SQL 执行失败: " + e.getMessage());
+        }
+    }
+
+    private Object parseNumberOrString(String v) {
+        try {
+            return Double.parseDouble(v);
+        } catch (NumberFormatException e) {
+            return v;
+        }
+    }
+
+    private void bindArgs(PreparedStatement ps, List<Object> args) throws SQLException {
+        for (int i = 0; i < args.size(); i++) {
+            ps.setObject(i + 1, args.get(i));
+        }
+    }
+}
