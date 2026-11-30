@@ -25,8 +25,8 @@ public class DataSourceController {
     }
 
     @GetMapping("/api/datasources")
-    public Result<List<Map<String, Object>>> list() {
-        return Result.ok(dataSourceService.list());
+    public Result<List<Map<String, Object>>> list(@RequestParam(required = false) String category) {
+        return Result.ok(dataSourceService.list(category));
     }
 
     @PostMapping("/api/datasources")

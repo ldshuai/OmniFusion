@@ -7,9 +7,16 @@ import com.datacollect.common.CryptoService;
 import com.datacollect.datasource.DataSourceConfigDto;
 import com.datacollect.datasource.DataSourceService;
 import com.datacollect.datasource.FileResourceService;
+import com.datacollect.message.MessageService;
+import com.datacollect.quality.engine.DqRuleCompiler;
+import com.datacollect.quality.engine.DqSqlDialect;
+import com.datacollect.quality.engine.SqlPushdownEngine;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedReader;
@@ -36,10 +43,20 @@ public class DuckDbEtlEngine {
     private final ObjectMapper objectMapper;
     private final String pythonServiceUrl;
     private final String internalToken;
+    private JdbcTemplate jdbc;
+    private SqlPushdownEngine sqlPushdownEngine;
+    private MessageService messageService;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+
+    @Autowired(required = false)
+    public void setQualityDependencies(JdbcTemplate jdbc, SqlPushdownEngine sqlPushdownEngine, MessageService messageService) {
+        this.jdbc = jdbc;
+        this.sqlPushdownEngine = sqlPushdownEngine;
+        this.messageService = messageService;
+    }
 
     public DuckDbEtlEngine(
             DagValidator validator,
@@ -476,8 +493,150 @@ public class DuckDbEtlEngine {
                 log.append("Java 脚本节点透传执行完成\n");
                 execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
             }
+            case "quality_gate" -> executeQualityGate(duck, in0, outTable, p, dryRun, log);
             default -> throw new BusinessException("未实现的算子执行器: " + key);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void executeQualityGate(Connection duck, String in0, String outTable,
+                                    Map<String, Object> p, boolean dryRun, StringBuilder log) throws Exception {
+        long t0 = System.currentTimeMillis();
+        Long planId = p.get("planId") != null && !p.get("planId").toString().isBlank() ? asLong(p.get("planId")) : null;
+        double scoreThreshold = asDouble(p.get("scoreThreshold"), 95.0);
+        String failAction = asStr(p.get("failAction"), "BLOCK").toUpperCase(Locale.ROOT);
+        String inlineJson = asStr(p.get("inlineRulesJson"), "");
+
+        List<SqlPushdownEngine.CheckItemSpec> specs = new ArrayList<>();
+        if (planId != null && jdbc != null) {
+            List<Map<String, Object>> planRows = jdbc.queryForList("SELECT * FROM dq_plan WHERE id = ?", planId);
+            if (planRows.isEmpty()) throw new BusinessException("质量门禁引用的方案不存在: " + planId);
+            Map<String, Object> plan = planRows.get(0);
+            List<Map<String, Object>> items = objectMapper.readValue(plan.get("items_json").toString(), new TypeReference<>() {});
+            int idx = 0;
+            for (Map<String, Object> item : items) {
+                Long ruleId = asLong(item.get("ruleId"));
+                List<Map<String, Object>> rRows = jdbc.queryForList("SELECT * FROM dq_rule WHERE id = ?", ruleId);
+                if (rRows.isEmpty()) continue;
+                Map<String, Object> rule = rRows.get(0);
+                Map<String, Object> cfg = rule.get("config_json") == null ? Map.of()
+                        : objectMapper.readValue(rule.get("config_json").toString(), new TypeReference<>() {});
+                double mostly = rule.get("mostly") != null ? ((Number) rule.get("mostly")).doubleValue() : 1.0;
+                double alertTh = rule.get("alert_threshold") != null ? ((Number) rule.get("alert_threshold")).doubleValue() : 5.0;
+                String sev = rule.get("severity") != null ? rule.get("severity").toString() : "WARN";
+                String level = rule.get("rule_level") != null ? rule.get("rule_level").toString() : "COLUMN";
+                specs.add(new SqlPushdownEngine.CheckItemSpec(
+                        idx++, 0L, in0, asStr(item.get("pkColumn"), "id"), asStr(item.get("columnName")),
+                        ruleId, asStr(rule.get("name")), asStr(rule.get("rule_type")).toUpperCase(Locale.ROOT),
+                        level, sev, mostly, alertTh, asDouble(item.get("weight"), 10.0), cfg));
+            }
+        } else if (!inlineJson.isBlank() && !"[]".equals(inlineJson.trim())) {
+            List<Map<String, Object>> inlineItems = objectMapper.readValue(inlineJson, new TypeReference<>() {});
+            int idx = 0;
+            for (Map<String, Object> it : inlineItems) {
+                Map<String, Object> cfg = it.get("config") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                String rt = asStr(it.get("ruleType"), "NOT_NULL").toUpperCase(Locale.ROOT);
+                specs.add(new SqlPushdownEngine.CheckItemSpec(
+                        idx++, 0L, in0, asStr(it.get("pkColumn"), "id"), asStr(it.get("columnName")),
+                        0L, asStr(it.get("ruleName"), rt), rt, "COLUMN",
+                        asStr(it.get("severity"), "WARN"),
+                        asDouble(it.get("mostly"), 1.0),
+                        asDouble(it.get("alertThreshold"), 5.0),
+                        asDouble(it.get("weight"), 10.0), cfg));
+            }
+        }
+
+        if (specs.isEmpty()) {
+            log.append("质量门禁未配置任何规则，直接放行数据\n");
+            execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
+            return;
+        }
+
+        SqlPushdownEngine engine = this.sqlPushdownEngine != null ? this.sqlPushdownEngine : new SqlPushdownEngine(dataSourceService);
+        List<SqlPushdownEngine.CheckItemOutcome> outcomes = engine.executeInDuckDb(duck, in0, specs, 200);
+
+        double weightedPass = 0.0, totalWeight = 0.0;
+        long totalRows = 0, totalErrors = 0;
+        boolean hasCriticalFail = false;
+        List<Map<String, Object>> details = new ArrayList<>();
+        for (SqlPushdownEngine.CheckItemOutcome o : outcomes) {
+            totalRows = Math.max(totalRows, o.totalRows());
+            totalErrors += o.errorRows();
+            weightedPass += o.passRate() * o.spec().weight();
+            totalWeight += o.spec().weight();
+            if (!o.passed() && "CRITICAL".equalsIgnoreCase(o.spec().severity())) {
+                hasCriticalFail = true;
+            }
+            details.add(Map.of(
+                    "columnName", o.spec().columnName() == null ? "" : o.spec().columnName(),
+                    "ruleName", o.spec().ruleName(),
+                    "ruleType", o.spec().ruleType(),
+                    "passRate", o.passRate(),
+                    "errorRows", o.errorRows(),
+                    "passed", o.passed(),
+                    "message", o.message()
+            ));
+            log.append(String.format("  - 规则[%s](%s): 通过率 %.2f%%, 异常 %d 行 — %s\n",
+                    o.spec().ruleName(), o.spec().ruleType(), o.passRate(), o.errorRows(), o.message()));
+        }
+
+        double totalScore = totalWeight == 0 ? 100.0 : Math.round((weightedPass / totalWeight) * 100.0) / 100.0;
+        boolean gatePassed = totalScore >= scoreThreshold && !hasCriticalFail;
+        log.append(String.format("质量门禁综合评分: %.2f（阈值 %.2f，策略 %s，结果: %s）\n",
+                totalScore, scoreThreshold, failAction, gatePassed ? "通过" : "未通过"));
+
+        if (planId != null && jdbc != null && !dryRun) {
+            try {
+                jdbc.update(
+                        "INSERT INTO dq_report (plan_id, total_score, total_rows, error_rows, details_json, status, trigger_type, duration_ms) " +
+                        "VALUES (?, ?, ?, ?, CAST(? AS JSONB), ?, 'ETL_GATE', ?)",
+                        planId, totalScore, totalRows, totalErrors, objectMapper.writeValueAsString(details),
+                        gatePassed ? "SUCCESS" : "PARTIAL", System.currentTimeMillis() - t0);
+            } catch (Exception ignored) {
+            }
+        }
+
+        if ("QUARANTINE".equals(failAction)) {
+            List<String> badPreds = new ArrayList<>();
+            for (SqlPushdownEngine.CheckItemSpec s : specs) {
+                if (DqRuleCompiler.isSinglePassRowRule(s.ruleType())) {
+                    badPreds.add("(" + DqRuleCompiler.buildViolationPredicate(DqSqlDialect.DUCKDB, s.ruleType(), s.columnName(), s.config()) + ")");
+                }
+            }
+            if (badPreds.isEmpty()) {
+                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
+            } else {
+                String anyBad = String.join(" OR ", badPreds);
+                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + " WHERE NOT (" + anyBad + ")");
+                String qTable = outTable + "_quarantine";
+                execSql(duck, "CREATE TABLE " + qTable + " AS SELECT * FROM " + in0 + " WHERE " + anyBad);
+                long badCount = countRows(duck, qTable);
+                long goodCount = countRows(duck, outTable);
+                log.append(String.format("隔离模式分流完成：合规放行 %d 行，隔离异常 %d 行\n", goodCount, badCount));
+                Long qDsId = p.get("quarantineDatasourceId") != null && !p.get("quarantineDatasourceId").toString().isBlank()
+                        ? asLong(p.get("quarantineDatasourceId")) : null;
+                String qTarget = asStr(p.get("quarantineTable"));
+                if (!dryRun && badCount > 0 && qDsId != null && !qTarget.isBlank()) {
+                    List<Map<String, Object>> badRows = readRows(duck, qTable, 5000);
+                    writeToTargetDataSource(qDsId, qTarget, "APPEND", badRows);
+                    log.append("已将 ").append(badRows.size()).append(" 行异常数据写入隔离表 ").append(qTarget).append("\n");
+                }
+            }
+            return;
+        }
+
+        if (!gatePassed) {
+            if (messageService != null && !dryRun) {
+                messageService.send(1L, "QUALITY_ALERT", "WARN",
+                        "ETL 质量门禁触发 (" + failAction + "): 评分 " + totalScore,
+                        "综合评分 " + totalScore + " 低于阈值 " + scoreThreshold + "，共检出 " + totalErrors + " 条异常",
+                        "ETL_GATE", planId != null ? planId : 0L);
+            }
+            if ("BLOCK".equals(failAction)) {
+                throw new BusinessException(String.format("质量门禁阻断：综合评分 %.2f 低于阈值 %.2f（或存在严重规则违规）", totalScore, scoreThreshold));
+            }
+        }
+        execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
     }
 
     private void writeToTargetDataSource(Long dsId, String targetTable, String writeMode, List<Map<String, Object>> rows) {

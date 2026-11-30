@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>多源数据采集与治理平台 — 10分钟端到端演示PPT</title>
+<style>
+  :root {
+    --bg-deep: #060d1f;
+    --bg-card: #0d1a35;
+    --bg-card-2: #122448;
+    --border: rgba(96, 165, 250, 0.25);
+    --accent: #3b82f6;
+    --accent-2: #38bdf8;
+    --text-main: #f1f5f9;
+    --text-sub: #94a3b8;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    background: radial-gradient(circle at 15% 15%, #10254c 0%, var(--bg-deep) 70%);
+    color: var(--text-main);
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .deck-stage {
+    flex: 1;
+    position: relative;
+    padding: 24px 38px 12px;
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+  }
+  .slide {
+    display: none;
+    width: 100%;
+    max-width: 1520px;
+    background: rgba(13, 26, 53, 0.86);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 26px 34px 20px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .slide.active { display: flex; }
+  .slide-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    padding-bottom: 10px;
+  }
+  .header-left, .header-right { display: flex; align-items: center; gap: 10px; }
+  .act-badge {
+    background: linear-gradient(135deg, #2563eb, #0284c7);
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 4px 12px;
+    border-radius: 999px;
+    letter-spacing: 0.5px;
+  }
+  .route-pill, .time-pill, .page-pill {
+    background: rgba(15, 23, 42, 0.75);
+    border: 1px solid var(--border);
+    color: #bae6fd;
+    font-size: 12px;
+    padding: 3px 11px;
+    border-radius: 999px;
+  }
+  .time-pill { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); }
+  .slide-title-block h1 {
+    font-size: 28px;
+    font-weight: 750;
+    color: #ffffff;
+    letter-spacing: 0.3px;
+    margin-bottom: 5px;
+  }
+  .slide-title-block .subtitle {
+    font-size: 15px;
+    color: var(--accent-2);
+    font-weight: 500;
+  }
+  .slide-body {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1.12fr 0.88fr;
+    gap: 24px;
+    align-items: center;
+    min-height: 0;
+  }
+  .col-left {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+    height: 100%;
+  }
+  .bullet-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .bullet-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    background: rgba(18, 36, 72, 0.65);
+    border: 1px solid rgba(96, 165, 250, 0.18);
+    padding: 11px 14px;
+    border-radius: 10px;
+    font-size: 14.2px;
+    line-height: 1.52;
+    color: #e2e8f0;
+  }
+  .bullet-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent-2);
+    margin-top: 7px;
+    flex-shrink: 0;
+    box-shadow: 0 0 8px var(--accent-2);
+  }
+  .metrics-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+  .metric-card {
+    background: linear-gradient(180deg, rgba(30, 58, 138, 0.45), rgba(15, 23, 42, 0.75));
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    border-radius: 10px;
+    padding: 10px 12px;
+    text-align: center;
+  }
+  .metric-val {
+    font-size: 17px;
+    font-weight: 750;
+    color: #38bdf8;
+    margin-bottom: 3px;
+  }
+  .metric-lbl {
+    font-size: 11.5px;
+    color: var(--text-sub);
+  }
+  .col-right {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .shot-frame {
+    width: 100%;
+    background: #050b18;
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  }
+  .shot-bar {
+    height: 28px;
+    background: #0f1e3d;
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+    gap: 6px;
+    border-bottom: 1px solid rgba(96, 165, 250, 0.2);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; }
+  .dot.red { background: #f87171; }
+  .dot.yellow { background: #fbbf24; }
+  .dot.green { background: #4ade80; }
+  .shot-caption { margin-left: 8px; font-size: 11.5px; color: #94a3b8; }
+  .shot-frame img {
+    width: 100%;
+    max-height: 330px;
+    object-fit: cover;
+    display: block;
+  }
+  .speaker-box {
+    background: rgba(7, 16, 33, 0.92);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    border-radius: 10px;
+    padding: 10px 15px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  body.hide-notes .speaker-box { display: none; }
+  .speaker-tag {
+    background: rgba(251, 191, 36, 0.16);
+    color: #fde047;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .speaker-text {
+    font-size: 13.2px;
+    line-height: 1.55;
+    color: #fef9c3;
+  }
+  .control-bar {
+    height: 48px;
+    padding: 0 38px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(6, 13, 31, 0.9);
+    border-top: 1px solid rgba(148, 163, 184, 0.15);
+  }
+  .tl-dots { display: flex; gap: 6px; }
+  .tl-dot {
+    background: rgba(30, 41, 59, 0.9);
+    border: 1px solid var(--border);
+    color: #94a3b8;
+    font-size: 11.5px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .tl-dot.active {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 700;
+  }
+  .nav-btns { display: flex; gap: 8px; align-items: center; }
+  .nav-btn {
+    background: rgba(30, 58, 138, 0.6);
+    border: 1px solid var(--border);
+    color: #e2e8f0;
+    font-size: 12px;
+    padding: 5px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .nav-btn:hover { background: var(--accent); color: #fff; }
+</style>
+</head>
+<body>
+  <main class="deck-stage">
+    
+        <section class="slide active" data-index="0">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">开场 · 核心主线</span>
+              <span class="route-pill">平台登录与全局工作台</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 0:00 - 0:40 (40s)</span>
+              <span class="page-pill">1 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>多源数据采集与治理平台</h1>
+            <p class="subtitle">从原始异构数据到高可信数据资产服务的 10 分钟端到端实战演示</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>贯穿全场的一条数据主线：以「核心订单与区域运营数据 (demo_orders)」全生命周期为主轴</span></li>
+<li><span class="bullet-dot"></span><span>打破工具割裂：引接 → 整编/流/爬 → 填报 → 下推质检与整改 → 资产血缘与安全网关 → 自助门户消费</span></li>
+<li><span class="bullet-dot"></span><span>技术底座亮点：零新增外部重型中间件 · 4 大关系型方言单趟 SQL 下推 · 国密 SM4 与 HMAC 防重放签名</span></li>
+<li><span class="bullet-dot"></span><span>纯内网离线就绪：单套 Docker Compose 一键交付，兼具高性能计算与企业级数据安全治理</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">6 大核心域</div><div class="metric-lbl">采·流·爬·填·质·服</div></div>
+<div class="metric-card"><div class="metric-val">20+3 类</div><div class="metric-lbl">SQL下推与动态漂移断言</div></div>
+<div class="metric-card"><div class="metric-val">9 步管线</div><div class="metric-lbl">轻量内置安全 API 网关</div></div>
+<div class="metric-card"><div class="metric-val">10 分钟</div><div class="metric-lbl">一条数据全链路通关</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 平台登录与全局工作台</span>
+                </div>
+                <img src="images/screenshots/p1_01_datasources.png" alt="多源数据采集与治理平台" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">各位领导、专家好！今天用 10 分钟时间，为大家完整演示多源数据采集与治理平台。传统数据工具往往各模块割裂：采集归采集、质检归质检、API 开放又要另搭一套网关。今天我们的演示不按零散菜单罗列，而是用一条真实的业务数据主线——「核心订单与区域运营数据 (demo_orders)」，带大家看它如何从源端引接进入平台，经历离线、实时、爬虫、填报四路汇聚，再通过下推式质量检测与在线整改拿到健康通行证，最终封装为带动态脱敏、带血缘、带签名限流的数据产品，在数据门户完成自助订阅与消费闭环。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="1">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">全景 · 六幕闭环</span>
+              <span class="route-pill">全链路数据流转契约</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 0:40 - 1:30 (50s)</span>
+              <span class="page-pill">2 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>一张订单表的“六幕通关之旅”</h1>
+            <p class="subtitle">环环相扣的数据增值链：每一幕的输出都是下一幕的输入</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>第一幕【多源引接】→ 纳管 PG / MySQL / Oracle / 达梦 / Kafka 与 MinIO 非结构化凭证文件</span></li>
+<li><span class="bullet-dot"></span><span>第二幕【多路采整】→ 离线可视化 ETL (8类算子 + quality_gate) + 实时流 Schema 自适应 + 零代码爬虫</span></li>
+<li><span class="bullet-dot"></span><span>第三幕【填报补录】→ 业务一线在线/离线 Excel 填报 → 三级校验与审核员审批 → 合流写入主表</span></li>
+<li><span class="bullet-dot"></span><span>第四幕【质量治理】→ 一键画像推荐 → 单趟 SQL 下推质检 (20+3类) → 参数化预校验在线回写整改</span></li>
+<li><span class="bullet-dot"></span><span>第五幕【服务开发】→ 一键扫描建档与敏感分级 → 自动表级血缘图谱 → 向导/SQL 双模式 API 与 9 步网关</span></li>
+<li><span class="bullet-dot"></span><span>第六幕【门户消费】→ 看质量分选产品 → 应用订阅审批 → 多格式同步/异步导出与 Quartz 增量推送 → ECharts 监控</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">第一~三幕</div><div class="metric-lbl">多源汇聚与协同补录</div></div>
+<div class="metric-card"><div class="metric-val">第四幕</div><div class="metric-lbl">下推质检与整改闭环</div></div>
+<div class="metric-card"><div class="metric-val">第五幕</div><div class="metric-lbl">资产血缘与网关封装</div></div>
+<div class="metric-card"><div class="metric-val">第六幕</div><div class="metric-lbl">门户订阅与可观测运维</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 全链路数据流转契约</span>
+                </div>
+                <img src="images/screenshots/p1_03_etl.png" alt="一张订单表的“六幕通关之旅”" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">请看这张全景主线图。整场演示围绕同一张核心业务表 demo_orders 展开六个环节：第一步先把底层数据库、实时队列和 MinIO 文件仓连上来；第二步通过离线 ETL、实时流和网络爬虫把多路数据汇聚成标准表；第三步针对系统外缺失的线下记录，用填报模块补齐并审核入库；第四步我们对这张表做全量 SQL 下推质检和异常在线整改；第五步在数据质量达标后，一键扫描建档、自动生成上下游血缘，并封装成带动态脱敏和防重放签名的标准 API；最后第六步发布到数据门户，由消费方申请订阅、导出 Excel 或定时增量推送，并在监控大盘实时观测 P95 耗时。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="2">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第一幕 · 多源引接</span>
+              <span class="route-pill">数据源管理 (/datasources) · 非结构化文件 (/files)</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 1:30 - 2:20 (50s)</span>
+              <span class="page-pill">3 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第一幕：多源异构数据引接与对象存储底座</h1>
+            <p class="subtitle">统一打通关系型库、数仓、实时流通道与非结构化文件资产</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>多源异构统一连接：支持 PostgreSQL、MySQL、Oracle、达梦 (DAMENG)、Hive/Iceberg 及 Kafka/RabbitMQ/WebSocket</span></li>
+<li><span class="bullet-dot"></span><span>国密级凭据安全：数据源连接密码全程采用国密 SM4 对称加密落库，杜绝明文泄漏</span></li>
+<li><span class="bullet-dot"></span><span>秒级探活与在线探查：一键连接测试返回真实握手耗时与版本；支持在线表结构浏览、条件过滤与极值统计</span></li>
+<li><span class="bullet-dot"></span><span>MinIO 非结构化文件仓：集中托管 CSV/Excel/JSON/音视频与文档，支撑离线采集导入与大文件异步导出</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">7+ 种</div><div class="metric-lbl">关系库与数仓驱动</div></div>
+<div class="metric-card"><div class="metric-val">3 类</div><div class="metric-lbl">实时消息流协议</div></div>
+<div class="metric-card"><div class="metric-val">SM4 国密</div><div class="metric-lbl">连接凭据加密存储</div></div>
+<div class="metric-card"><div class="metric-val">MinIO</div><div class="metric-lbl">非结构化对象底座</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据源管理 (/datasources) · 非结构化文件 (/files)</span>
+                </div>
+                <img src="images/screenshots/p1_01_datasources.png" alt="第一幕：多源异构数据引接与对象存储底座" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">第一幕我们来到「数据源管理」与「非结构化文件」。平台首先解决了异构数据源的安全纳管：无论是主流的 PostgreSQL、MySQL、Oracle，还是国产达梦数据库，以及 Kafka 实时流通道，都可以在这里一键配置，密码底层自动使用国密 SM4 加密存储。点击测试连接即可实时探测延迟，并直接在线浏览源表结构与字段统计。配套的「非结构化文件」模块基于 MinIO 托管了各类离线 Excel、CSV 与附件。底座打通后，我们进入第二幕——把分散的数据采进来、洗干净。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="3">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第二幕(上) · 离线整编</span>
+              <span class="route-pill">数据采集与整编 (/pipelines?mode=etl)</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 2:20 - 3:20 (60s)</span>
+              <span class="page-pill">4 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第二幕(上)：可视化离线 ETL 整编与质量门禁</h1>
+            <p class="subtitle">VueFlow 拖拽画布 + 8 大类算子体系 + DuckDB 内存引擎 + 内置质量门禁</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>图形化拖拽编排：支持一键自动拓扑排版、DAG 环路参数校验、单节点数据预览，报错信息精确到具体算子</span></li>
+<li><span class="bullet-dot"></span><span>8 大类算子全覆盖：输入输出、转换 (JOIN/行列互转/JSON)、聚合 (中位数/标准差)、清洗、日期、安全 (SM2/SM4/脱敏)、数值、脚本</span></li>
+<li><span class="bullet-dot"></span><span>内置 quality_gate 质量门禁：在 ETL 中间表直接运行 SQL 质量断言，支持 BLOCK (阻断)、WARN (告警)、QUARANTINE (脏数据隔离入整改)</span></li>
+<li><span class="bullet-dot"></span><span>多策略任务调度：支持手动触发、指定时间与 Quartz Cron 周期调度，节点级读写行数与耗时日志全程可追溯、可重跑</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">8 大类</div><div class="metric-lbl">可视化整编算子库</div></div>
+<div class="metric-card"><div class="metric-val">DuckDB</div><div class="metric-lbl">内嵌高速内存引擎</div></div>
+<div class="metric-card"><div class="metric-val">3 种门禁</div><div class="metric-lbl">阻断 / 告警 / 隔离</div></div>
+<div class="metric-card"><div class="metric-val">节点级</div><div class="metric-lbl">运行日志与一键重跑</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据采集与整编 (/pipelines?mode=etl)</span>
+                </div>
+                <img src="images/screenshots/p1_03_etl.png" alt="第二幕(上)：可视化离线 ETL 整编与质量门禁" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">第二幕上半场是「离线可视化数据整编」。数据工程师只需在画布上拖拉拽，即可组合输入输出、转换、聚合、清洗、日期、国密安全等 8 大类算子，底层基于内嵌 DuckDB 引擎做高速内存加工。特别值得一提的是，我们在整编画布中直接植入了 quality_gate 质量门禁算子：订单数据在写入目标表前先过门禁，一旦违规率超标可以立即阻断下游或者把脏数据隔离到整改台，真正做到脏数据不出流水线。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="4">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第二幕(下) · 流与爬虫</span>
+              <span class="route-pill">数据采集与整编 (/pipelines?mode=realtime &amp; spider)</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 3:20 - 4:10 (50s)</span>
+              <span class="page-pill">5 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第二幕(下)：实时流 Schema 自适应接入与零代码爬虫</h1>
+            <p class="subtitle">流批一体实时清洗分发 + 外部公开网页/API 可视化抓取补充</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>多协议实时流接入：图形化编排 Kafka、RabbitMQ、WebSocket 实时流任务，内置流式过滤、JSON 提取、拆分与扁平化算子</span></li>
+<li><span class="bullet-dot"></span><span>动态表输出 (Schema 自适应)：自动识别实时 JSON 报文中的新增键，动态在目标关系表创建对应物理列，零停机应对上游变更</span></li>
+<li><span class="bullet-dot"></span><span>零代码可视化爬虫编排：拖拽开始、爬取、变量、循环、条件、SQL 与输出节点，支持流程嵌套与循环抓取</span></li>
+<li><span class="bullet-dot"></span><span>多提取器与反爬优化：支持 CSS 选择器、XPath、正则、JsonPath；内置代理池、请求延迟、超时重试与 URL 自动去重</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">Schema 自适应</div><div class="metric-lbl">动态表输出自动扩列</div></div>
+<div class="metric-card"><div class="metric-val">4 种提取器</div><div class="metric-lbl">CSS/XPath/正则/JsonPath</div></div>
+<div class="metric-card"><div class="metric-val">零代码</div><div class="metric-lbl">循环与条件可视化爬虫</div></div>
+<div class="metric-card"><div class="metric-val">流批一体</div><div class="metric-lbl">汇入同一订单主表</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据采集与整编 (/pipelines?mode=realtime &amp; spider)</span>
+                </div>
+                <img src="images/screenshots/p1_04_realtime.png" alt="第二幕(下)：实时流 Schema 自适应接入与零代码爬虫" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">除了 T+1 离线整编，实时订单流和外部互联网数据怎么进仓？切到同一个工作台的「实时流」和「网络爬虫」视图。在实时流画布中，我们对接 Kafka 实时消费订单报文，经过 JSON 扁平化清洗后直接分发入库；它支持动态表输出，当上游 JSON 新增字段时能自动在目标表建列，不会因为字段变更导致流任务中断。而在爬虫画布中，通过拖拽抓取、XPath/JsonPath 提取、循环和 SQL 输出节点，无需写一行代码就能把外部公开数据定时抓回本地库。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="5">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第三幕 · 数据填报</span>
+              <span class="route-pill">数据填报采集 (/form)</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 4:10 - 5:00 (50s)</span>
+              <span class="page-pill">6 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第三幕：数据填报采集 — 打通人工补录“最后一公里”</h1>
+            <p class="subtitle">数据源逆向生成/手动拖拽设计 + 在线/离线双轨填报 + 审核把关入库</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>双模式模板设计：数据源模式自动读取 demo_orders 表结构生成表单；手动模式支持文本、数字、下拉、富文本、表格、经纬度拖拽排版</span></li>
+<li><span class="bullet-dot"></span><span>在线 + 离线双轨采集：支持导出标准 Excel / HTML 离线模板 → 无网环境录入 → 网络恢复后批量导入（带实时进度条）</span></li>
+<li><span class="bullet-dot"></span><span>三级校验与异常导出：格式校验（日期/数字）、完整性校验（必填）、逻辑校验（字段关联）；导入异常精准到行号与原因并支持导出</span></li>
+<li><span class="bullet-dot"></span><span>任务下发与审核闭环：按指派人与截止时间下发任务，审核员 (AUDITOR) 审批通过后方才正式写入目标业务表；配套日/周/月/季/年统计</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">双模式</div><div class="metric-lbl">逆向建表 + 拖拽设计</div></div>
+<div class="metric-card"><div class="metric-val">Excel/HTML</div><div class="metric-lbl">离线模板导出与导入</div></div>
+<div class="metric-card"><div class="metric-val">行级定位</div><div class="metric-lbl">导入异常明细可导出</div></div>
+<div class="metric-card"><div class="metric-val">审核入库</div><div class="metric-lbl">保障人工源头数据质量</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据填报采集 (/form)</span>
+                </div>
+                <img src="images/screenshots/p1_06_form.png" alt="第三幕：数据填报采集 — 打通人工补录“最后一公里”" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">自动采集解决了 90% 的数据来源，但业务现场总有 10% 的数据在一线人员手里。第三幕我们看「数据填报采集」。我们可以直接读取目标表结构一键生成填报模板，也可以拖拽富文本、经纬度等高级组件，并一键导出 Excel 离线模板。一线人员无论是在线填报还是离线批量导入 Excel，系统都会做格式、完整性和跨字段逻辑校验；异常行会精准定位到行号和原因供下载修正。所有填报数据必须经过审核员审批通过后才正式合流进业务表。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="6">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第四幕(上) · 下推质检</span>
+              <span class="route-pill">数据质量管理 (/quality)</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 5:00 - 6:00 (60s)</span>
+              <span class="page-pill">7 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第四幕(上)：一键智能画像与 4 方言单趟 SQL 下推质检</h1>
+            <p class="subtitle">突破内存拉取上限，20 类静态规则 + 3 类时序动态漂移断言一次扫表完成</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>一键数据画像与规则推荐 (AutoProfiler)：全表统计 + 500 行样本正则识别，自动推荐唯一、非空、区间、枚举、正则、新鲜度等初始方案</span></li>
+<li><span class="bullet-dot"></span><span>两阶段单趟 SQL 下推 (SqlPushdownEngine)：将同表多条规则合并为单条 SELECT COUNT(*), SUM(CASE...) 聚合 SQL 下推源库，10 万行 &lt; 3 秒</span></li>
+<li><span class="bullet-dot"></span><span>4 大关系型方言原生适配 (DqSqlDialect)：统一适配 PostgreSQL、MySQL、Oracle、达梦的正则、分位数、标准差与限量采样语法</span></li>
+<li><span class="bullet-dot"></span><span>20 + 3 类企业级断言全集：覆盖行级(8类)、跨列与外键参照/只读SQL沙箱(5类)、Schema防漂移与统计时效(7类)，以及行数波动 / 3σ / PSI 漂移(3类)</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">单趟 SQL</div><div class="metric-lbl">多规则合并一次扫表</div></div>
+<div class="metric-card"><div class="metric-val">4 大方言</div><div class="metric-lbl">PG/MySQL/Oracle/达梦</div></div>
+<div class="metric-card"><div class="metric-val">20 类</div><div class="metric-lbl">行级/跨列/Schema/统计</div></div>
+<div class="metric-card"><div class="metric-val">3 类漂移</div><div class="metric-lbl">环比波动 / 3σ / PSI</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据质量管理 (/quality)</span>
+                </div>
+                <img src="images/screenshots/p1_08_quality.png" alt="第四幕(上)：一键智能画像与 4 方言单趟 SQL 下推质检" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">现在多路数据已经汇聚到 demo_orders 表，数据到底准不准？第四幕我们进入「数据质量管理」。面对一张新表，点击「一键智能画像」，系统自动分析全表分布并推荐出主键唯一、金额区间、状态枚举等一整套规则。在底层执行上，我们采用纯关系型两阶段单趟 SQL 下推引擎：无论源库是 PG、MySQL、Oracle 还是达梦，系统会把同表的二十几条规则编译成一条聚合 SQL 下推到源库一次扫表算完。除了 20 类静态规则外，还支持行数波动、3σ 均值偏移和分类 PSI 三类动态时序漂移检测。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="7">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第四幕(下) · 整改闭环</span>
+              <span class="route-pill">数据质量管理 (/quality) · 报告详情与异常整改台</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 6:00 - 6:50 (50s)</span>
+              <span class="page-pill">8 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第四幕(下)：参数化安全在线整改、复检与多通道告警</h1>
+            <p class="subtitle">发现问题 → 多通道预警 → 预校验拦截非法修改 → 强类型回写源库 → 定向复检</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>四图质量监控驾驶舱：综合质量评分、历史得分趋势、按规则/按数据表异常趋势、质检方案分布一屏掌控</span></li>
+<li><span class="bullet-dot"></span><span>多通道实时告警 (DqAlertDispatcher)：质检低于阈值时，除站内 WebSocket 实时弹窗外，同步推送 Webhook、钉钉、飞书与邮件</span></li>
+<li><span class="bullet-dot"></span><span>回写前规则预校验 (Pre-Check)：在整改台单条或批量修改违规值时，先用原质检规则预校验新值，不合规当场拦截并提示原因</span></li>
+<li><span class="bullet-dot"></span><span>参数化强类型回写与复检：基于 PreparedStatement 结合列物理类型安全回写源库（防止 SQL 注入与前导零丢失），支持一键定向复检</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">Pre-Check</div><div class="metric-lbl">回写前原规则预校验</div></div>
+<div class="metric-card"><div class="metric-val">强类型回写</div><div class="metric-lbl">防注入 / 保前导零</div></div>
+<div class="metric-card"><div class="metric-val">批量整改</div><div class="metric-lbl">支持在线批量与复检</div></div>
+<div class="metric-card"><div class="metric-val">5 类通道</div><div class="metric-lbl">WS/Webhook/钉钉/飞书/邮件</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据质量管理 (/quality) · 报告详情与异常整改台</span>
+                </div>
+                <img src="images/ui-quality-dashboard.jpg" alt="第四幕(下)：参数化安全在线整改、复检与多通道告警" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">查出问题只是第一步，怎么形成治理闭环？一旦质检得分低于阈值，系统不仅通过 WebSocket 实时弹出站内预警，还会通过多通道分发器推送到钉钉、飞书、邮件或企业 Webhook。点开「异常数据整改」抽屉，每一条违规记录的主键、错误列和原始行快照清清楚楚。我们可以在线单条或批量填入修正值——系统在回写源库前会先用原规则做预校验，填错格式当场拦截；通过后使用强类型参数化语句安全回写源库，并支持一键定向复检。至此，demo_orders 拿到了 95 分以上的绿色健康分！</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="8">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第五幕(上) · 资产与血缘</span>
+              <span class="route-pill">数据服务开发 (/service-dev) · Tab 1 资产目录与血缘</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 6:50 - 7:45 (55s)</span>
+              <span class="page-pill">9 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第五幕(上)：数据源一键扫描、敏感分级与自动表级血缘</h1>
+            <p class="subtitle">零手工维护：自动建档识别 L1~L4 敏感列，自动串联“采集 → 表 → API → 产品”全链路血缘</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>双一级菜单角色分离：左侧导航拆分为面向生产治理者的「数据服务开发 (/service-dev)」与面向消费方的「数据门户 (/portal)」</span></li>
+<li><span class="bullet-dot"></span><span>数据源一键扫描建档：按数据源与表前缀批量同步表与字段清单，自动识别主键、列类型与字段级统计画像</span></li>
+<li><span class="bullet-dot"></span><span>敏感列智能识别与 L1~L4 字典：自动识别手机号(L3/PHONE)、身份证/银行卡(L4/ID_CARD/BANK_CARD)、邮箱/姓名(L2)，默认脱敏策略自动下钻至 API</span></li>
+<li><span class="bullet-dot"></span><span>自动表级血缘图谱 (VueFlow + Dagre)：自动解析 ETL、实时流、填报模板、资源表(含质量分)、API 与数据产品，直观支撑上下游变更影响分析</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">一键扫描</div><div class="metric-lbl">批量同步表与字段字典</div></div>
+<div class="metric-card"><div class="metric-val">L1 ~ L4</div><div class="metric-lbl">敏感分级与默认脱敏继承</div></div>
+<div class="metric-card"><div class="metric-val">零手工</div><div class="metric-lbl">自动解析全链路表级血缘</div></div>
+<div class="metric-card"><div class="metric-val">质量联动</div><div class="metric-lbl">血缘节点实时挂载质量分</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据服务开发 (/service-dev) · Tab 1 资产目录与血缘</span>
+                </div>
+                <img src="images/screenshots/p1_07_portal.png" alt="第五幕(上)：数据源一键扫描、敏感分级与自动表级血缘" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">数据洗干净、质检达标后，如何变成可流通的数据资产？第五幕我们进入全新扩展的「数据服务开发」工作台。首先在「资产目录与血缘」页签，点击一键扫描数据源，系统自动把数据库里的业务表和字段批量建档，并智能识别出手机号、身份证、银行卡、姓名等敏感列，自动打上 L1 到 L4 敏感级别和默认脱敏策略。更重要的是，点击血缘按钮，系统不需要人工画一条线，直接自动解析前面配置过的 ETL、实时流、填报模板以及下游的 API 和数据产品，用分层有向图清晰呈现上下游全链路。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="9">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第五幕(下) · API 与网关</span>
+              <span class="route-pill">数据服务开发 (/service-dev) · Tab 2 API 服务开发与网关</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 7:45 - 8:45 (60s)</span>
+              <span class="page-pill">10 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第五幕(下)：向导/SQL 双模式 API 开发与 9 步内置安全网关</h1>
+            <p class="subtitle">参数化防注入 + 版本快照回滚 + HMAC 防重放签名 + 滑动窗口限流缓存 + 8 类动态脱敏</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>向导单表 + 只读 SQL 模板双模式：向导支持 10 种操作符与排序白名单；SQL 模板支持 #{param} 绑定与 /*[ ... ]*/ 动态可选片段，复用 SqlSafetyChecker</span></li>
+<li><span class="bullet-dot"></span><span>版本快照与免签内部试调：DRAFT / PUBLISHED / DEPRECATED / OFFLINE 状态机，每次发布生成不可变快照，支持一键回滚与 SQL 预览试调</span></li>
+<li><span class="bullet-dot"></span><span>内置 9 步安全网关管线：状态检查 → 分层鉴权 (NONE / APP_KEY / APP_SIGN HMAC-SHA256 + ±300s 时间窗 + Nonce 防重放) → IP 黑白名单 → 订阅授权</span></li>
+<li><span class="bullet-dot"></span><span>流控缓存与全链路脱敏：1 秒滑动窗口 QPS 限流 + 日配额持久化 → 有界 LRU+TTL 结果缓存 → 8 类动态脱敏 (PHONE/ID_CARD/NAME/HASH 等)</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">双模式</div><div class="metric-lbl">向导单表 + 动态SQL模板</div></div>
+<div class="metric-card"><div class="metric-val">HMAC+Nonce</div><div class="metric-lbl">防篡改与 5 分钟防重放</div></div>
+<div class="metric-card"><div class="metric-val">QPS + 日配额</div><div class="metric-lbl">滑动窗口流控与 LRU 缓存</div></div>
+<div class="metric-card"><div class="metric-val">8 类脱敏</div><div class="metric-lbl">自动合并字典与 API 规则</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据服务开发 (/service-dev) · Tab 2 API 服务开发与网关</span>
+                </div>
+                <img src="images/screenshots/p1_07_portal.png" alt="第五幕(下)：向导/SQL 双模式 API 开发与 9 步内置安全网关" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">建好资产目录后，我们切到「API 服务开发与网关」页签，把 demo_orders 封装成标准接口 /open-api/orders_query。简单单表查询用向导模式点选即可；复杂多表关联和聚合用只读 SQL 模板模式，支持 #{param} 参数化绑定和动态可选条件，底层经过词法安全沙箱严格校验。每次发布都会生成不可变版本快照，支持一键回滚。在网关安全上，内核实现了完整的 9 步网关流水线：支持 AppKey 与 HMAC-SHA256 防重放签名鉴权、IP 黑白名单、滑动窗口 QPS 限流、日调用配额、TTL 结果缓存，以及 8 类全链路动态字段脱敏。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="10">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">第六幕 · 数据门户消费</span>
+              <span class="route-pill">数据门户 (/portal) · 订阅审批中心 · 定时增量推送</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 8:45 - 9:45 (60s)</span>
+              <span class="page-pill">11 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>第六幕：数据门户自助消费闭环与多样化数据交付</h1>
+            <p class="subtitle">看质量分选产品 → 自动 OpenAPI 与多语言代码 → 申请审批闭环 → 同步/异步导出与增量推送</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>数据产品集市与质量徽章透传：多维分面筛选 + 热度排序；卡片实时展示第四幕的数据质量评分与待整改数，点击直达质量报告</span></li>
+<li><span class="bullet-dot"></span><span>全息产品详情与自动代码生成：一屏查看 SLA、字段字典、产品级数据血缘、在线试调，自动生成 OpenAPI 3.0 与 cURL / Python / Java 调用代码</span></li>
+<li><span class="bullet-dot"></span><span>我的消费台与订阅审批流：自助创建应用 (SM4 加密密钥与轮换) → 发起订阅（公开产品直通 / 需审批产品 WebSocket 通知审核员批准、配额微调与一键吊销）</span></li>
+<li><span class="bullet-dot"></span><span>多格式导出与 Quartz 增量推送：CSV / Excel (.xlsx) / JSON 同步直下或异步存 MinIO；支持按水位线字段 (watermark_col) 定时增量推送至 Webhook / Kafka / 目标表</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">OpenAPI 3.0</div><div class="metric-lbl">cURL/Python/Java 自动生成</div></div>
+<div class="metric-card"><div class="metric-val">审批闭环</div><div class="metric-lbl">公开直通 + 审批授权/吊销</div></div>
+<div class="metric-card"><div class="metric-val">3 种格式</div><div class="metric-lbl">CSV/Excel/JSON 同步&amp;异步</div></div>
+<div class="metric-card"><div class="metric-val">增量水位线</div><div class="metric-lbl">Quartz 断点续推不重发</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据门户 (/portal) · 订阅审批中心 · 定时增量推送</span>
+                </div>
+                <img src="images/screenshots/p1_07_portal.png" alt="第六幕：数据门户自助消费闭环与多样化数据交付" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">接口和产品发布上架后，业务部门怎么用？第六幕我们切换到面向消费方的「数据门户」。在产品集市里，每张卡片上都挂着醒目的质量健康分徽章，让消费者看分用数、放心用数。点开产品详情，不仅能看字段字典和上游血缘，系统还自动生成了标准 OpenAPI 3.0 文档以及 cURL、Python、Java 调用代码。消费者在「我的消费台」创建应用拿到密钥，点击申请订阅：公开产品自动授权；受控产品实时推送给管理员在「订阅审批中心」批准或吊销。此外还支持脱敏导出 Excel/CSV/JSON（含大文件 MinIO 异步导出），以及基于 Quartz 水位线的定时增量推送。</div>
+          </footer>
+        </section>
+        
+        <section class="slide" data-index="11">
+          <header class="slide-header">
+            <div class="header-left">
+              <span class="act-badge">收官 · 可观测大盘与总结</span>
+              <span class="route-pill">数据服务开发 (/service-dev) · Tab 5 监控与告警大盘</span>
+            </div>
+            <div class="header-right">
+              <span class="time-pill">⏱ 9:45 - 10:30 (45s)</span>
+              <span class="page-pill">12 / 12</span>
+            </div>
+          </header>
+
+          <div class="slide-title-block">
+            <h1>收官：ECharts 可观测监控大盘、告警复用与平台价值总结</h1>
+            <p class="subtitle">从源头引接到终端消费的最後一块拼图：实时掌控 QPS、P95/P99、错误码与全量审计轨迹</p>
+          </div>
+
+          <div class="slide-body">
+            <div class="col-left">
+              <ul class="bullet-list">
+                <li><span class="bullet-dot"></span><span>ECharts 四图可观测大盘：顶部 5 项 KPI（活跃 API/产品、总调用、成功率、P95/P99 耗时、缓存命中率）+ 趋势图 / 状态码环形图 / 慢接口榜 / 应用调用榜</span></li>
+<li><span class="bullet-dot"></span><span>异常告警无缝复用质量通道：支持配置错误率、P95 延迟、日配额使用率告警规则，直接复用第四幕已配的钉钉 / 飞书 / Webhook / 邮件通道</span></li>
+<li><span class="bullet-dot"></span><span>全量调用审计检索与导出：按服务编码、状态码 (200/401/403/429/500)、来源 IP、最小耗时分页检索调用明细，一键导出审计 CSV</span></li>
+<li><span class="bullet-dot"></span><span>平台三大核心价值：① 采·治·服全链路一体化闭环；② 原生 SQL 下推高性能 + 国密/签名/脱敏强安全；③ 零重型中间件纯内网开箱即用</span></li>
+              </ul>
+              <div class="metrics-row">
+                <div class="metric-card"><div class="metric-val">P95 / P99</div><div class="metric-lbl">毫秒级延迟与缓存命中观测</div></div>
+<div class="metric-card"><div class="metric-val">多通道复用</div><div class="metric-lbl">告警直通钉钉/飞书/Webhook</div></div>
+<div class="metric-card"><div class="metric-val">全量审计</div><div class="metric-lbl">按 IP/状态码检索导出 CSV</div></div>
+<div class="metric-card"><div class="metric-val">端到端闭环</div><div class="metric-lbl">10 分钟完整串联 6 大模块</div></div>
+              </div>
+            </div>
+            <div class="col-right">
+              <div class="shot-frame">
+                <div class="shot-bar">
+                  <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                  <span class="shot-caption">系统实机画面 · 数据服务开发 (/service-dev) · Tab 5 监控与告警大盘</span>
+                </div>
+                <img src="images/screenshots/p1_08_quality.png" alt="收官：ECharts 可观测监控大盘、告警复用与平台价值总结" />
+              </div>
+            </div>
+          </div>
+
+          <footer class="speaker-box">
+            <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
+            <div class="speaker-text">最后 45 秒，我们回到「数据服务开发 → 监控与告警大盘」完成收官。刚才我们在门户和网关触发的所有调用、签名拦截、限流和缓存命中，都已经实时汇聚到这张 ECharts 四图大盘上：当前成功率、P95/P99 毫秒级耗时、缓存命中率、各状态码占比以及哪个应用调用最频繁一目了然。我们还可以配置错误率或慢接口告警规则，直接复用前面数据质量的钉钉、飞书和 Webhook 告警通道，并支持按 IP、耗时检索导出全量调用审计日志。总结来说，本平台用一套轻量、纯内网可运行的统一底座，真正把「多源数据采集、下推式质量治理、资产血缘与安全门户服务」串成了一条有始有终、可管可控的价值链。谢谢大家！</div>
+          </footer>
+        </section>
+        
+  </main>
+
+  <nav class="control-bar">
+    <div class="tl-dots">
+      <button class="tl-dot active" onclick="goSlide(0)" title="P1: 多源数据采集与治理平台">P1</button>
+<button class="tl-dot" onclick="goSlide(1)" title="P2: 一张订单表的“六幕通关之旅”">P2</button>
+<button class="tl-dot" onclick="goSlide(2)" title="P3: 第一幕：多源异构数据引接与对象存储底座">P3</button>
+<button class="tl-dot" onclick="goSlide(3)" title="P4: 第二幕(上)：可视化离线 ETL 整编与质量门禁">P4</button>
+<button class="tl-dot" onclick="goSlide(4)" title="P5: 第二幕(下)：实时流 Schema 自适应接入与零代码爬虫">P5</button>
+<button class="tl-dot" onclick="goSlide(5)" title="P6: 第三幕：数据填报采集 — 打通人工补录“最后一公里”">P6</button>
+<button class="tl-dot" onclick="goSlide(6)" title="P7: 第四幕(上)：一键智能画像与 4 方言单趟 SQL 下推质检">P7</button>
+<button class="tl-dot" onclick="goSlide(7)" title="P8: 第四幕(下)：参数化安全在线整改、复检与多通道告警">P8</button>
+<button class="tl-dot" onclick="goSlide(8)" title="P9: 第五幕(上)：数据源一键扫描、敏感分级与自动表级血缘">P9</button>
+<button class="tl-dot" onclick="goSlide(9)" title="P10: 第五幕(下)：向导/SQL 双模式 API 开发与 9 步内置安全网关">P10</button>
+<button class="tl-dot" onclick="goSlide(10)" title="P11: 第六幕：数据门户自助消费闭环与多样化数据交付">P11</button>
+<button class="tl-dot" onclick="goSlide(11)" title="P12: 收官：ECharts 可观测监控大盘、告警复用与平台价值总结">P12</button>
+    </div>
+    <div class="nav-btns">
+      <button class="nav-btn" onclick="prevSlide()">◀ 上一页 (←)</button>
+      <button class="nav-btn" onclick="nextSlide()">下一页 (→) ▶</button>
+      <button class="nav-btn" onclick="toggleNotes()">显隐提词器 (S)</button>
+      <button class="nav-btn" onclick="toggleFull()">全屏演示 (F)</button>
+    </div>
+  </nav>
+
+<script>
+  let cur = 0;
+  const slides = document.querySelectorAll('.slide');
+  const dots = document.querySelectorAll('.tl-dot');
+  function goSlide(idx) {
+    if (idx < 0 || idx >= slides.length) return;
+    slides[cur].classList.remove('active');
+    dots[cur].classList.remove('active');
+    cur = idx;
+    slides[cur].classList.add('active');
+    dots[cur].classList.add('active');
+  }
+  function nextSlide() { goSlide(cur + 1); }
+  function prevSlide() { goSlide(cur - 1); }
+  function toggleNotes() { document.body.classList.toggle('hide-notes'); }
+  function toggleFull() {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+    else document.exitFullscreen();
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') nextSlide();
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') prevSlide();
+    else if (e.key === 's' || e.key === 'S') toggleNotes();
+    else if (e.key === 'f' || e.key === 'F') toggleFull();
+  });
+</script>
+</body>
+</html>

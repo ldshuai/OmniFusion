@@ -312,7 +312,7 @@ const policyLabel = (p: string) => ({
 async function loadBase() {
   const [ontRes, dsRes] = await Promise.all([
     http.get('/ontology/ontologies'),
-    http.get('/datasources')
+    http.get('/datasources', { params: { category: 'DB' } })
   ])
   ontologies.value = ontRes || []
   datasources.value = dsRes || []

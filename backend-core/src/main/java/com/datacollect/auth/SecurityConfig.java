@@ -2,6 +2,7 @@ package com.datacollect.auth;
 
 import com.datacollect.common.Result;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.annotation.Profile;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -28,6 +29,21 @@ public class SecurityConfig {
     }
 
     @Bean
+    @Profile("shared-workspace")
+    public SecurityFilterChain workspaceFilterChain(HttpSecurity http) throws Exception {
+        AuthPrincipal workspace = new AuthPrincipal(-1L, "shared-workspace", List.of("ADMIN", "WORKSPACE"), List.of());
+        return http
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .anonymous(anonymous -> anonymous.principal(workspace).authorities("ROLE_ADMIN"))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/api/**", "/actuator/health", "/actuator/info", "/ws/**", "/internal/**", "/open-api/**").permitAll()
+                        .anyRequest().denyAll())
+                .build();
+    }
+
+    @Bean
+    @Profile("!shared-workspace")
     public SecurityFilterChain filterChain(HttpSecurity http, JwtAuthFilter jwtAuthFilter, ObjectMapper objectMapper) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())

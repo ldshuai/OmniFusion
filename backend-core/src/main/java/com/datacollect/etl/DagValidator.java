@@ -3,6 +3,7 @@ package com.datacollect.etl;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
+import java.util.function.Function;
 
 import static com.datacollect.etl.DagModels.*;
 import static com.datacollect.etl.EtlOperatorMeta.*;
@@ -16,6 +17,17 @@ public class DagValidator {
     }
 
     public ValidationResult validate(DagDefinition dag) {
+        return validateWithLookup(dag, registry::find, false);
+    }
+
+    public ValidationResult validateRealtime(DagDefinition dag, Function<String, Optional<OperatorDef>> lookup) {
+        return validateWithLookup(dag, lookup, true);
+    }
+
+    public ValidationResult validateWithLookup(
+            DagDefinition dag,
+            Function<String, Optional<OperatorDef>> lookup,
+            boolean requireRealtimeSource) {
         List<NodeError> nodeErrors = new ArrayList<>();
         List<String> graphErrors = new ArrayList<>();
 
@@ -27,6 +39,7 @@ public class DagValidator {
         Map<String, DagNode> nodeMap = new LinkedHashMap<>();
         Map<String, Integer> inDegree = new HashMap<>();
         Map<String, List<String>> adj = new HashMap<>();
+        boolean hasRtSource = false;
 
         for (DagNode node : dag.safeNodes()) {
             if (node.id() == null || node.id().isBlank()) {
@@ -41,12 +54,15 @@ public class DagValidator {
             inDegree.put(node.id(), 0);
             adj.put(node.id(), new ArrayList<>());
 
-            Optional<OperatorDef> defOpt = registry.find(node.operatorKey());
+            Optional<OperatorDef> defOpt = lookup.apply(node.operatorKey());
             if (defOpt.isEmpty()) {
                 nodeErrors.add(new NodeError(node.id(), node.label(), "operatorKey", "未知算子类型: " + node.operatorKey()));
                 continue;
             }
             OperatorDef def = defOpt.get();
+            if ("RT_SOURCE".equals(def.category())) {
+                hasRtSource = true;
+            }
             Map<String, Object> params = node.safeParams();
             for (ParamField field : def.paramSchema()) {
                 if (field.required()) {
@@ -57,6 +73,30 @@ public class DagValidator {
                     }
                 }
             }
+            // 实时数据源/输出需至少配置已纳管数据源或手填连接端点
+            if (requireRealtimeSource && ("rt_kafka_source".equals(node.operatorKey()) || "rt_kafka_sink".equals(node.operatorKey()))) {
+                Object dsId = params.get("datasourceId");
+                Object bs = params.get("bootstrapServers");
+                if ((dsId == null || dsId.toString().isBlank()) && (bs == null || bs.toString().isBlank())) {
+                    nodeErrors.add(new NodeError(node.id(), node.label(), "bootstrapServers", "请选择 Kafka 数据源或填写 Kafka 地址"));
+                }
+            } else if (requireRealtimeSource && ("rt_rabbitmq_source".equals(node.operatorKey()) || "rt_rabbitmq_sink".equals(node.operatorKey()))) {
+                Object dsId = params.get("datasourceId");
+                Object host = params.get("host");
+                if ((dsId == null || dsId.toString().isBlank()) && (host == null || host.toString().isBlank())) {
+                    nodeErrors.add(new NodeError(node.id(), node.label(), "host", "请选择 RabbitMQ 数据源或填写主机地址"));
+                }
+            } else if (requireRealtimeSource && ("rt_ws_source".equals(node.operatorKey()) || "rt_ws_sink".equals(node.operatorKey()))) {
+                Object dsId = params.get("datasourceId");
+                Object url = params.get("url");
+                if ((dsId == null || dsId.toString().isBlank()) && (url == null || url.toString().isBlank())) {
+                    nodeErrors.add(new NodeError(node.id(), node.label(), "url", "请选择 WebSocket 数据源或填写 URL"));
+                }
+            }
+        }
+
+        if (requireRealtimeSource && !hasRtSource) {
+            graphErrors.add("实时流画布至少需要一个实时数据源节点 (Kafka / RabbitMQ / WebSocket)");
         }
 
         for (DagEdge edge : dag.safeEdges()) {
@@ -74,7 +114,7 @@ public class DagValidator {
 
         // 检查非输入节点的上游连接数
         for (DagNode node : nodeMap.values()) {
-            Optional<OperatorDef> defOpt = registry.find(node.operatorKey());
+            Optional<OperatorDef> defOpt = lookup.apply(node.operatorKey());
             if (defOpt.isPresent()) {
                 int requiredIn = defOpt.get().inPorts();
                 int actualIn = inDegree.getOrDefault(node.id(), 0);

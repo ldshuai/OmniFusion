@@ -2,8 +2,8 @@ import os
 import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.spider.interpreter import SpiderInterpreter
@@ -70,6 +70,56 @@ def demo_json_api(p: int = 1):
             ]
         },
     }
+
+
+@app.api_route("/demo-site/echo", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+async def demo_http_echo(request: Request):
+    """内置 HTTP 请求回显接口，用于验证多方法、Query、Header、Cookie 会话及 JSON/Raw/Form-Data/UrlEncoded 请求体"""
+    from email.parser import BytesParser
+    from email.policy import default as email_default_policy
+    from urllib.parse import parse_qs
+
+    ct = request.headers.get("content-type", "")
+    raw_bytes = await request.body()
+    raw_text = raw_bytes.decode("utf-8", errors="replace")
+    parsed_json = None
+    parsed_form: Dict[str, Any] = {}
+    if "application/json" in ct.lower() and raw_text.strip():
+        try:
+            parsed_json = await request.json()
+        except Exception:
+            parsed_json = None
+    elif "application/x-www-form-urlencoded" in ct.lower() and raw_text.strip():
+        qs = parse_qs(raw_text, keep_blank_values=True)
+        parsed_form = {k: (v[0] if len(v) == 1 else v) for k, v in qs.items()}
+    elif "multipart/form-data" in ct.lower() and raw_bytes:
+        try:
+            msg = BytesParser(policy=email_default_policy).parsebytes(
+                f"Content-Type: {ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + raw_bytes
+            )
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    name = part.get_param("name", header="content-disposition")
+                    if name:
+                        parsed_form[str(name)] = part.get_content()
+        except Exception:
+            parsed_form = {}
+
+    payload = {
+        "method": request.method,
+        "url": str(request.url),
+        "queryParams": dict(request.query_params),
+        "headers": dict(request.headers),
+        "cookies": dict(request.cookies),
+        "contentType": ct,
+        "json": parsed_json,
+        "form": parsed_form,
+        "rawBody": raw_text,
+    }
+    resp = JSONResponse(content=payload)
+    if request.query_params.get("set_cookie") == "1":
+        resp.set_cookie(key="demo_sid", value="spider-session-2026", path="/")
+    return resp
 
 
 @app.post("/internal/sandbox/exec")

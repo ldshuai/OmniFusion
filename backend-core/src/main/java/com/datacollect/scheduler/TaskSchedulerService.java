@@ -63,6 +63,46 @@ public class TaskSchedulerService {
         }
     }
 
+    public void scheduleSpiderJob(Long flowId, String scheduleType, String scheduleExpr, boolean enabled) {
+        JobKey jobKey = JobKey.jobKey("spider-" + flowId, "SPIDER");
+        TriggerKey triggerKey = TriggerKey.triggerKey("spider-trig-" + flowId, "SPIDER");
+        try {
+            if (scheduler.checkExists(jobKey)) {
+                scheduler.deleteJob(jobKey);
+            }
+            if (!enabled || scheduleType == null || "MANUAL".equalsIgnoreCase(scheduleType)) {
+                return;
+            }
+            JobDetail job = JobBuilder.newJob(SpiderQuartzJob.class)
+                    .withIdentity(jobKey)
+                    .usingJobData("flowId", flowId)
+                    .build();
+            Trigger trigger = switch (scheduleType.toUpperCase()) {
+                case "ONCE" -> TriggerBuilder.newTrigger()
+                        .withIdentity(triggerKey)
+                        .startAt(Date.from(Instant.parse(scheduleExpr)))
+                        .withSchedule(SimpleScheduleBuilder.simpleSchedule().withRepeatCount(0))
+                        .build();
+                case "INTERVAL" -> TriggerBuilder.newTrigger()
+                        .withIdentity(triggerKey)
+                        .startNow()
+                        .withSchedule(SimpleScheduleBuilder.simpleSchedule()
+                                .withIntervalInSeconds(Math.max(10, Integer.parseInt(scheduleExpr.trim()))).repeatForever())
+                        .build();
+                case "CRON" -> TriggerBuilder.newTrigger()
+                        .withIdentity(triggerKey)
+                        .withSchedule(CronScheduleBuilder.cronSchedule(scheduleExpr.trim()))
+                        .build();
+                default -> throw new BusinessException("不支持的调度策略: " + scheduleType);
+            };
+            scheduler.scheduleJob(job, trigger);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("配置爬虫定时调度失败: " + e.getMessage());
+        }
+    }
+
     public void scheduleQualityJob(Long planId, String scheduleType, String scheduleExpr, boolean enabled) {
         JobKey jobKey = JobKey.jobKey("dq-" + planId, "QUALITY");
         TriggerKey triggerKey = TriggerKey.triggerKey("dq-trig-" + planId, "QUALITY");

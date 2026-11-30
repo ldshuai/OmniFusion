@@ -415,7 +415,7 @@ async function init() {
     http.get('/bi/folders'),
     http.get('/bi/datasets'),
     http.get('/ontology/ontologies'),
-    http.get('/datasources'),
+    http.get('/datasources', { params: { category: 'DB' } }),
     http.get('/bi/dashboards')
   ])
   folders.value = fRes || []

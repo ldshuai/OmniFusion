@@ -6,8 +6,7 @@ const router = createRouter({
   routes: [
     {
       path: '/login',
-      name: 'login',
-      component: () => import('../views/LoginView.vue')
+      redirect: '/datasources'
     },
     {
       path: '/',
@@ -18,49 +17,61 @@ const router = createRouter({
           path: 'datasources',
           name: 'datasources',
           component: () => import('../views/DataSourceView.vue'),
-          meta: { title: '多源数据源管理', subtitle: '统一纳管关系型数据库、数仓与检索引擎，支持连接测试、查询过滤与字段统计' }
+          meta: { title: '数据源管理', subtitle: '关系型库 · 数仓检索 · Kafka/MQ/WS 实时通道' }
         },
         {
           path: 'files',
           name: 'files',
           component: () => import('../views/FileManageView.vue'),
-          meta: { title: '非结构化文件管理', subtitle: '基于 MinIO 集中管理音视频、文档、CSV、Excel 与 JSON 文件并支持在线预览' }
+          meta: { title: '非结构化文件', subtitle: 'MinIO 对象存储 · 文档与多媒体资产托管' }
+        },
+        {
+          path: 'pipelines',
+          name: 'pipelines',
+          component: () => import('../views/PipelineHubView.vue'),
+          meta: { title: '数据采集整编', subtitle: '离线 ETL · 实时流接入 · 网络爬虫统一编排' }
+        },
+        {
+          path: 'pipelines/:mode/:id',
+          name: 'pipeline-canvas',
+          component: () => import('../views/PipelineCanvasView.vue'),
+          meta: { title: '可视化编排画布', menuKey: 'pipelines', subtitle: 'Vue Flow 极简画布 · 自动排版 · 逐节点试跑' }
         },
         {
           path: 'etl',
-          name: 'etl',
-          component: () => import('../views/EtlWorkbenchView.vue'),
-          meta: { title: '数据整编工作台', subtitle: '拖拽编排 8 大类 76 个算子，支持参数检查、预运行预览与 Quartz 定时调度' }
+          redirect: { path: '/pipelines', query: { mode: 'etl' } }
         },
         {
           path: 'realtime',
-          name: 'realtime',
-          component: () => import('../views/RealtimeWorkbenchView.vue'),
-          meta: { title: '实时数据接入', subtitle: '接入 Kafka / RabbitMQ / WebSocket 实时流，支持 JSON 扁平化与动态表自适应加列' }
+          redirect: { path: '/pipelines', query: { mode: 'realtime' } }
         },
         {
           path: 'spider',
-          name: 'spider',
-          component: () => import('../views/SpiderWorkbenchView.vue'),
-          meta: { title: '网络爬虫采集', subtitle: '零代码可视化编排分页循环与条件流转，支持 CSS / XPath / JsonPath / 正则提取' }
+          redirect: { path: '/pipelines', query: { mode: 'spider' } }
         },
         {
           path: 'form',
           name: 'form',
           component: () => import('../views/FormWorkbenchView.vue'),
-          meta: { title: '数据填报采集', subtitle: '双模式表单设计、Excel/HTML 离线填报、审核流转与批量导入异常处理' }
-        },
-        {
-          path: 'portal',
-          name: 'portal',
-          component: () => import('../views/DataPortalView.vue'),
-          meta: { title: '数据服务与门户', subtitle: '资源 Profiling、Open-API 动态网关封装、四类数据产品与多维标签门户检索' }
+          meta: { title: '数据填报采集', subtitle: '模板设计 · 在线/离线填报 · 审核入库 · 批量导入' }
         },
         {
           path: 'quality',
           name: 'quality',
           component: () => import('../views/QualityDashboardView.vue'),
-          meta: { title: '数据质量管理', subtitle: '跨表多规则定时质检、评分趋势大盘、阈值预警与错误数据在线编辑回写' }
+          meta: { title: '数据质量管理', subtitle: '质量监控驾驶舱 · 规则引擎 · 异常在线回写整改' }
+        },
+        {
+          path: 'portal',
+          name: 'portal',
+          component: () => import('../views/DataPortalView.vue'),
+          meta: { title: '数据门户', subtitle: '数据产品门户 · 多维标签检索与在线消费 · 个人工作台' }
+        },
+        {
+          path: 'service-dev',
+          name: 'service-dev',
+          component: () => import('../views/DataServiceDevView.vue'),
+          meta: { title: '数据服务开发', subtitle: '数据资源管理 · 接口封装开发 · 产品与标签发布 · 运行监控与治理' }
         },
         // ==================== 第二部分：数据融合展现模块 ====================
         {
@@ -135,16 +146,7 @@ const router = createRouter({
   ]
 })
 
-const SYSTEM_TITLE = '多源数据融合与三维态势平台'
-
-router.beforeEach((to, _from, next) => {
-  const token = localStorage.getItem('dc_token')
-  if (to.path !== '/login' && !token) {
-    next('/login')
-  } else {
-    next()
-  }
-})
+const SYSTEM_TITLE = '数据采集与治理平台'
 
 router.afterEach((to) => {
   const pageTitle = to.meta?.title as string | undefined

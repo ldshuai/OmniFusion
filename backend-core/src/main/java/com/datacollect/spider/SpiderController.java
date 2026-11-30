@@ -23,6 +23,7 @@ public class SpiderController {
     }
 
     public record SaveFlowReq(@NotBlank String name, String description, Map<String, Object> flow) {}
+    public record ScheduleReq(@NotBlank String scheduleType, String scheduleExpr, boolean enabled) {}
 
     @GetMapping("/api/spider/flows")
     public Result<List<Map<String, Object>>> list() {
@@ -60,6 +61,12 @@ public class SpiderController {
     @PostMapping("/api/spider/flows/{id}/run")
     public Result<Map<String, Object>> run(@PathVariable Long id) {
         return Result.ok(spiderService.runFlow(id));
+    }
+
+    @PostMapping("/api/spider/flows/{id}/schedule")
+    public Result<Void> schedule(@PathVariable Long id, @Valid @RequestBody ScheduleReq req) {
+        spiderService.updateSchedule(id, req.scheduleType(), req.scheduleExpr(), req.enabled());
+        return Result.ok();
     }
 
     @GetMapping("/internal/spider/flow/{id}")

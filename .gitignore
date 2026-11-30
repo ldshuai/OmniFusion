@@ -20,3 +20,8 @@ venv/
 # 本地环境变量文件
 .env
 *.env.local
+
+#deploy/images/
+#deploy/runtime/
+
+deploy/

@@ -21,4 +21,20 @@ public interface DataSourceAdapter {
     Map<String, Object> statsTable(DataSourceConfigDto.ConnInfo info, String tableName);
 
     Map<String, Object> executeSql(DataSourceConfigDto.ConnInfo info, String sql);
+
+    default Map<String, Object> executeQueryWithTimeout(DataSourceConfigDto.ConnInfo info, String sql, int timeoutSec) {
+        return executeSql(info, sql);
+    }
+
+    default Map<String, Object> executeParameterizedQuery(DataSourceConfigDto.ConnInfo info, String sql, List<Object> params, int timeoutSec) {
+        throw new UnsupportedOperationException("当前数据源不支持参数化查询");
+    }
+
+    default int executeParameterizedUpdate(DataSourceConfigDto.ConnInfo info, String sql, List<Object> params) {
+        throw new UnsupportedOperationException("当前数据源不支持参数化更新");
+    }
+
+    default List<String> getPrimaryKeyColumns(DataSourceConfigDto.ConnInfo info, String tableName) {
+        return List.of();
+    }
 }

@@ -240,7 +240,15 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
 
     @Override
     public Map<String, Object> executeSql(DataSourceConfigDto.ConnInfo info, String sql) {
+        return executeQueryWithTimeout(info, sql, 120);
+    }
+
+    @Override
+    public Map<String, Object> executeQueryWithTimeout(DataSourceConfigDto.ConnInfo info, String sql, int timeoutSec) {
         try (Connection conn = openConnection(info); Statement st = conn.createStatement()) {
+            if (timeoutSec > 0) {
+                try { st.setQueryTimeout(timeoutSec); } catch (Exception ignored) {}
+            }
             boolean hasResultSet = st.execute(sql);
             if (hasResultSet) {
                 List<Map<String, Object>> rows = new ArrayList<>();
@@ -260,6 +268,63 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         } catch (Exception e) {
             throw new BusinessException("SQL 执行失败: " + e.getMessage());
         }
+    }
+
+    @Override
+    public Map<String, Object> executeParameterizedQuery(DataSourceConfigDto.ConnInfo info, String sql, List<Object> params, int timeoutSec) {
+        try (Connection conn = openConnection(info); PreparedStatement ps = conn.prepareStatement(sql)) {
+            if (timeoutSec > 0) {
+                try { ps.setQueryTimeout(timeoutSec); } catch (Exception ignored) {}
+            }
+            if (params != null && !params.isEmpty()) {
+                bindArgs(ps, params);
+            }
+            List<Map<String, Object>> rows = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                ResultSetMetaData md = rs.getMetaData();
+                int c = md.getColumnCount();
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 1; i <= c; i++) {
+                        row.put(md.getColumnLabel(i), rs.getObject(i));
+                    }
+                    rows.add(row);
+                }
+            }
+            return Map.of("type", "QUERY", "rows", rows, "count", rows.size());
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("参数化查询执行失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public int executeParameterizedUpdate(DataSourceConfigDto.ConnInfo info, String sql, List<Object> params) {
+        try (Connection conn = openConnection(info); PreparedStatement ps = conn.prepareStatement(sql)) {
+            try { ps.setQueryTimeout(60); } catch (Exception ignored) {}
+            bindArgs(ps, params);
+            return ps.executeUpdate();
+        } catch (Exception e) {
+            throw new BusinessException("参数化更新失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public List<String> getPrimaryKeyColumns(DataSourceConfigDto.ConnInfo info, String tableName) {
+        validateIdent(tableName, "表");
+        List<String> pks = new ArrayList<>();
+        try (Connection conn = openConnection(info)) {
+            DatabaseMetaData meta = conn.getMetaData();
+            String schema = "POSTGRESQL".equalsIgnoreCase(info.dsType()) ? "public" : null;
+            try (ResultSet rs = meta.getPrimaryKeys(conn.getCatalog(), schema, tableName)) {
+                while (rs.next()) {
+                    pks.add(rs.getString("COLUMN_NAME"));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return pks;
     }
 
     private Object parseNumberOrString(String v) {

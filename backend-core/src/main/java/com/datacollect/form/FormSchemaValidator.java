@@ -23,7 +23,9 @@ public class FormSchemaValidator {
             String widget = str(f.get("widget"), "INPUT").toUpperCase();
             boolean required = Boolean.TRUE.equals(f.get("required"));
             Object val = data != null ? data.get(key) : null;
-            boolean empty = val == null || val.toString().isBlank();
+            boolean empty = val == null
+                    || (val instanceof Collection<?> col && col.isEmpty())
+                    || (!(val instanceof Collection<?>) && val.toString().isBlank());
 
             if (required && empty) {
                 errors.add("[" + label + "] 为必填项，不能为空");

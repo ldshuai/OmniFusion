@@ -1,9 +1,13 @@
 package com.datacollect.realtime;
 
 import com.datacollect.common.BusinessException;
+import com.datacollect.datasource.DataSourceConfigDto;
+import com.datacollect.datasource.DataSourceService;
+import com.datacollect.datasource.StreamDataSourceAdapter;
 import com.datacollect.etl.DagModels.DagDefinition;
-import com.datacollect.etl.DagModels.DagEdge;
 import com.datacollect.etl.DagModels.DagNode;
+import com.datacollect.etl.DagModels.ValidationResult;
+import com.datacollect.etl.DagValidator;
 import com.datacollect.gis.GisSituationService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +47,9 @@ public class RealtimeJobManager implements ApplicationRunner {
     private final StreamTransformProcessor processor;
     private final DynamicTableWriter dynamicTableWriter;
     private final GisSituationService gisSituationService;
+    private final DataSourceService dataSourceService;
+    private final DagValidator dagValidator;
+    private final RealtimeOperatorRegistry operatorRegistry;
     private final String defaultKafkaBootstrap;
 
     private final Map<Long, RunningJobContext> runningJobs = new ConcurrentHashMap<>();
@@ -54,12 +61,18 @@ public class RealtimeJobManager implements ApplicationRunner {
             StreamTransformProcessor processor,
             DynamicTableWriter dynamicTableWriter,
             GisSituationService gisSituationService,
+            DataSourceService dataSourceService,
+            DagValidator dagValidator,
+            RealtimeOperatorRegistry operatorRegistry,
             @Value("${KAFKA_BOOTSTRAP_SERVERS:kafka:9092}") String defaultKafkaBootstrap) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.processor = processor;
         this.dynamicTableWriter = dynamicTableWriter;
         this.gisSituationService = gisSituationService;
+        this.dataSourceService = dataSourceService;
+        this.dagValidator = dagValidator;
+        this.operatorRegistry = operatorRegistry;
         this.defaultKafkaBootstrap = defaultKafkaBootstrap;
     }
 
@@ -76,7 +89,7 @@ public class RealtimeJobManager implements ApplicationRunner {
         void log(String msg) {
             String line = "[" + Instant.now().toString().substring(11, 19) + "] " + msg;
             recentLogs.addFirst(line);
-            while (recentLogs.size() > 30) recentLogs.removeLast();
+            while (recentLogs.size() > 50) recentLogs.removeLast();
         }
 
         Map<String, Object> metrics() {
@@ -92,18 +105,38 @@ public class RealtimeJobManager implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
+        // 自动注册一个默认 Kafka 实时数据源，方便在「数据源与文件」和实时流画布中开箱复用
+        Integer kafkaDsCnt = jdbc.queryForObject("SELECT COUNT(*) FROM ds_datasource WHERE ds_type = 'KAFKA'", Integer.class);
+        Long kafkaDsId = null;
+        if (kafkaDsCnt == null || kafkaDsCnt == 0) {
+            try {
+                String[] parts = defaultKafkaBootstrap.split(":");
+                String kHost = parts[0];
+                int kPort = parts.length > 1 ? Integer.parseInt(parts[1]) : 9092;
+                kafkaDsId = jdbc.queryForObject(
+                        "INSERT INTO ds_datasource (name, ds_type, host, port, database_name, created_by) " +
+                        "VALUES (?, 'KAFKA', ?, ?, 'dc-sensor-stream', 1) RETURNING id",
+                        Long.class, "平台 Kafka 集群 (示例)", kHost, kPort);
+            } catch (Exception ignored) {
+            }
+        } else {
+            List<Long> ids = jdbc.queryForList("SELECT id FROM ds_datasource WHERE ds_type = 'KAFKA' ORDER BY id ASC LIMIT 1", Long.class);
+            if (!ids.isEmpty()) kafkaDsId = ids.get(0);
+        }
+
         Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM rt_stream_job", Integer.class);
         if (cnt == null || cnt == 0) {
-            List<Long> dsIds = jdbc.queryForList("SELECT id FROM ds_datasource ORDER BY id ASC LIMIT 1", Long.class);
+            List<Long> dsIds = jdbc.queryForList("SELECT id FROM ds_datasource WHERE ds_type = 'POSTGRESQL' ORDER BY id ASC LIMIT 1", Long.class);
             long dsId = dsIds.isEmpty() ? 1L : dsIds.get(0);
+            String kafkaDsField = kafkaDsId != null ? "\"datasourceId\": " + kafkaDsId + ", " : "";
             String sampleDag = """
                     {
                       "version": "1.0",
                       "nodes": [
-                        {"id": "rt_s1", "operatorKey": "rt_kafka_source", "label": "Kafka 传感器流", "position": {"x": 80, "y": 140}, "params": {"bootstrapServers": "%s", "topic": "dc-sensor-stream", "groupId": "dc-rt-demo-group"}},
-                        {"id": "rt_p1", "operatorKey": "rt_filter", "label": "过滤异常状态", "position": {"x": 320, "y": 140}, "params": {"field": "status", "op": "NE", "value": "ERROR"}},
-                        {"id": "rt_p2", "operatorKey": "rt_json_flatten", "label": "JSON 扁平化", "position": {"x": 560, "y": 140}, "params": {"separator": "_"}},
-                        {"id": "rt_k1", "operatorKey": "rt_dynamic_table_sink", "label": "动态表输出", "position": {"x": 800, "y": 140}, "params": {"datasourceId": %d, "tableName": "rt_sensor_dynamic"}}
+                        {"id": "rt_s1", "operatorKey": "rt_kafka_source", "label": "Kafka 传感器流", "position": {"x": 80, "y": 140}, "params": {%s"bootstrapServers": "%s", "topic": "dc-sensor-stream", "groupId": "dc-rt-demo-group"}},
+                        {"id": "rt_p1", "operatorKey": "rt_filter", "label": "过滤异常状态", "position": {"x": 390, "y": 140}, "params": {"field": "status", "op": "NE", "value": "ERROR"}},
+                        {"id": "rt_p2", "operatorKey": "rt_json_flatten", "label": "JSON 扁平化", "position": {"x": 700, "y": 140}, "params": {"separator": "_"}},
+                        {"id": "rt_k1", "operatorKey": "rt_dynamic_table_sink", "label": "动态表输出", "position": {"x": 1010, "y": 140}, "params": {"datasourceId": %d, "tableName": "rt_sensor_dynamic"}}
                       ],
                       "edges": [
                         {"id": "re1", "source": "rt_s1", "target": "rt_p1"},
@@ -111,9 +144,31 @@ public class RealtimeJobManager implements ApplicationRunner {
                         {"id": "re3", "source": "rt_p2", "target": "rt_k1"}
                       ]
                     }
-                    """.formatted(defaultKafkaBootstrap, dsId);
+                    """.formatted(kafkaDsField, defaultKafkaBootstrap, dsId);
             jdbc.update("INSERT INTO rt_stream_job (name, dag_json, status) VALUES (?, CAST(? AS JSONB), 'STOPPED')",
                     "传感器实时流清洗与动态入库（示例）", sampleDag);
+        }
+    }
+
+    public ValidationResult validate(DagDefinition dag) {
+        return dagValidator.validateRealtime(dag, operatorRegistry::find);
+    }
+
+    public Map<String, Object> previewDag(DagDefinition dag, String jsonMessage) {
+        ValidationResult vr = validate(dag);
+        if (!vr.valid()) {
+            String err = !vr.graphErrors().isEmpty() ? vr.graphErrors().get(0)
+                    : (!vr.nodeErrors().isEmpty() ? vr.nodeErrors().get(0).nodeLabel() + ": " + vr.nodeErrors().get(0).message() : "画布校验未通过");
+            throw new BusinessException("参数校验失败: " + err);
+        }
+        try {
+            List<DagNode> ordered = dagValidator.topologicalOrder(dag);
+            Map<String, Object> input = objectMapper.readValue(jsonMessage, new TypeReference<>() {});
+            return processor.tracePipeline(input, ordered);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("测试消息解析或试跑失败: " + e.getMessage());
         }
     }
 
@@ -169,7 +224,7 @@ public class RealtimeJobManager implements ApplicationRunner {
         }
         Map<String, Object> rec = getById(id);
         DagDefinition dag = (DagDefinition) rec.get("dag");
-        List<DagNode> ordered = topoOrder(dag);
+        List<DagNode> ordered = dagValidator.topologicalOrder(dag);
         DagNode source = ordered.stream().filter(n -> n.operatorKey().endsWith("_source")).findFirst()
                 .orElseThrow(() -> new BusinessException("实时流画布缺少数据源节点 (Kafka/RabbitMQ/WebSocket)"));
         List<DagNode> processNodes = ordered.stream()
@@ -220,11 +275,11 @@ public class RealtimeJobManager implements ApplicationRunner {
     public Map<String, Object> simulateMessage(Long id, String jsonMessage, boolean sendViaKafka) {
         Map<String, Object> rec = getById(id);
         DagDefinition dag = (DagDefinition) rec.get("dag");
-        List<DagNode> ordered = topoOrder(dag);
+        List<DagNode> ordered = dagValidator.topologicalOrder(dag);
         DagNode source = ordered.stream().filter(n -> n.operatorKey().endsWith("_source")).findFirst().orElse(null);
 
         if (sendViaKafka && source != null && "rt_kafka_source".equals(source.operatorKey())) {
-            String bs = str(source.safeParams().get("bootstrapServers"), defaultKafkaBootstrap);
+            String bs = resolveKafkaBootstrap(source.safeParams());
             String topic = str(source.safeParams().get("topic"), "dc-sensor-stream");
             Properties props = new Properties();
             props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bs);
@@ -235,24 +290,35 @@ public class RealtimeJobManager implements ApplicationRunner {
             } catch (Exception e) {
                 throw new BusinessException("发送测试消息到 Kafka 失败: " + e.getMessage());
             }
-            return Map.of("sentToKafka", true, "topic", topic);
+            return Map.of("sentToKafka", true, "topic", topic, "bootstrapServers", bs);
         }
 
-        // 本地直接试跑管线并返回结果
-        List<DagNode> processNodes = ordered.stream()
-                .filter(n -> !n.operatorKey().endsWith("_source") && !n.operatorKey().endsWith("_sink")).toList();
+        // 本地逐节点试跑并返回每节点预览结果
         try {
             Map<String, Object> input = objectMapper.readValue(jsonMessage, new TypeReference<>() {});
-            List<Map<String, Object>> output = processor.applyOperators(input, processNodes);
-            return Map.of("sentToKafka", false, "outputRecords", output);
+            Map<String, Object> trace = processor.tracePipeline(input, ordered);
+            trace.put("sentToKafka", false);
+            return trace;
         } catch (Exception e) {
             throw new BusinessException("测试消息解析或处理失败: " + e.getMessage());
         }
     }
 
+    private String resolveKafkaBootstrap(Map<String, Object> p) {
+        Long dsId = parseLong(p.get("datasourceId"));
+        if (dsId != null) {
+            try {
+                DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
+                return StreamDataSourceAdapter.resolveKafkaBootstrap(info);
+            } catch (Exception ignored) {
+            }
+        }
+        return str(p.get("bootstrapServers"), defaultKafkaBootstrap);
+    }
+
     private void runKafkaLoop(RunningJobContext ctx, DagNode source, List<DagNode> processNodes, List<DagNode> sinkNodes) {
         Map<String, Object> p = source.safeParams();
-        String bs = str(p.get("bootstrapServers"), defaultKafkaBootstrap);
+        String bs = resolveKafkaBootstrap(p);
         String topic = str(p.get("topic"), "dc-sensor-stream");
         String groupId = str(p.get("groupId"), "dc-rt-group");
 
@@ -281,16 +347,30 @@ public class RealtimeJobManager implements ApplicationRunner {
 
     private void runRabbitLoop(RunningJobContext ctx, DagNode source, List<DagNode> processNodes, List<DagNode> sinkNodes) throws Exception {
         Map<String, Object> p = source.safeParams();
+        String host = str(p.get("host"), "rabbitmq");
+        int port = Integer.parseInt(str(p.get("port"), "5672"));
+        String username = str(p.get("username"), "dcmq");
+        String password = str(p.get("password"), "DcMq@2026");
+
+        Long dsId = parseLong(p.get("datasourceId"));
+        if (dsId != null) {
+            DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
+            host = info.host();
+            if (info.port() != null) port = info.port();
+            if (info.username() != null && !info.username().isBlank()) username = info.username();
+            if (info.plainPassword() != null && !info.plainPassword().isBlank()) password = info.plainPassword();
+        }
+
         ConnectionFactory factory = new ConnectionFactory();
-        factory.setHost(str(p.get("host"), "rabbitmq"));
-        factory.setPort(Integer.parseInt(str(p.get("port"), "5672")));
-        factory.setUsername(str(p.get("username"), "dcmq"));
-        factory.setPassword(str(p.get("password"), "DcMq@2026"));
+        factory.setHost(host);
+        factory.setPort(port);
+        factory.setUsername(username);
+        factory.setPassword(password);
         String queue = str(p.get("queue"), "dc-queue");
 
         try (Connection conn = factory.newConnection(); Channel ch = conn.createChannel()) {
             ch.queueDeclare(queue, true, false, false, null);
-            ctx.log("已连接 RabbitMQ 队列: " + queue);
+            ctx.log("已连接 RabbitMQ 队列: " + queue + " (" + host + ":" + port + ")");
             DeliverCallback cb = (tag, delivery) -> {
                 String body = new String(delivery.getBody(), StandardCharsets.UTF_8);
                 handleRawMessage(ctx, body, processNodes, sinkNodes);
@@ -304,7 +384,13 @@ public class RealtimeJobManager implements ApplicationRunner {
     }
 
     private void runWebSocketLoop(RunningJobContext ctx, DagNode source, List<DagNode> processNodes, List<DagNode> sinkNodes) throws Exception {
-        String url = str(source.safeParams().get("url"), "");
+        Map<String, Object> p = source.safeParams();
+        String url = str(p.get("url"), "");
+        Long dsId = parseLong(p.get("datasourceId"));
+        if (dsId != null) {
+            DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
+            url = StreamDataSourceAdapter.resolveWebSocketUrl(info);
+        }
         HttpClient client = HttpClient.newHttpClient();
         StringBuilder frameBuf = new StringBuilder();
         WebSocket ws = client.newWebSocketBuilder()
@@ -360,15 +446,60 @@ public class RealtimeJobManager implements ApplicationRunner {
             case "rt_ontology_track_sink" -> forwardTrackRecord(str(p.get("ontologyCode"), "maritime_air_kg"), record);
             case "rt_table_sink" -> dynamicTableWriter.writeRecord(
                     Long.parseLong(str(p.get("datasourceId"), "1")),
-                    str(p.get("tableName"), "rt_fixed_out"),
+                    str(p.get("tableName"), "rt_sensor_fixed"),
                     record, false);
             case "rt_kafka_sink" -> {
                 Properties props = new Properties();
-                props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, str(p.get("bootstrapServers"), defaultKafkaBootstrap));
+                props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, resolveKafkaBootstrap(p));
                 props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
                 props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
                 try (KafkaProducer<String, String> prod = new KafkaProducer<>(props)) {
                     prod.send(new ProducerRecord<>(str(p.get("topic"), "dc-out"), objectMapper.writeValueAsString(record))).get(5, TimeUnit.SECONDS);
+                }
+            }
+            case "rt_rabbitmq_sink" -> {
+                String host = str(p.get("host"), "rabbitmq");
+                int port = Integer.parseInt(str(p.get("port"), "5672"));
+                String username = str(p.get("username"), "dcmq");
+                String password = str(p.get("password"), "DcMq@2026");
+                Long dsId = parseLong(p.get("datasourceId"));
+                if (dsId != null) {
+                    DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
+                    host = info.host();
+                    if (info.port() != null) port = info.port();
+                    if (info.username() != null && !info.username().isBlank()) username = info.username();
+                    if (info.plainPassword() != null && !info.plainPassword().isBlank()) password = info.plainPassword();
+                }
+                ConnectionFactory factory = new ConnectionFactory();
+                factory.setHost(host);
+                factory.setPort(port);
+                factory.setUsername(username);
+                factory.setPassword(password);
+                String queue = str(p.get("queue"), "dc-out-queue");
+                byte[] payload = objectMapper.writeValueAsString(record).getBytes(StandardCharsets.UTF_8);
+                try (Connection conn = factory.newConnection(); Channel ch = conn.createChannel()) {
+                    ch.queueDeclare(queue, true, false, false, null);
+                    ch.basicPublish("", queue, null, payload);
+                }
+            }
+            case "rt_ws_sink" -> {
+                String url = str(p.get("url"), "");
+                Long dsId = parseLong(p.get("datasourceId"));
+                if (dsId != null) {
+                    DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
+                    url = StreamDataSourceAdapter.resolveWebSocketUrl(info);
+                }
+                HttpClient client = HttpClient.newHttpClient();
+                WebSocket ws = client.newWebSocketBuilder()
+                        .buildAsync(URI.create(url), new WebSocket.Listener() {})
+                        .get(5, TimeUnit.SECONDS);
+                try {
+                    ws.sendText(objectMapper.writeValueAsString(record), true).get(5, TimeUnit.SECONDS);
+                } finally {
+                    try {
+                        ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(2, TimeUnit.SECONDS);
+                    } catch (Exception ignored) {
+                    }
                 }
             }
         }
@@ -386,34 +517,11 @@ public class RealtimeJobManager implements ApplicationRunner {
                 Double.parseDouble(lng.toString()), Double.parseDouble(lat.toString()), alt, spd, hdg);
     }
 
-    private List<DagNode> topoOrder(DagDefinition dag) {
-        Map<String, DagNode> map = new LinkedHashMap<>();
-        Map<String, Integer> deg = new HashMap<>();
-        Map<String, List<String>> adj = new HashMap<>();
-        for (DagNode n : dag.safeNodes()) {
-            map.put(n.id(), n);
-            deg.put(n.id(), 0);
-            adj.put(n.id(), new ArrayList<>());
-        }
-        for (DagEdge e : dag.safeEdges()) {
-            if (map.containsKey(e.source()) && map.containsKey(e.target())) {
-                adj.get(e.source()).add(e.target());
-                deg.put(e.target(), deg.get(e.target()) + 1);
-            }
-        }
-        Queue<String> q = new LinkedList<>();
-        deg.forEach((k, v) -> { if (v == 0) q.add(k); });
-        List<DagNode> res = new ArrayList<>();
-        while (!q.isEmpty()) {
-            String cur = q.poll();
-            res.add(map.get(cur));
-            for (String nxt : adj.get(cur)) {
-                int nd = deg.get(nxt) - 1;
-                deg.put(nxt, nd);
-                if (nd == 0) q.add(nxt);
-            }
-        }
-        return res;
+    private Long parseLong(Object o) {
+        if (o == null) return null;
+        String s = o.toString().trim();
+        if (s.isEmpty()) return null;
+        try { return Long.parseLong(s); } catch (Exception e) { return null; }
     }
 
     private String str(Object o, String def) {

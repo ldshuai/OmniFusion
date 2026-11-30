@@ -8,6 +8,9 @@ import com.datacollect.message.MessageWebSocketHandler;
 import com.datacollect.realtime.DynamicTableWriter;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
@@ -20,10 +23,17 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 @Service
 @Order(50)
 public class FormService implements ApplicationRunner {
+    private static final Logger log = LoggerFactory.getLogger(FormService.class);
+    private static final int MAX_PRECHECK_ERROR_PREVIEW = 200;
+
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final DataSourceService dataSourceService;
@@ -32,6 +42,16 @@ public class FormService implements ApplicationRunner {
     private final DynamicTableWriter tableWriter;
     private final MessageService messageService;
     private final MessageWebSocketHandler wsHandler;
+
+    private final Map<Long, Map<String, Object>> importProgressMap = new ConcurrentHashMap<>();
+    private final ExecutorService importExecutor = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "form-audit-import");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private record PrecheckResult(int errorRowCount, List<Map<String, Object>> errorItems) {}
+    private record ParsedFileResult(List<Map<String, Object>> rows, int dataStartRowNo) {}
 
     public FormService(
             JdbcTemplate jdbc,
@@ -52,8 +72,33 @@ public class FormService implements ApplicationRunner {
         this.wsHandler = wsHandler;
     }
 
+    @PreDestroy
+    public void shutdownExecutor() {
+        importExecutor.shutdownNow();
+    }
+
     @Override
     public void run(ApplicationArguments args) {
+        // 防御性确保批次审核与历史关联列存在（与 V8 迁移脚本保持一致）
+        jdbc.execute("ALTER TABLE form_submission ADD COLUMN IF NOT EXISTS record_count INT NOT NULL DEFAULT 1");
+        jdbc.execute("ALTER TABLE form_submission ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255)");
+        jdbc.execute("ALTER TABLE form_submission ADD COLUMN IF NOT EXISTS precheck_error_count INT NOT NULL DEFAULT 0");
+        jdbc.execute("ALTER TABLE form_submission ADD COLUMN IF NOT EXISTS precheck_errors_json JSONB DEFAULT '[]'::jsonb");
+        jdbc.execute("ALTER TABLE form_submission ADD COLUMN IF NOT EXISTS import_job_id BIGINT");
+
+        jdbc.execute("ALTER TABLE form_import_job ADD COLUMN IF NOT EXISTS task_id BIGINT");
+        jdbc.execute("ALTER TABLE form_import_job ADD COLUMN IF NOT EXISTS submission_id BIGINT");
+        jdbc.execute("ALTER TABLE form_import_job ADD COLUMN IF NOT EXISTS source_mode VARCHAR(24)");
+        jdbc.execute("ALTER TABLE form_import_job ADD COLUMN IF NOT EXISTS processed_rows INT NOT NULL DEFAULT 0");
+
+        jdbc.update(
+                "UPDATE form_import_job j " +
+                "SET task_id = (SELECT MIN(t.id) FROM form_task t WHERE t.template_id = j.template_id) " +
+                "WHERE j.task_id IS NULL");
+        // 若上次进程意外中断导致残留进行中任务，启动时自动收口为失败，避免前端永久卡在入库中
+        jdbc.update("UPDATE form_import_job SET status = 'FAILED' WHERE status = 'RUNNING'");
+        jdbc.update("UPDATE form_submission SET audit_status = 'IMPORT_FAILED' WHERE audit_status = 'IMPORTING'");
+
         Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM form_template", Integer.class);
         if (cnt == null || cnt == 0) {
             List<Long> dsIds = jdbc.queryForList("SELECT id FROM ds_datasource ORDER BY id ASC LIMIT 1", Long.class);
@@ -143,10 +188,39 @@ public class FormService implements ApplicationRunner {
         return exporter.exportOfflineHtml(templateId, (String) tpl.get("name"), (Map<String, Object>) tpl.get("schema"));
     }
 
-    // ==================== 2. 填报任务与在线/离线提交 ====================
+    // ==================== 2. 填报任务与在线/离线/表格提交 ====================
     public List<Map<String, Object>> listTasks() {
         return jdbc.queryForList(
-                "SELECT t.*, ft.name AS template_name FROM form_task t JOIN form_template ft ON t.template_id = ft.id ORDER BY t.id DESC");
+                "SELECT t.*, ft.name AS template_name, " +
+                "COALESCE(ij.job_count, 0) AS import_job_count, " +
+                "COALESCE(ij.success_rows, 0) AS import_success_rows, " +
+                "COALESCE(ij.failed_rows, 0) AS import_failed_rows, " +
+                "lj.status AS latest_import_status, " +
+                "lj.id AS latest_import_job_id, " +
+                "lj.created_at AS latest_import_at, " +
+                "COALESCE(ps.pending_audit_count, 0) AS pending_audit_count, " +
+                "COALESCE(ps.pending_record_count, 0) AS pending_record_count, " +
+                "COALESCE(ps.importing_count, 0) AS importing_count " +
+                "FROM form_task t " +
+                "JOIN form_template ft ON t.template_id = ft.id " +
+                "LEFT JOIN (" +
+                "  SELECT task_id, COUNT(*) AS job_count, " +
+                "         COALESCE(SUM(success_rows), 0) AS success_rows, " +
+                "         COALESCE(SUM(failed_rows), 0) AS failed_rows " +
+                "  FROM form_import_job WHERE task_id IS NOT NULL GROUP BY task_id" +
+                ") ij ON ij.task_id = t.id " +
+                "LEFT JOIN LATERAL (" +
+                "  SELECT id, status, created_at FROM form_import_job " +
+                "  WHERE task_id = t.id ORDER BY created_at DESC, id DESC LIMIT 1" +
+                ") lj ON TRUE " +
+                "LEFT JOIN (" +
+                "  SELECT task_id, " +
+                "         COUNT(*) FILTER (WHERE audit_status = 'PENDING_REVIEW') AS pending_audit_count, " +
+                "         COALESCE(SUM(record_count) FILTER (WHERE audit_status = 'PENDING_REVIEW'), 0) AS pending_record_count, " +
+                "         COUNT(*) FILTER (WHERE audit_status = 'IMPORTING') AS importing_count " +
+                "  FROM form_submission GROUP BY task_id" +
+                ") ps ON ps.task_id = t.id " +
+                "ORDER BY t.id DESC");
     }
 
     public Long createTask(Long templateId, String title, List<Long> assigneeIds, Long reviewerId, String deadline, Long userId) {
@@ -161,141 +235,518 @@ public class FormService implements ApplicationRunner {
         return id;
     }
 
-    @SuppressWarnings("unchecked")
+    public void archiveTask(Long taskId) {
+        int updated = jdbc.update("UPDATE form_task SET status = 'ARCHIVED' WHERE id = ?", taskId);
+        if (updated == 0) throw new BusinessException(404, "填报任务不存在");
+    }
+
+    public void reopenTask(Long taskId) {
+        int updated = jdbc.update("UPDATE form_task SET status = 'OPEN' WHERE id = ?", taskId);
+        if (updated == 0) throw new BusinessException(404, "填报任务不存在");
+    }
+
     public Map<String, Object> submit(Long taskId, String submitMode, Map<String, Object> data, Long userId) {
-        List<Map<String, Object>> tasks = jdbc.queryForList("SELECT * FROM form_task WHERE id = ?", taskId);
-        if (tasks.isEmpty()) throw new BusinessException(404, "填报任务不存在");
-        Long templateId = ((Number) tasks.get(0).get("template_id")).longValue();
+        return submit(taskId, submitMode, null, data, userId);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> submit(Long taskId, String submitMode, String fileName, Map<String, Object> data, Long userId) {
+        Map<String, Object> task = requireOpenTask(taskId);
+        if (data == null || data.isEmpty()) {
+            throw new BusinessException("提交的数据内容不能为空");
+        }
+        Long templateId = ((Number) task.get("template_id")).longValue();
         Map<String, Object> tpl = getTemplate(templateId);
         Map<String, Object> schema = (Map<String, Object>) tpl.get("schema");
+        String mode = (submitMode != null && !submitMode.isBlank()) ? submitMode.toUpperCase() : "ONLINE";
+        String resolvedFileName = (fileName != null && !fileName.isBlank())
+                ? fileName.trim()
+                : ("OFFLINE_HTML".equals(mode) ? "离线数据包.json" : "在线单条填报");
 
-        List<String> errs = validator.validate(schema, data);
-        if (!errs.isEmpty()) {
-            throw new BusinessException("数据校验未通过: " + String.join("; ", errs));
-        }
+        PrecheckResult precheck = precheckRecords(schema, List.of(data), 1);
 
         Long subId = jdbc.queryForObject(
-                "INSERT INTO form_submission (task_id, template_id, submit_mode, data_json, audit_status, submitted_by) " +
-                "VALUES (?, ?, ?, CAST(? AS JSONB), 'PENDING_REVIEW', ?) RETURNING id",
-                Long.class, taskId, templateId, submitMode != null ? submitMode : "ONLINE", toJson(data), userId);
-        return Map.of("id", subId, "auditStatus", "PENDING_REVIEW");
+                "INSERT INTO form_submission (task_id, template_id, submit_mode, data_json, record_count, source_file_name, precheck_error_count, precheck_errors_json, audit_status, submitted_by) " +
+                "VALUES (?, ?, ?, CAST(? AS JSONB), 1, ?, ?, CAST(? AS JSONB), 'PENDING_REVIEW', ?) RETURNING id",
+                Long.class,
+                taskId, templateId, mode, toJson(data), resolvedFileName,
+                precheck.errorRowCount(), toJson(precheck.errorItems()), userId);
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("id", subId);
+        res.put("taskId", taskId);
+        res.put("recordCount", 1);
+        res.put("precheckErrorCount", precheck.errorRowCount());
+        res.put("auditStatus", "PENDING_REVIEW");
+        return res;
     }
 
-    public List<Map<String, Object>> listSubmissions(Long taskId, String auditStatus) {
-        StringBuilder sql = new StringBuilder(
-                "SELECT s.*, ft.name AS template_name, t.title AS task_title " +
-                "FROM form_submission s JOIN form_template ft ON s.template_id = ft.id JOIN form_task t ON s.task_id = t.id WHERE 1=1");
-        List<Object> args = new ArrayList<>();
-        if (taskId != null) { sql.append(" AND s.task_id = ?"); args.add(taskId); }
-        if (auditStatus != null && !auditStatus.isBlank()) { sql.append(" AND s.audit_status = ?"); args.add(auditStatus.toUpperCase()); }
-        sql.append(" ORDER BY s.submitted_at DESC LIMIT 200");
-        return jdbc.queryForList(sql.toString(), args.toArray());
+    public Map<String, Object> submitBatch(Long taskId, String submitMode, List<Map<String, Object>> records, Long userId) {
+        return submitBatch(taskId, submitMode, null, records, userId);
     }
 
-    public void auditSubmission(Long subId, boolean approve, String comment, Long auditorId) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM form_submission WHERE id = ?", subId);
-        if (rows.isEmpty()) throw new BusinessException(404, "填报记录不存在");
-        Map<String, Object> sub = rows.get(0);
-        String nextStatus = approve ? "APPROVED" : "REJECTED";
-
-        jdbc.update("UPDATE form_submission SET audit_status=?, audit_comment=?, audited_by=?, audited_at=NOW() WHERE id=?",
-                nextStatus, comment, auditorId, subId);
-
-        if (approve) {
-            Long tplId = ((Number) sub.get("template_id")).longValue();
-            Map<String, Object> tpl = getTemplate(tplId);
-            if (tpl.get("datasource_id") != null && tpl.get("target_table") != null) {
-                Long dsId = ((Number) tpl.get("datasource_id")).longValue();
-                String tbl = String.valueOf(tpl.get("target_table"));
-                tableWriter.writeRecord(dsId, tbl, parseMap(sub.get("data_json")), true);
-            }
-        }
-        Long submitter = sub.get("submitted_by") != null ? ((Number) sub.get("submitted_by")).longValue() : 1L;
-        messageService.send(submitter, "FORM_AUDIT", approve ? "INFO" : "WARN",
-                "填报审核" + (approve ? "已通过" : "已驳回") + " (#" + subId + ")",
-                comment != null ? comment : "", "FORM_SUBMISSION", subId);
-    }
-
-    // ==================== 3. 分类/直接批量导入、进度推送与异常数据 ====================
     @SuppressWarnings("unchecked")
-    public Map<String, Object> importDataFile(Long templateId, String importMode, MultipartFile file, Long userId) throws Exception {
-        long t0 = System.currentTimeMillis();
+    public Map<String, Object> submitBatch(Long taskId, String submitMode, String fileName, List<Map<String, Object>> records, Long userId) {
+        if (records == null || records.isEmpty()) {
+            throw new BusinessException("数据包中没有可提交的记录");
+        }
+        Map<String, Object> task = requireOpenTask(taskId);
+        Long templateId = ((Number) task.get("template_id")).longValue();
         Map<String, Object> tpl = getTemplate(templateId);
         Map<String, Object> schema = (Map<String, Object>) tpl.get("schema");
-        String fileName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "import.csv";
-        byte[] bytes = file.getBytes();
+        String mode = (submitMode != null && !submitMode.isBlank()) ? submitMode.toUpperCase() : "OFFLINE_HTML";
+        String resolvedFileName = (fileName != null && !fileName.isBlank()) ? fileName.trim() : "离线数据包.json";
 
-        List<Map<String, Object>> parsedRows = parseImportFile(fileName, bytes);
-        Long jobId = jdbc.queryForObject(
-                "INSERT INTO form_import_job (template_id, import_mode, file_name, status, total_rows, created_by) VALUES (?, ?, ?, 'RUNNING', ?, ?) RETURNING id",
-                Long.class, templateId, importMode != null ? importMode : "CLASSIFIED", fileName, parsedRows.size(), userId);
+        // 不阻断上传：执行预检并标注疑似异常行数，整包生成 1 条批次审核记录
+        PrecheckResult precheck = precheckRecords(schema, records, 1);
 
-        int success = 0;
-        int failed = 0;
-        Set<String> seenKeys = new HashSet<>();
-        Long dsId = tpl.get("datasource_id") != null ? ((Number) tpl.get("datasource_id")).longValue() : null;
-        String targetTbl = tpl.get("target_table") != null ? String.valueOf(tpl.get("target_table")) : null;
+        Long subId = jdbc.queryForObject(
+                "INSERT INTO form_submission (task_id, template_id, submit_mode, data_json, record_count, source_file_name, precheck_error_count, precheck_errors_json, audit_status, submitted_by) " +
+                "VALUES (?, ?, ?, CAST(? AS JSONB), ?, ?, ?, CAST(? AS JSONB), 'PENDING_REVIEW', ?) RETURNING id",
+                Long.class,
+                taskId, templateId, mode, toJson(records), records.size(), resolvedFileName,
+                precheck.errorRowCount(), toJson(precheck.errorItems()), userId);
 
-        for (int i = 0; i < parsedRows.size(); i++) {
-            Map<String, Object> row = parsedRows.get(i);
-            int rowNo = i + 2;
-            List<String> errs = new ArrayList<>(validator.validate(schema, row));
-            // 重复主键/首列检查
-            String firstVal = row.values().stream().filter(Objects::nonNull).map(Object::toString).findFirst().orElse("");
-            if (!firstVal.isBlank() && !seenKeys.add(firstVal)) {
-                errs.add("检测到重复主键/标识: " + firstVal);
-            }
-
-            if (!errs.isEmpty()) {
-                failed++;
-                jdbc.update(
-                        "INSERT INTO form_import_error (import_job_id, row_no, raw_row_json, error_reason) VALUES (?, ?, CAST(? AS JSONB), ?)",
-                        jobId, rowNo, toJson(row), String.join("; ", errs));
-            } else {
-                success++;
-                if (dsId != null && targetTbl != null) {
-                    tableWriter.writeRecord(dsId, targetTbl, row, true);
-                }
-            }
-            // 实时推送导入进度
-            wsHandler.broadcast(Map.of(
-                    "type", "FORM_IMPORT_PROGRESS",
-                    "jobId", jobId,
-                    "total", parsedRows.size(),
-                    "processed", i + 1,
-                    "success", success,
-                    "failed", failed,
-                    "percent", parsedRows.isEmpty() ? 100 : (int) Math.round((i + 1) * 100.0 / parsedRows.size())
-            ));
-        }
-
-        long dur = System.currentTimeMillis() - t0;
-        String status = failed == 0 ? "SUCCESS" : (success > 0 ? "PARTIAL" : "FAILED");
-        jdbc.update("UPDATE form_import_job SET status=?, success_rows=?, failed_rows=?, duration_ms=? WHERE id=?",
-                status, success, failed, dur, jobId);
-
-        return Map.of("jobId", jobId, "status", status, "totalRows", parsedRows.size(), "successRows", success, "failedRows", failed, "durationMs", dur);
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("id", subId);
+        res.put("taskId", taskId);
+        res.put("count", records.size());
+        res.put("recordCount", records.size());
+        res.put("precheckErrorCount", precheck.errorRowCount());
+        res.put("auditStatus", "PENDING_REVIEW");
+        return res;
     }
 
-    public List<Map<String, Object>> listImportJobs() {
-        return jdbc.queryForList(
-                "SELECT j.*, ft.name AS template_name FROM form_import_job j JOIN form_template ft ON j.template_id = ft.id ORDER BY j.created_at DESC LIMIT 50");
+    // 上传表格（.xlsx / .xls / .csv）：解析并预检，直接生成 1 条待审核记录，审核通过并入库后再写库与关联导入历史
+    public Map<String, Object> importDataFile(Long templateId, String importMode, MultipartFile file, Long userId) throws Exception {
+        return importDataFile(templateId, null, importMode, file, userId);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> importDataFile(Long templateId, Long taskId, String importMode, MultipartFile file, Long userId) throws Exception {
+        Long resolvedTaskId = taskId;
+        Long resolvedTemplateId = templateId;
+
+        if (resolvedTaskId != null) {
+            Map<String, Object> task = requireOpenTask(resolvedTaskId);
+            if (resolvedTemplateId == null) {
+                resolvedTemplateId = ((Number) task.get("template_id")).longValue();
+            }
+        } else if (resolvedTemplateId != null) {
+            List<Long> taskIds = jdbc.queryForList(
+                    "SELECT id FROM form_task WHERE template_id = ? AND status <> 'ARCHIVED' ORDER BY id DESC LIMIT 1",
+                    Long.class, resolvedTemplateId);
+            if (!taskIds.isEmpty()) {
+                resolvedTaskId = taskIds.get(0);
+            }
+        }
+        if (resolvedTaskId == null) {
+            throw new BusinessException("请先关联有效的进行中填报任务后再上传表格");
+        }
+
+        Map<String, Object> tpl = getTemplate(resolvedTemplateId);
+        Map<String, Object> schema = (Map<String, Object>) tpl.get("schema");
+        String fileName = file.getOriginalFilename() != null && !file.getOriginalFilename().isBlank()
+                ? file.getOriginalFilename()
+                : "batch_upload.xlsx";
+        byte[] bytes = file.getBytes();
+
+        ParsedFileResult parsed = parseImportFile(fileName, bytes, schema);
+        if (parsed.rows().isEmpty()) {
+            throw new BusinessException("上传文件中未解析到有效数据行，请检查表头与数据内容");
+        }
+
+        PrecheckResult precheck = precheckRecords(schema, parsed.rows(), parsed.dataStartRowNo());
+
+        Long subId = jdbc.queryForObject(
+                "INSERT INTO form_submission (task_id, template_id, submit_mode, data_json, record_count, source_file_name, precheck_error_count, precheck_errors_json, audit_status, submitted_by) " +
+                "VALUES (?, ?, 'EXCEL_IMPORT', CAST(? AS JSONB), ?, ?, ?, CAST(? AS JSONB), 'PENDING_REVIEW', ?) RETURNING id",
+                Long.class,
+                resolvedTaskId, resolvedTemplateId, toJson(parsed.rows()), parsed.rows().size(), fileName,
+                precheck.errorRowCount(), toJson(precheck.errorItems()), userId);
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("submissionId", subId);
+        res.put("taskId", resolvedTaskId);
+        res.put("fileName", fileName);
+        res.put("totalRows", parsed.rows().size());
+        res.put("precheckErrorCount", precheck.errorRowCount());
+        res.put("auditStatus", "PENDING_REVIEW");
+        return res;
+    }
+
+    // ==================== 3. 填报记录审核（批次级）与异步入库进度 ====================
+    public List<Map<String, Object>> listSubmissions(Long taskId, String auditStatus) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT s.id, s.task_id, s.template_id, s.submit_mode, s.audit_status, s.audit_comment, " +
+                "s.record_count, s.source_file_name, s.precheck_error_count, s.import_job_id, " +
+                "s.submitted_by, s.submitted_at, s.audited_by, s.audited_at, " +
+                "ft.name AS template_name, t.title AS task_title, " +
+                "COALESCE(u.real_name, u.username, '用户#' || s.submitted_by) AS submitted_by_name, " +
+                "j.status AS import_status, j.total_rows AS import_total_rows, " +
+                "j.processed_rows AS import_processed_rows, j.success_rows AS import_success_rows, " +
+                "j.failed_rows AS import_failed_rows, j.duration_ms AS import_duration_ms " +
+                "FROM form_submission s " +
+                "JOIN form_template ft ON s.template_id = ft.id " +
+                "JOIN form_task t ON s.task_id = t.id " +
+                "LEFT JOIN sys_user u ON s.submitted_by = u.id " +
+                "LEFT JOIN form_import_job j ON s.import_job_id = j.id " +
+                "WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (taskId != null) {
+            sql.append(" AND s.task_id = ?");
+            args.add(taskId);
+        }
+        if (auditStatus != null && !auditStatus.isBlank()) {
+            sql.append(" AND s.audit_status = ?");
+            args.add(auditStatus.toUpperCase());
+        }
+        sql.append(" ORDER BY s.submitted_at DESC, s.id DESC LIMIT 200");
+        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
+
+        // 覆盖正在内存执行中的实时进度快照，确保列表加载即刻反映最新进度
+        for (Map<String, Object> row : rows) {
+            Long sid = ((Number) row.get("id")).longValue();
+            Map<String, Object> live = importProgressMap.get(sid);
+            if (live != null && "IMPORTING".equals(String.valueOf(row.get("audit_status")))) {
+                row.put("import_processed_rows", live.get("processed"));
+                row.put("import_success_rows", live.get("success"));
+                row.put("import_failed_rows", live.get("failed"));
+                row.put("import_total_rows", live.get("total"));
+                row.put("import_percent", live.get("percent"));
+            }
+        }
+        return rows;
+    }
+
+    public Map<String, Object> getSubmissionDetail(Long subId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, s.task_id, s.template_id, s.submit_mode, s.audit_status, s.audit_comment, " +
+                "s.record_count, s.source_file_name, s.precheck_error_count, " +
+                "s.precheck_errors_json::text AS precheck_errors_json, " +
+                "s.import_job_id, s.submitted_by, s.submitted_at, s.audited_by, s.audited_at, " +
+                "s.data_json::text AS data_json, " +
+                "ft.name AS template_name, ft.schema_json::text AS template_schema_json, t.title AS task_title, " +
+                "COALESCE(u.real_name, u.username, '用户#' || s.submitted_by) AS submitted_by_name, " +
+                "j.status AS import_status, j.total_rows AS import_total_rows, " +
+                "j.processed_rows AS import_processed_rows, j.success_rows AS import_success_rows, " +
+                "j.failed_rows AS import_failed_rows, j.duration_ms AS import_duration_ms " +
+                "FROM form_submission s " +
+                "JOIN form_template ft ON s.template_id = ft.id " +
+                "JOIN form_task t ON s.task_id = t.id " +
+                "LEFT JOIN sys_user u ON s.submitted_by = u.id " +
+                "LEFT JOIN form_import_job j ON s.import_job_id = j.id " +
+                "WHERE s.id = ?",
+                subId);
+        if (rows.isEmpty()) throw new BusinessException(404, "填报审核记录不存在: " + subId);
+        Map<String, Object> rec = new LinkedHashMap<>(rows.get(0));
+        Map<String, Object> live = importProgressMap.get(subId);
+        if (live != null) {
+            rec.put("liveProgress", live);
+        }
+        return rec;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> auditSubmission(Long subId, boolean approve, String comment, Long auditorId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.*, s.data_json::text AS data_json_text FROM form_submission s WHERE s.id = ?", subId);
+        if (rows.isEmpty()) throw new BusinessException(404, "填报审核记录不存在");
+        Map<String, Object> sub = rows.get(0);
+        String currentStatus = String.valueOf(sub.get("audit_status"));
+        Long taskId = ((Number) sub.get("task_id")).longValue();
+        Long submitter = sub.get("submitted_by") != null ? ((Number) sub.get("submitted_by")).longValue() : 1L;
+
+        if (!approve) {
+            if (!"PENDING_REVIEW".equalsIgnoreCase(currentStatus)) {
+                throw new BusinessException("当前记录状态不允许驳回");
+            }
+            jdbc.update("UPDATE form_submission SET audit_status='REJECTED', audit_comment=?, audited_by=?, audited_at=NOW() WHERE id=?",
+                    comment, auditorId, subId);
+            messageService.send(submitter, "FORM_AUDIT", "WARN",
+                    "填报审核已驳回 (#" + subId + ")",
+                    comment != null ? comment : "请核对后重新提交", "FORM_SUBMISSION", subId);
+            return Map.of(
+                    "submissionId", subId,
+                    "taskId", taskId,
+                    "auditStatus", "REJECTED"
+            );
+        }
+
+        // 已在入库中：直接返回当前实时进度，幂等防重复触发
+        if ("IMPORTING".equalsIgnoreCase(currentStatus)) {
+            return getSubmissionImportProgress(subId);
+        }
+        if (!"PENDING_REVIEW".equalsIgnoreCase(currentStatus)) {
+            throw new BusinessException("该批次审核记录已完成处理，无法重复入库");
+        }
+
+        Long tplId = ((Number) sub.get("template_id")).longValue();
+        Map<String, Object> tpl = getTemplate(tplId);
+        Map<String, Object> schema = (Map<String, Object>) tpl.get("schema");
+        String submitMode = sub.get("submit_mode") != null ? String.valueOf(sub.get("submit_mode")) : "ONLINE";
+        String sourceFileName = sub.get("source_file_name") != null && !String.valueOf(sub.get("source_file_name")).isBlank()
+                ? String.valueOf(sub.get("source_file_name"))
+                : defaultSourceFileName(submitMode, subId);
+
+        List<Map<String, Object>> records = extractRecords(sub.get("data_json_text"));
+        int totalRows = records.size();
+
+        // 创建关联该任务与该审核批次的导入历史记录（初始 RUNNING）
+        Long jobId = jdbc.queryForObject(
+                "INSERT INTO form_import_job (template_id, task_id, submission_id, import_mode, source_mode, file_name, status, total_rows, processed_rows, success_rows, failed_rows, duration_ms, created_by) " +
+                "VALUES (?, ?, ?, 'AUDIT_IMPORT', ?, ?, 'RUNNING', ?, 0, 0, 0, 0, ?) RETURNING id",
+                Long.class, tplId, taskId, subId, submitMode, sourceFileName, totalRows, auditorId);
+
+        // 先将审核记录切换为 IMPORTING 并绑定 import_job_id
+        jdbc.update(
+                "UPDATE form_submission SET audit_status='IMPORTING', audit_comment=?, audited_by=?, audited_at=NOW(), import_job_id=? WHERE id=?",
+                comment, auditorId, jobId, subId);
+
+        Map<String, Object> initialSnapshot = buildProgressPayload(
+                subId, jobId, taskId, "RUNNING", "IMPORTING", totalRows, 0, 0, 0, 0L);
+        importProgressMap.put(subId, initialSnapshot);
+        wsHandler.broadcast(initialSnapshot);
+
+        // 异步逐行校验写库并推送实时进度
+        Long dsId = tpl.get("datasource_id") != null ? ((Number) tpl.get("datasource_id")).longValue() : null;
+        String targetTbl = tpl.get("target_table") != null ? String.valueOf(tpl.get("target_table")) : null;
+        int rowNoOffset = "EXCEL_IMPORT".equalsIgnoreCase(submitMode) ? 2 : 1;
+
+        importExecutor.submit(() -> runAuditImportJob(
+                subId, jobId, taskId, submitter, submitMode, sourceFileName,
+                schema, dsId, targetTbl, records, rowNoOffset, comment));
+
+        return initialSnapshot;
+    }
+
+    private void runAuditImportJob(
+            Long subId,
+            Long jobId,
+            Long taskId,
+            Long submitter,
+            String submitMode,
+            String sourceFileName,
+            Map<String, Object> schema,
+            Long dsId,
+            String targetTbl,
+            List<Map<String, Object>> records,
+            int rowNoOffset,
+            String comment) {
+        long t0 = System.currentTimeMillis();
+        int total = records.size();
+        int success = 0;
+        int failed = 0;
+        int processed = 0;
+
+        try {
+            if (total == 0) {
+                finalizeImportJob(subId, jobId, taskId, submitter, sourceFileName, "FAILED", "IMPORT_FAILED", 0, 0, 0, 0, System.currentTimeMillis() - t0, "数据包中无有效记录");
+                return;
+            }
+
+            Set<String> seenKeys = new HashSet<>();
+            // 适度节拍：让小批次也能清晰看到平滑推进的进度条，同时大批次总附加等待不超过 ~1.2s
+            long stepDelayMs = total <= 1 ? 160L : (total <= 15 ? 55L : Math.max(8L, Math.min(25L, 1200L / total)));
+
+            for (int i = 0; i < total; i++) {
+                Map<String, Object> row = records.get(i);
+                int rowNo = i + rowNoOffset;
+                List<String> errs = new ArrayList<>(validator.validate(schema, row));
+
+                if (total > 1) {
+                    String firstVal = extractPrimaryKeyCandidate(schema, row);
+                    if (!firstVal.isBlank() && !seenKeys.add(firstVal)) {
+                        errs.add("检测到重复主键/标识: " + firstVal);
+                    }
+                }
+
+                if (!errs.isEmpty()) {
+                    failed++;
+                    jdbc.update(
+                            "INSERT INTO form_import_error (import_job_id, row_no, raw_row_json, error_reason) VALUES (?, ?, CAST(? AS JSONB), ?)",
+                            jobId, rowNo, toJson(row), String.join("; ", errs));
+                } else {
+                    try {
+                        if (dsId != null && targetTbl != null && !targetTbl.isBlank()) {
+                            tableWriter.writeRecord(dsId, targetTbl, sanitizeRowForDb(schema, row), true);
+                        }
+                        success++;
+                    } catch (Exception writeEx) {
+                        failed++;
+                        String reason = "写入目标表失败: " + (writeEx.getMessage() != null ? writeEx.getMessage() : writeEx.getClass().getSimpleName());
+                        jdbc.update(
+                                "INSERT INTO form_import_error (import_job_id, row_no, raw_row_json, error_reason) VALUES (?, ?, CAST(? AS JSONB), ?)",
+                                jobId, rowNo, toJson(row), reason);
+                    }
+                }
+
+                processed = i + 1;
+                if (processed % 5 == 0 || processed == total) {
+                    jdbc.update(
+                            "UPDATE form_import_job SET processed_rows=?, success_rows=?, failed_rows=? WHERE id=?",
+                            processed, success, failed, jobId);
+                }
+
+                Map<String, Object> snap = buildProgressPayload(
+                        subId, jobId, taskId, "RUNNING", "IMPORTING", total, processed, success, failed, System.currentTimeMillis() - t0);
+                importProgressMap.put(subId, snap);
+                wsHandler.broadcast(snap);
+
+                if (stepDelayMs > 0) {
+                    try {
+                        Thread.sleep(stepDelayMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+
+            long dur = System.currentTimeMillis() - t0;
+            String jobStatus = failed == 0 ? "SUCCESS" : (success > 0 ? "PARTIAL_SUCCESS" : "FAILED");
+            String finalAuditStatus = failed == 0 ? "APPROVED" : (success > 0 ? "PARTIAL_APPROVED" : "IMPORT_FAILED");
+            finalizeImportJob(subId, jobId, taskId, submitter, sourceFileName, jobStatus, finalAuditStatus, total, processed, success, failed, dur, comment);
+        } catch (Throwable ex) {
+            log.error("Batch audit import failed unexpectedly for submissionId={}", subId, ex);
+            long dur = System.currentTimeMillis() - t0;
+            try {
+                jdbc.update(
+                        "INSERT INTO form_import_error (import_job_id, row_no, raw_row_json, error_reason) VALUES (?, ?, CAST(? AS JSONB), ?)",
+                        jobId, Math.max(1, processed + 1), "{}", "系统异常中断: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()));
+            } catch (Exception ignored) {}
+            finalizeImportJob(subId, jobId, taskId, submitter, sourceFileName, "FAILED", "IMPORT_FAILED", total, processed, success, Math.max(failed, total - success), dur, comment);
+        }
+    }
+
+    private void finalizeImportJob(
+            Long subId,
+            Long jobId,
+            Long taskId,
+            Long submitter,
+            String sourceFileName,
+            String jobStatus,
+            String finalAuditStatus,
+            int total,
+            int processed,
+            int success,
+            int failed,
+            long durMs,
+            String comment) {
+        jdbc.update(
+                "UPDATE form_import_job SET status=?, processed_rows=?, success_rows=?, failed_rows=?, duration_ms=? WHERE id=?",
+                jobStatus, processed, success, failed, durMs, jobId);
+        jdbc.update(
+                "UPDATE form_submission SET audit_status=? WHERE id=?",
+                finalAuditStatus, subId);
+
+        Map<String, Object> finalSnap = buildProgressPayload(
+                subId, jobId, taskId, jobStatus, finalAuditStatus, total, processed, success, failed, durMs);
+        importProgressMap.put(subId, finalSnap);
+        wsHandler.broadcast(finalSnap);
+
+        String titleSuffix = switch (finalAuditStatus) {
+            case "APPROVED" -> "已全部入库";
+            case "PARTIAL_APPROVED" -> "已部分入库";
+            default -> "入库失败";
+        };
+        String level = "APPROVED".equals(finalAuditStatus) ? "INFO" : "WARN";
+        String msgContent = String.format("批次「%s」处理完成：共 %d 条，成功 %d 条，失败 %d 条%s",
+                sourceFileName, total, success, failed,
+                (comment != null && !comment.isBlank()) ? "；审核意见：" + comment : "");
+        messageService.send(submitter, "FORM_AUDIT", level,
+                "填报审核" + titleSuffix + " (#" + subId + ")", msgContent, "FORM_SUBMISSION", subId);
+    }
+
+    public Map<String, Object> getSubmissionImportProgress(Long subId) {
+        Map<String, Object> cached = importProgressMap.get(subId);
+        if (cached != null) {
+            return cached;
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, s.task_id, s.audit_status, s.record_count, s.import_job_id, " +
+                "j.status AS job_status, j.total_rows, j.processed_rows, j.success_rows, j.failed_rows, j.duration_ms " +
+                "FROM form_submission s LEFT JOIN form_import_job j ON s.import_job_id = j.id WHERE s.id = ?",
+                subId);
+        if (rows.isEmpty()) throw new BusinessException(404, "填报审核记录不存在: " + subId);
+        Map<String, Object> r = rows.get(0);
+        Long jobId = r.get("import_job_id") != null ? ((Number) r.get("import_job_id")).longValue() : null;
+        Long taskId = ((Number) r.get("task_id")).longValue();
+        String auditStatus = String.valueOf(r.get("audit_status"));
+        String jobStatus = r.get("job_status") != null ? String.valueOf(r.get("job_status")) : ("IMPORTING".equals(auditStatus) ? "RUNNING" : "IDLE");
+        int total = r.get("total_rows") != null ? ((Number) r.get("total_rows")).intValue() : ((Number) r.get("record_count")).intValue();
+        int processed = r.get("processed_rows") != null ? ((Number) r.get("processed_rows")).intValue() : ("RUNNING".equals(jobStatus) ? 0 : total);
+        int success = r.get("success_rows") != null ? ((Number) r.get("success_rows")).intValue() : 0;
+        int failed = r.get("failed_rows") != null ? ((Number) r.get("failed_rows")).intValue() : 0;
+        long durMs = r.get("duration_ms") != null ? ((Number) r.get("duration_ms")).longValue() : 0L;
+        return buildProgressPayload(subId, jobId, taskId, jobStatus, auditStatus, total, processed, success, failed, durMs);
+    }
+
+    private Map<String, Object> buildProgressPayload(
+            Long submissionId,
+            Long jobId,
+            Long taskId,
+            String jobStatus,
+            String auditStatus,
+            int total,
+            int processed,
+            int success,
+            int failed,
+            long durationMs) {
+        int percent;
+        if (!"RUNNING".equalsIgnoreCase(jobStatus) && !"IDLE".equalsIgnoreCase(jobStatus)) {
+            percent = 100;
+        } else if (total <= 0) {
+            percent = 100;
+        } else {
+            percent = Math.min(100, (int) Math.round(processed * 100.0 / total));
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "FORM_IMPORT_PROGRESS");
+        payload.put("submissionId", submissionId);
+        payload.put("jobId", jobId);
+        payload.put("taskId", taskId);
+        payload.put("status", jobStatus);
+        payload.put("auditStatus", auditStatus);
+        payload.put("total", total);
+        payload.put("processed", processed);
+        payload.put("success", success);
+        payload.put("failed", failed);
+        payload.put("percent", percent);
+        payload.put("durationMs", durationMs);
+        return payload;
+    }
+
+    // ==================== 4. 导入历史与异常明细 ====================
+    public List<Map<String, Object>> listImportJobs(Long taskId) {
+        String baseSql =
+                "SELECT j.*, ft.name AS template_name, t.title AS task_title, " +
+                "s.audit_status AS submission_audit_status, s.audit_comment AS audit_comment, " +
+                "COALESCE(j.source_mode, s.submit_mode, 'EXCEL_IMPORT') AS resolved_source_mode " +
+                "FROM form_import_job j " +
+                "JOIN form_template ft ON j.template_id = ft.id " +
+                "LEFT JOIN form_task t ON j.task_id = t.id " +
+                "LEFT JOIN form_submission s ON j.submission_id = s.id ";
+        if (taskId != null) {
+            return jdbc.queryForList(baseSql + "WHERE j.task_id = ? ORDER BY j.created_at DESC, j.id DESC LIMIT 100", taskId);
+        }
+        return jdbc.queryForList(baseSql + "ORDER BY j.created_at DESC, j.id DESC LIMIT 100");
     }
 
     public List<Map<String, Object>> listImportErrors(Long jobId, String keyword) {
         if (keyword != null && !keyword.isBlank()) {
             return jdbc.queryForList(
-                    "SELECT * FROM form_import_error WHERE import_job_id = ? AND error_reason ILIKE ? ORDER BY row_no ASC",
+                    "SELECT id, import_job_id, row_no, raw_row_json::text AS raw_row_json, error_reason FROM form_import_error WHERE import_job_id = ? AND error_reason ILIKE ? ORDER BY row_no ASC",
                     jobId, "%" + keyword + "%");
         }
-        return jdbc.queryForList("SELECT * FROM form_import_error WHERE import_job_id = ? ORDER BY row_no ASC", jobId);
+        return jdbc.queryForList("SELECT id, import_job_id, row_no, raw_row_json::text AS raw_row_json, error_reason FROM form_import_error WHERE import_job_id = ? ORDER BY row_no ASC", jobId);
     }
 
     public byte[] exportImportErrors(Long jobId) throws Exception {
         return exporter.exportErrorExcel(listImportErrors(jobId, null));
     }
 
-    // ==================== 4. 多周期统计 (日/周/月/季/年) ====================
+    // ==================== 5. 多周期统计 (日/周/月/季/年) ====================
     public Map<String, Object> stats(String granularity) {
         String g = granularity == null ? "day" : granularity.toLowerCase();
         String truncUnit = switch (g) {
@@ -303,36 +754,288 @@ public class FormService implements ApplicationRunner {
             default -> "day";
         };
         Long totalSub = jdbc.queryForObject("SELECT COUNT(*) FROM form_submission", Long.class);
+        Long totalRecords = jdbc.queryForObject("SELECT COALESCE(SUM(record_count), 0) FROM form_submission", Long.class);
+        Long pendingCount = jdbc.queryForObject("SELECT COUNT(*) FROM form_submission WHERE audit_status = 'PENDING_REVIEW'", Long.class);
         Long totalImportRows = jdbc.queryForObject("SELECT COALESCE(SUM(success_rows), 0) FROM form_import_job", Long.class);
+        Long totalFailedRows = jdbc.queryForObject("SELECT COALESCE(SUM(failed_rows), 0) FROM form_import_job", Long.class);
+
+        long okRows = totalImportRows != null ? totalImportRows : 0L;
+        long failRows = totalFailedRows != null ? totalFailedRows : 0L;
+        double importPassRate = (okRows + failRows) > 0
+                ? Math.round(okRows * 1000.0 / (okRows + failRows)) / 10.0
+                : 100.0;
+
         List<Map<String, Object>> statusDist = jdbc.queryForList(
-                "SELECT audit_status AS status, COUNT(*) AS count FROM form_submission GROUP BY audit_status");
+                "SELECT audit_status AS status, COUNT(*) AS count, COALESCE(SUM(record_count), 0) AS records " +
+                "FROM form_submission GROUP BY audit_status ORDER BY count DESC");
+
+        List<Map<String, Object>> modeDist = jdbc.queryForList(
+                "SELECT CASE " +
+                "  WHEN UPPER(submit_mode) = 'EXCEL_IMPORT' THEN 'EXCEL_IMPORT' " +
+                "  WHEN UPPER(submit_mode) IN ('OFFLINE', 'OFFLINE_HTML') THEN 'OFFLINE_HTML' " +
+                "  ELSE 'ONLINE' END AS mode, " +
+                "COUNT(*) AS count, COALESCE(SUM(record_count), 0) AS records " +
+                "FROM form_submission GROUP BY 1 ORDER BY records DESC, count DESC");
+
         List<Map<String, Object>> trend = jdbc.queryForList(
-                "SELECT TO_CHAR(DATE_TRUNC('" + truncUnit + "', submitted_at), 'YYYY-MM-DD') AS period, COUNT(*) AS count " +
+                "SELECT TO_CHAR(DATE_TRUNC('" + truncUnit + "', submitted_at), 'YYYY-MM-DD') AS period, " +
+                "COUNT(*) AS count, COALESCE(SUM(record_count), 0) AS records " +
                 "FROM form_submission GROUP BY 1 ORDER BY 1 ASC");
+
+        String domainCaseSql =
+                "CASE " +
+                "  WHEN COALESCE(t.title, '') || COALESCE(ft.name, '') ~ '测绘地理|控制点|岸线' THEN '测绘地理' " +
+                "  WHEN COALESCE(t.title, '') || COALESCE(ft.name, '') ~ '气象水文|风浪|潮位|海流' THEN '气象水文' " +
+                "  WHEN COALESCE(t.title, '') || COALESCE(ft.name, '') ~ '电磁频谱|辐射源|频段' THEN '电磁频谱' " +
+                "  WHEN COALESCE(t.title, '') || COALESCE(ft.name, '') ~ '导航视频|北斗|GNSS|航拍|视频' THEN '导航视频' " +
+                "  WHEN COALESCE(t.title, '') || COALESCE(ft.name, '') ~ '过航' THEN '过航专题' " +
+                "  ELSE '通用监测' END";
+
+        List<Map<String, Object>> domainQuality = jdbc.queryForList(
+                "WITH sub_agg AS (" +
+                "  SELECT " + domainCaseSql + " AS domain, COUNT(*) AS batches, COALESCE(SUM(s.record_count), 0) AS submitted_records " +
+                "  FROM form_submission s JOIN form_task t ON s.task_id = t.id JOIN form_template ft ON s.template_id = ft.id " +
+                "  GROUP BY 1" +
+                "), imp_agg AS (" +
+                "  SELECT " + domainCaseSql + " AS domain, COALESCE(SUM(j.success_rows), 0) AS success_rows, COALESCE(SUM(j.failed_rows), 0) AS failed_rows " +
+                "  FROM form_import_job j LEFT JOIN form_task t ON j.task_id = t.id JOIN form_template ft ON j.template_id = ft.id " +
+                "  GROUP BY 1" +
+                ") " +
+                "SELECT COALESCE(s.domain, i.domain) AS domain, " +
+                "COALESCE(s.batches, 0) AS batches, " +
+                "COALESCE(s.submitted_records, 0) AS submitted_records, " +
+                "COALESCE(i.success_rows, 0) AS success_rows, " +
+                "COALESCE(i.failed_rows, 0) AS failed_rows " +
+                "FROM sub_agg s FULL OUTER JOIN imp_agg i ON s.domain = i.domain " +
+                "ORDER BY (COALESCE(i.success_rows, 0) + COALESCE(s.submitted_records, 0)) DESC");
+
+        List<Map<String, Object>> taskRanking = jdbc.queryForList(
+                "SELECT t.id AS task_id, t.title AS task_title, " +
+                "COUNT(DISTINCT s.id) AS batches, " +
+                "COALESCE(SUM(s.record_count), 0) AS records, " +
+                "COALESCE((SELECT SUM(j.success_rows) FROM form_import_job j WHERE j.task_id = t.id), 0) AS success_rows, " +
+                "COALESCE((SELECT SUM(j.failed_rows) FROM form_import_job j WHERE j.task_id = t.id), 0) AS failed_rows " +
+                "FROM form_task t LEFT JOIN form_submission s ON s.task_id = t.id " +
+                "GROUP BY t.id, t.title " +
+                "HAVING COUNT(s.id) > 0 OR EXISTS (SELECT 1 FROM form_import_job j WHERE j.task_id = t.id) " +
+                "ORDER BY (COALESCE(SUM(s.record_count), 0) + COALESCE((SELECT SUM(j.success_rows) FROM form_import_job j WHERE j.task_id = t.id), 0)) DESC " +
+                "LIMIT 8");
+
         List<Map<String, Object>> ranking = jdbc.queryForList(
                 "SELECT COALESCE(u.real_name, u.username, '用户#' || s.submitted_by) AS user_name, COUNT(*) AS count " +
                 "FROM form_submission s LEFT JOIN sys_user u ON s.submitted_by = u.id GROUP BY 1 ORDER BY count DESC LIMIT 10");
 
-        return Map.of(
-                "granularity", truncUnit,
-                "totalSubmissions", totalSub != null ? totalSub : 0,
-                "totalImportedRows", totalImportRows != null ? totalImportRows : 0,
-                "statusDistribution", statusDist,
-                "trend", trend,
-                "ranking", ranking
-        );
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("granularity", truncUnit);
+        result.put("totalSubmissions", totalSub != null ? totalSub : 0L);
+        result.put("totalRecords", totalRecords != null ? totalRecords : 0L);
+        result.put("pendingCount", pendingCount != null ? pendingCount : 0L);
+        result.put("totalImportedRows", okRows);
+        result.put("totalFailedRows", failRows);
+        result.put("importPassRate", importPassRate);
+        result.put("statusDistribution", statusDist);
+        result.put("modeDistribution", modeDist);
+        result.put("trend", trend);
+        result.put("domainQuality", domainQuality);
+        result.put("taskRanking", taskRanking);
+        result.put("ranking", ranking);
+        return result;
     }
 
-    private List<Map<String, Object>> parseImportFile(String fileName, byte[] bytes) throws Exception {
+    // ==================== 内部工具方法 ====================
+    private Map<String, Object> requireOpenTask(Long taskId) {
+        List<Map<String, Object>> tasks = jdbc.queryForList("SELECT * FROM form_task WHERE id = ?", taskId);
+        if (tasks.isEmpty()) throw new BusinessException(404, "填报任务不存在");
+        if ("ARCHIVED".equalsIgnoreCase(String.valueOf(tasks.get(0).get("status")))) {
+            throw new BusinessException("该填报任务已归档，无法继续提交");
+        }
+        return tasks.get(0);
+    }
+
+    private PrecheckResult precheckRecords(Map<String, Object> schema, List<Map<String, Object>> records, int rowNoOffset) {
+        int errorRowCount = 0;
+        List<Map<String, Object>> previewErrors = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+        boolean checkDuplicates = records.size() > 1;
+
+        for (int i = 0; i < records.size(); i++) {
+            Map<String, Object> row = records.get(i);
+            List<String> errs = new ArrayList<>(validator.validate(schema, row));
+            if (checkDuplicates) {
+                String firstVal = extractPrimaryKeyCandidate(schema, row);
+                if (!firstVal.isBlank() && !seenKeys.add(firstVal)) {
+                    errs.add("检测到重复主键/标识: " + firstVal);
+                }
+            }
+            if (!errs.isEmpty()) {
+                errorRowCount++;
+                if (previewErrors.size() < MAX_PRECHECK_ERROR_PREVIEW) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("rowIndex", i);
+                    item.put("rowNo", i + rowNoOffset);
+                    item.put("reason", String.join("; ", errs));
+                    previewErrors.add(item);
+                }
+            }
+        }
+        return new PrecheckResult(errorRowCount, previewErrors);
+    }
+
+    @SuppressWarnings("unchecked")
+    private String extractPrimaryKeyCandidate(Map<String, Object> schema, Map<String, Object> row) {
+        if (row == null || row.isEmpty()) return "";
+        if (schema != null && schema.get("fields") instanceof List<?> fields && !fields.isEmpty()) {
+            Object first = fields.get(0);
+            if (first instanceof Map<?, ?> fm && fm.get("key") != null) {
+                Object val = row.get(String.valueOf(fm.get("key")));
+                if (val != null && !val.toString().isBlank()) {
+                    return val.toString().trim();
+                }
+            }
+        }
+        return row.values().stream()
+                .filter(Objects::nonNull)
+                .map(Object::toString)
+                .map(String::trim)
+                .filter(s -> !s.isBlank())
+                .findFirst()
+                .orElse("");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> sanitizeRowForDb(Map<String, Object> schema, Map<String, Object> rawRow) {
+        Map<String, String> widgetByKey = new HashMap<>();
+        if (schema != null && schema.get("fields") instanceof List<?> fields) {
+            for (Object o : fields) {
+                if (o instanceof Map<?, ?> fm && fm.get("key") != null) {
+                    widgetByKey.put(String.valueOf(fm.get("key")),
+                            fm.get("widget") != null ? String.valueOf(fm.get("widget")).toUpperCase() : "INPUT");
+                }
+            }
+        }
+        Map<String, Object> clean = new LinkedHashMap<>();
+        for (var entry : rawRow.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || key.isBlank()) continue;
+            Object val = entry.getValue();
+            if (val == null) {
+                clean.put(key, null);
+                continue;
+            }
+            if (val instanceof Collection<?> col) {
+                String joined = col.stream().filter(Objects::nonNull).map(Object::toString).collect(Collectors.joining(","));
+                clean.put(key, joined.isBlank() ? null : joined);
+                continue;
+            }
+            if (val instanceof String s) {
+                String trimmed = s.trim();
+                if (trimmed.isEmpty()) {
+                    clean.put(key, null);
+                    continue;
+                }
+                if ("NUMBER".equals(widgetByKey.get(key))) {
+                    try {
+                        clean.put(key, Double.parseDouble(trimmed));
+                        continue;
+                    } catch (NumberFormatException ignored) {}
+                }
+                clean.put(key, trimmed);
+                continue;
+            }
+            clean.put(key, val);
+        }
+        return clean;
+    }
+
+    private String defaultSourceFileName(String submitMode, Long subId) {
+        if ("OFFLINE_HTML".equalsIgnoreCase(submitMode) || "OFFLINE".equalsIgnoreCase(submitMode)) {
+            return "离线数据包_#" + subId + ".json";
+        }
+        if ("EXCEL_IMPORT".equalsIgnoreCase(submitMode)) {
+            return "表格批次_#" + subId + ".xlsx";
+        }
+        return "在线填报_#" + subId;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> extractRecords(Object rawJson) {
+        if (rawJson == null) return List.of();
+        try {
+            Object parsed = objectMapper.readValue(rawJson.toString(), Object.class);
+            if (parsed instanceof List<?> list) {
+                List<Map<String, Object>> out = new ArrayList<>();
+                for (Object item : list) {
+                    if (item instanceof Map<?, ?> m) {
+                        out.add((Map<String, Object>) m);
+                    }
+                }
+                return out;
+            }
+            if (parsed instanceof Map<?, ?> m) {
+                Object inner = m.get("records");
+                if (inner instanceof List<?> list) {
+                    List<Map<String, Object>> out = new ArrayList<>();
+                    for (Object item : list) {
+                        if (item instanceof Map<?, ?> im) {
+                            out.add((Map<String, Object>) im);
+                        }
+                    }
+                    return out;
+                }
+                return List.of((Map<String, Object>) m);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to parse submission data_json", e);
+        }
+        return List.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    private ParsedFileResult parseImportFile(String fileName, byte[] bytes, Map<String, Object> schema) throws Exception {
+        // 同时建立 label -> key 与 "* label" -> key 的映射，兼容用户使用中文列头或字段英文 key
+        Map<String, String> labelToKey = new HashMap<>();
+        Set<String> schemaLabels = new HashSet<>();
+        if (schema != null && schema.get("fields") instanceof List<?> fList) {
+            for (Object o : fList) {
+                if (o instanceof Map<?, ?> fm && fm.get("key") != null) {
+                    String key = String.valueOf(fm.get("key")).trim();
+                    labelToKey.put(key, key);
+                    if (fm.get("label") != null) {
+                        String label = String.valueOf(fm.get("label")).trim();
+                        schemaLabels.add(label);
+                        labelToKey.put(label, key);
+                        labelToKey.put("* " + label, key);
+                        labelToKey.put("*" + label, key);
+                    }
+                }
+            }
+        }
+
         List<Map<String, Object>> rows = new ArrayList<>();
+        int dataStartRowNo = 2;
+
         if (fileName.toLowerCase().endsWith(".xlsx") || fileName.toLowerCase().endsWith(".xls")) {
             List<Map<Integer, String>> raw = EasyExcel.read(new ByteArrayInputStream(bytes)).sheet(0).headRowNumber(0).doReadSync();
             if (raw.size() > 1) {
                 Map<Integer, String> header = raw.get(0);
-                int startRow = raw.size() > 2 && raw.get(1).values().stream().anyMatch(v -> v != null && v.startsWith("* ")) ? 2 : 1;
+                boolean secondRowIsLabel = raw.size() > 2 && raw.get(1).values().stream().anyMatch(v -> {
+                    if (v == null) return false;
+                    String s = v.trim();
+                    return s.startsWith("* ") || schemaLabels.contains(s);
+                });
+                int startRow = secondRowIsLabel ? 2 : 1;
+                dataStartRowNo = startRow + 1;
                 for (int r = startRow; r < raw.size(); r++) {
+                    Map<Integer, String> rawRow = raw.get(r);
+                    boolean allBlank = rawRow.values().stream().allMatch(v -> v == null || v.isBlank());
+                    if (allBlank) continue;
                     Map<String, Object> row = new LinkedHashMap<>();
-                    for (var e : header.entrySet()) row.put(e.getValue(), raw.get(r).get(e.getKey()));
+                    for (var e : header.entrySet()) {
+                        String colHead = e.getValue() != null ? e.getValue().trim() : "";
+                        if (colHead.isEmpty()) continue;
+                        String mappedKey = labelToKey.getOrDefault(colHead, colHead);
+                        row.put(mappedKey, rawRow.get(e.getKey()));
+                    }
                     rows.add(row);
                 }
             }
@@ -347,14 +1050,17 @@ public class FormService implements ApplicationRunner {
                         List<String> vals = parseCsvLine(line);
                         Map<String, Object> row = new LinkedHashMap<>();
                         for (int i = 0; i < headers.length; i++) {
-                            row.put(headers[i].trim(), i < vals.size() ? vals.get(i).trim() : null);
+                            String colHead = headers[i].trim();
+                            if (colHead.isEmpty()) continue;
+                            String mappedKey = labelToKey.getOrDefault(colHead, colHead);
+                            row.put(mappedKey, i < vals.size() ? vals.get(i).trim() : null);
                         }
                         rows.add(row);
                     }
                 }
             }
         }
-        return rows;
+        return new ParsedFileResult(rows, dataStartRowNo);
     }
 
     private List<String> parseCsvLine(String line) {

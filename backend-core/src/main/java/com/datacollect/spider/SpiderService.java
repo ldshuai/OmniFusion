@@ -1,6 +1,7 @@
 package com.datacollect.spider;
 
 import com.datacollect.common.BusinessException;
+import com.datacollect.scheduler.TaskSchedulerService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,6 +23,7 @@ import java.util.*;
 public class SpiderService implements ApplicationRunner {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final TaskSchedulerService schedulerService;
     private final String pythonServiceUrl;
     private final String internalToken;
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -32,10 +34,12 @@ public class SpiderService implements ApplicationRunner {
     public SpiderService(
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
+            TaskSchedulerService schedulerService,
             @Value("${dc.internal.python-service-url:http://localhost:18000}") String pythonServiceUrl,
             @Value("${dc.internal.token:dc-internal-secret-2026}") String internalToken) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.schedulerService = schedulerService;
         this.pythonServiceUrl = pythonServiceUrl.replaceAll("/+$", "");
         this.internalToken = internalToken;
     }
@@ -50,12 +54,12 @@ public class SpiderService implements ApplicationRunner {
                     {
                       "version": "1.0",
                       "nodes": [
-                        {"id": "sp_start", "type": "START", "label": "开始", "position": {"x": 50, "y": 130}, "params": {}},
-                        {"id": "sp_init_tbl", "type": "SQL", "label": "初始化目标表", "position": {"x": 230, "y": 130}, "params": {"datasourceId": %d, "sql": "CREATE TABLE IF NOT EXISTS spider_demo_news (id BIGSERIAL PRIMARY KEY, page_no INT, title TEXT, crawled_at TIMESTAMPTZ DEFAULT NOW())"}},
-                        {"id": "sp_loop", "type": "LOOP", "label": "分页循环 (1..2)", "position": {"x": 430, "y": 130}, "params": {"mode": "RANGE", "varName": "page", "start": 1, "end": 2}},
-                        {"id": "sp_crawl", "type": "CRAWL", "label": "HTTP爬取资讯页", "position": {"x": 640, "y": 60}, "params": {"method": "GET", "url": "http://localhost:8000/demo-site/news?p={{page}}", "headers": {"User-Agent": "DataCollectSpider/1.0"}, "bodyType": "NONE", "delayMs": 100, "timeoutSec": 10, "retries": 2, "dedupUrl": true, "verifyTls": true, "extractors": [{"name": "titles", "mode": "CSS", "expr": ".news-title::text", "multiple": true}]}},
-                        {"id": "sp_sql", "type": "SQL", "label": "批量写入PostgreSQL", "position": {"x": 880, "y": 60}, "params": {"datasourceId": %d, "iterateVar": "titles", "sql": "INSERT INTO spider_demo_news (page_no, title) VALUES ({{page}}, '{{item}}')"}},
-                        {"id": "sp_end", "type": "END", "label": "等待结束", "position": {"x": 640, "y": 210}, "params": {}}
+                        {"id": "sp_start", "type": "START", "label": "开始", "position": {"x": 80, "y": 150}, "params": {}},
+                        {"id": "sp_init_tbl", "type": "SQL", "label": "初始化目标表", "position": {"x": 380, "y": 150}, "params": {"datasourceId": %d, "sql": "CREATE TABLE IF NOT EXISTS spider_demo_news (id BIGSERIAL PRIMARY KEY, page_no INT, title TEXT, crawled_at TIMESTAMPTZ DEFAULT NOW())"}},
+                        {"id": "sp_loop", "type": "LOOP", "label": "分页循环 (1..2)", "position": {"x": 680, "y": 120}, "params": {"mode": "RANGE", "varName": "page", "start": 1, "end": 2}},
+                        {"id": "sp_crawl", "type": "CRAWL", "label": "HTTP爬取资讯页", "position": {"x": 1000, "y": 60}, "params": {"method": "GET", "url": "http://localhost:8000/demo-site/news?p={{page}}", "headers": {"User-Agent": "DataCollectSpider/1.0"}, "bodyType": "NONE", "delayMs": 100, "timeoutSec": 10, "retries": 2, "dedupUrl": true, "verifyTls": true, "extractors": [{"name": "titles", "mode": "CSS", "expr": ".news-title::text", "multiple": true}]}},
+                        {"id": "sp_sql", "type": "SQL", "label": "批量写入PostgreSQL", "position": {"x": 1310, "y": 60}, "params": {"datasourceId": %d, "iterateVar": "titles", "sql": "INSERT INTO spider_demo_news (page_no, title) VALUES ({{page}}, '{{item}}')"}},
+                        {"id": "sp_end", "type": "END", "label": "等待结束", "position": {"x": 1000, "y": 230}, "params": {}}
                       ],
                       "edges": [
                         {"id": "se1", "source": "sp_start", "target": "sp_init_tbl"},
@@ -69,6 +73,19 @@ public class SpiderService implements ApplicationRunner {
             jdbc.update(
                     "INSERT INTO spider_flow (name, description, flow_json, schedule_type, enabled) VALUES (?, ?, CAST(? AS JSONB), 'MANUAL', FALSE)",
                     "分页循环抓取行业资讯并入库（示例）", "演示开始→初始化表→分页循环→CSS批量提取→条件流转→回调Java数据源入库", sampleFlow);
+        }
+
+        List<Map<String, Object>> scheduled = jdbc.queryForList(
+                "SELECT id, schedule_type, schedule_expr FROM spider_flow WHERE enabled = TRUE AND schedule_type <> 'MANUAL'");
+        for (Map<String, Object> row : scheduled) {
+            try {
+                schedulerService.scheduleSpiderJob(
+                        ((Number) row.get("id")).longValue(),
+                        (String) row.get("schedule_type"),
+                        (String) row.get("schedule_expr"),
+                        true);
+            } catch (Exception ignored) {
+            }
         }
     }
 
@@ -101,21 +118,33 @@ public class SpiderService implements ApplicationRunner {
     }
 
     public void delete(Long id) {
+        schedulerService.scheduleSpiderJob(id, "MANUAL", null, false);
         jdbc.update("DELETE FROM spider_flow WHERE id = ?", id);
+    }
+
+    public void updateSchedule(Long id, String scheduleType, String scheduleExpr, boolean enabled) {
+        jdbc.update(
+                "UPDATE spider_flow SET schedule_type=?, schedule_expr=?, enabled=?, updated_at=NOW() WHERE id=?",
+                scheduleType.toUpperCase(), scheduleExpr, enabled, id);
+        schedulerService.scheduleSpiderJob(id, scheduleType, scheduleExpr, enabled);
     }
 
     public Map<String, Object> debugFlow(Map<String, Object> flow) {
         return callPythonSpider(null, flow, true);
     }
 
-    @SuppressWarnings("unchecked")
     public Map<String, Object> runFlow(Long flowId) {
+        return runFlow(flowId, "MANUAL", null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> runFlow(Long flowId, String triggerType, Long parentInstanceId) {
         Map<String, Object> rec = getById(flowId);
         Map<String, Object> flow = (Map<String, Object>) rec.get("flow");
 
         Long instId = jdbc.queryForObject(
-                "INSERT INTO task_instance (task_type, task_id, trigger_type, status, started_at) VALUES ('SPIDER', ?, 'MANUAL', 'RUNNING', NOW()) RETURNING id",
-                Long.class, flowId);
+                "INSERT INTO task_instance (task_type, task_id, trigger_type, parent_inst_id, status, started_at) VALUES ('SPIDER', ?, ?, ?, 'RUNNING', NOW()) RETURNING id",
+                Long.class, flowId, triggerType, parentInstanceId);
 
         Map<String, Object> pyRes = callPythonSpider(instId, flow, false);
         boolean ok = Boolean.TRUE.equals(pyRes.get("success"));

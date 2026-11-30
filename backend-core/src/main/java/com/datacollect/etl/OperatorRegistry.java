@@ -237,6 +237,14 @@ public class OperatorRegistry {
         add(new OperatorDef("clean_sample", cat, cl, "数据抽样", 1, 1, "按条数或比例随机抽样", List.of(
                 f("sampleSize", "抽样条数", "number", true, 10, null, "10")
         )));
+        add(new OperatorDef("quality_gate", cat, cl, "质量门禁", 1, 1, "按质量方案或内联规则校验上游数据，支持阻断(BLOCK)、告警放行(WARN)或坏数据隔离(QUARANTINE)", List.of(
+                f("planId", "质量方案ID(可选)", "number", false, null, null, "关联已有质量方案 ID，或改用下方内联规则"),
+                f("inlineRulesJson", "内联规则JSON(可选)", "code", false, "[]", null, "[{\"columnName\":\"phone\",\"ruleType\":\"NOT_NULL\",\"weight\":100}]"),
+                f("scoreThreshold", "最低通过评分", "number", true, 95, null, "0-100，默认 95"),
+                sel("failAction", "不达标处置策略", true, "BLOCK", List.of("BLOCK", "WARN", "QUARANTINE")),
+                f("quarantineDatasourceId", "隔离目标数据源(隔离模式)", "datasource", false, null, null, "QUARANTINE 模式下可选写库"),
+                str("quarantineTable", "隔离目标表名(隔离模式)", false, "例如: dq_quarantine_orders")
+        )));
     }
 
     private void registerDateTimeOperators() {

@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { message } from 'ant-design-vue'
+import { clearSession } from './session'
 
 const http = axios.create({
   baseURL: '/api',
@@ -24,13 +25,11 @@ http.interceptors.response.use(
     return body?.data !== undefined ? body.data : body
   },
   (err) => {
-    if (err.response?.status === 401) {
-      localStorage.removeItem('dc_token')
-      localStorage.removeItem('dc_user')
-      if (location.pathname !== '/login') {
-        location.href = '/login'
-      }
-    } else {
+    const token = localStorage.getItem('dc_token')
+    if (err.response?.status === 401 && token && err.config?.headers?.Authorization === `Bearer ${token}` && err.config.url !== '/auth/login') {
+      clearSession()
+      message.info('会话已过期，已切换为访客。')
+    } else if (err.response?.status !== 401 || err.config?.url === '/auth/login') {
       message.error(err.response?.data?.message || err.message || '网络异常')
     }
     return Promise.reject(err)

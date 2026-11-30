@@ -28,8 +28,28 @@ public class FileResourceController {
     @GetMapping
     public Result<List<Map<String, Object>>> list(
             @RequestParam(required = false) String fileType,
-            @RequestParam(required = false) String keyword) {
-        return Result.ok(fileService.list(fileType, keyword));
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String folderPath) {
+        return Result.ok(fileService.list(fileType, keyword, folderPath));
+    }
+
+    @GetMapping("/folders")
+    public Result<List<String>> folders(@RequestParam(defaultValue = "/") String folderPath) {
+        return Result.ok(fileService.folders(folderPath));
+    }
+
+    @DeleteMapping("/folders")
+    public Result<Void> deleteFolder(@RequestParam String folderPath) {
+        fileService.deleteFolder(folderPath);
+        return Result.ok();
+    }
+
+    public record ExtractRequest(String folderPath, String folderName) {}
+
+    @PostMapping("/{id}/extract")
+    public Result<Map<String, Object>> extract(@PathVariable Long id, @RequestBody ExtractRequest request,
+                                               @AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(fileService.extract(id, request.folderPath(), request.folderName(), user.userId()));
     }
 
     @PostMapping("/upload")
@@ -59,8 +79,21 @@ public class FileResourceController {
         String mime = (String) rec.get("mime_type");
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename((String) rec.get("name"), StandardCharsets.UTF_8).build().toString())
+                .header("Content-Security-Policy", "sandbox")
+                .header("X-Content-Type-Options", "nosniff")
                 .contentType(MediaType.parseMediaType(mime != null ? mime : MediaType.APPLICATION_OCTET_STREAM_VALUE))
                 .body(new InputStreamResource(is));
+    }
+
+    @GetMapping("/{id}/tiles/{*path}")
+    public ResponseEntity<InputStreamResource> tiles(@PathVariable Long id, @PathVariable String path) {
+        Map<String, Object> record = fileService.tilesResource(id, path);
+        return ResponseEntity.ok()
+                .header("Content-Security-Policy", "sandbox")
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .contentType(MediaType.parseMediaType((String) record.get("mime_type")))
+                .body(new InputStreamResource(fileService.openStream(record)));
     }
 
     @DeleteMapping("/{id}")

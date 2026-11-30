@@ -14,6 +14,7 @@ from parsel import Selector
 
 
 TEMPLATE_RE = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+DEFAULT_USER_AGENT = "DataCollectSpider/1.0"
 
 
 def render_template(value: Any, ctx: Dict[str, Any]) -> Any:
@@ -81,10 +82,55 @@ class SpiderInterpreter:
         self.minio_ak = minio_ak
         self.minio_sk = minio_sk
         self.seen_urls: Set[str] = set()
+        self.cookie_jar: Dict[str, str] = {}
         self.node_logs: List[Dict[str, Any]] = []
         self.extracted_outputs: List[Dict[str, Any]] = []
         self.max_steps = 500
         self.step_count = 0
+
+    def _parse_kv_pairs(self, raw: Any, ctx: Dict[str, Any], cookie_str_mode: bool = False) -> Dict[str, str]:
+        """兼容 dict、KV 列表 [{key,value,enabled}]、JSON 字符串及分号 Cookie 字符串，并渲染 {{变量}}。"""
+        if not raw:
+            return {}
+        parsed = raw
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return {}
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                if cookie_str_mode:
+                    result: Dict[str, str] = {}
+                    for part in text.split(";"):
+                        if "=" in part:
+                            k, v = part.split("=", 1)
+                            kk = render_template(k.strip(), ctx)
+                            if kk:
+                                result[kk] = render_template(v.strip(), ctx)
+                    return result
+                return {}
+
+        out: Dict[str, str] = {}
+        if isinstance(parsed, dict):
+            for k, v in parsed.items():
+                kk = str(render_template(str(k), ctx)).strip()
+                if kk:
+                    vv = "" if v is None else str(render_template(v, ctx))
+                    out[kk] = vv
+        elif isinstance(parsed, list):
+            for item in parsed:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("enabled", True) is False:
+                    continue
+                kk = str(render_template(str(item.get("key") or ""), ctx)).strip()
+                if not kk:
+                    continue
+                raw_v = item.get("value")
+                vv = "" if raw_v is None else str(render_template(raw_v, ctx))
+                out[kk] = vv
+        return out
 
     def _get_minio(self) -> Minio:
         parsed = urlparse(self.minio_endpoint)
@@ -246,41 +292,73 @@ class SpiderInterpreter:
         url = render_template(params.get("url") or "", ctx)
         if not url:
             raise ValueError("爬取 URL 不能为空")
-        if params.get("dedupUrl", True) and url in self.seen_urls:
-            return 0, f"URL 已去重跳过: {url}"
-        self.seen_urls.add(url)
+
+        headers = self._parse_kv_pairs(params.get("headers"), ctx)
+        existing_user_agent = next((v for k, v in headers.items() if k.lower() == "user-agent"), "")
+        user_agent = render_template(params.get("userAgent") or "", ctx).strip()
+        user_agent = user_agent or existing_user_agent or DEFAULT_USER_AGENT
+        headers = {k: v for k, v in headers.items() if k.lower() != "user-agent"}
+        headers["User-Agent"] = user_agent
+
+        node_cookies = self._parse_kv_pairs(params.get("cookies"), ctx, cookie_str_mode=True)
+        persist_cookies = bool(params.get("persistCookies", True))
+        cookies: Dict[str, str] = {}
+        if persist_cookies:
+            cookies.update(self.cookie_jar)
+        cookies.update(node_cookies)
+
+        query_params = self._parse_kv_pairs(params.get("queryParams"), ctx)
+
+        body_type = (params.get("bodyType") or "NONE").upper()
+        body_raw_val = params.get("body")
+        body_raw = render_template(body_raw_val or "", ctx) if isinstance(body_raw_val, str) else ""
+        form_kv: Dict[str, str] = {}
+        if body_type in ("FORM_DATA", "FORM_URLENCODED"):
+            form_source = params.get("formFields") if params.get("formFields") else body_raw_val
+            form_kv = self._parse_kv_pairs(form_source, ctx)
+
+        dedup_key = json.dumps(
+            {
+                "m": method,
+                "u": url,
+                "q": sorted(query_params.items()),
+                "bt": body_type,
+                "b": sorted(form_kv.items()) if form_kv else body_raw,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        if params.get("dedupUrl", True) and dedup_key in self.seen_urls:
+            return 0, f"请求已去重跳过: {method} {url}"
+        self.seen_urls.add(dedup_key)
 
         delay_ms = int(params.get("delayMs") or 0)
         if delay_ms > 0:
             await asyncio.sleep(min(delay_ms, 5000) / 1000.0)
 
-        headers = params.get("headers") or {}
-        if isinstance(headers, str):
-            headers = json.loads(headers) if headers.strip() else {}
-        headers = render_template(headers, ctx)
-
-        cookies = params.get("cookies") or {}
-        if isinstance(cookies, str):
-            cookies = json.loads(cookies) if cookies.strip() else {}
-        cookies = render_template(cookies, ctx)
-
-        query_params = params.get("queryParams") or {}
-        if isinstance(query_params, str):
-            query_params = json.loads(query_params) if query_params.strip() else {}
-        query_params = render_template(query_params, ctx)
-
-        body_type = (params.get("bodyType") or "NONE").upper()
-        body_raw = render_template(params.get("body") or "", ctx)
         proxy = (params.get("proxy") or "").strip() or None
         timeout_sec = float(params.get("timeoutSec") or 15)
         retries = max(0, int(params.get("retries") or 0))
         verify_tls = bool(params.get("verifyTls", True))
 
+        has_content_type = any(k.lower() == "content-type" for k in headers)
         req_kwargs: Dict[str, Any] = {"headers": headers, "cookies": cookies, "params": query_params}
-        if body_type == "RAW" and body_raw:
+        if body_type == "JSON" and body_raw:
+            if not has_content_type:
+                headers["Content-Type"] = "application/json; charset=utf-8"
             req_kwargs["content"] = body_raw.encode("utf-8")
-        elif body_type == "FORM_DATA" and body_raw:
-            req_kwargs["data"] = json.loads(body_raw) if isinstance(body_raw, str) else body_raw
+        elif body_type == "RAW" and body_raw:
+            raw_ct = str(params.get("rawContentType") or "").strip()
+            if raw_ct and not has_content_type:
+                headers["Content-Type"] = raw_ct
+            req_kwargs["content"] = body_raw.encode("utf-8")
+        elif body_type == "FORM_URLENCODED" and form_kv:
+            req_kwargs["data"] = form_kv
+        elif body_type == "FORM_DATA" and form_kv:
+            # 真实 multipart/form-data：移除手写 Content-Type 以避免破坏 httpx 自动生成的 boundary
+            headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
+            req_kwargs["headers"] = headers
+            req_kwargs["files"] = [(k, (None, v)) for k, v in form_kv.items()]
 
         last_err = None
         resp = None
@@ -288,6 +366,10 @@ class SpiderInterpreter:
             for attempt in range(retries + 1):
                 try:
                     resp = await client.request(method, url, **req_kwargs)
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
+                        last_err = RuntimeError(f"HTTP {resp.status_code}")
+                        await asyncio.sleep(0.3 * (attempt + 1))
+                        continue
                     break
                 except Exception as ex:
                     last_err = ex
@@ -295,8 +377,14 @@ class SpiderInterpreter:
                         await asyncio.sleep(0.3 * (attempt + 1))
         if resp is None:
             raise RuntimeError(f"HTTP 请求失败 ({url}): {last_err}")
+        resp.raise_for_status()
 
+        if persist_cookies and resp.cookies:
+            for ck, cv in resp.cookies.items():
+                self.cookie_jar[ck] = cv
         ctx["status_code"] = resp.status_code
+        ctx["response_headers"] = dict(resp.headers)
+        ctx["cookies"] = dict(self.cookie_jar)
         ctx["last_response"] = resp.text
 
         extractors = params.get("extractors") or []

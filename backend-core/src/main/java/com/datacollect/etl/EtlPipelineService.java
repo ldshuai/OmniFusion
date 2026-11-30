@@ -49,11 +49,11 @@ public class EtlPipelineService implements ApplicationRunner {
                         {
                           "version": "1.0",
                           "nodes": [
-                            {"id": "n1", "operatorKey": "table_input", "label": "表输入: 订单表", "position": {"x": 60, "y": 140}, "params": {"datasourceId": %d, "tableName": "demo_orders", "whereClause": ""}},
-                            {"id": "n2", "operatorKey": "clean_fill", "label": "空值填充: 手机号", "position": {"x": 290, "y": 140}, "params": {"field": "phone", "fillValue": "13000000000"}},
-                            {"id": "n3", "operatorKey": "sec_mask", "label": "数据脱敏: 手机号", "position": {"x": 520, "y": 140}, "params": {"field": "phone", "strategy": "PHONE"}},
-                            {"id": "n4", "operatorKey": "agg_group", "label": "按地区汇总", "position": {"x": 750, "y": 140}, "params": {"groupBy": "region", "aggExprs": "COUNT(*) AS order_cnt, SUM(amount) AS total_amount, AVG(amount) AS avg_amount"}},
-                            {"id": "n5", "operatorKey": "table_output", "label": "表输出: 地区汇总表", "position": {"x": 980, "y": 140}, "params": {"datasourceId": %d, "tableName": "etl_demo_region_summary", "writeMode": "OVERWRITE"}}
+                            {"id": "n1", "operatorKey": "table_input", "label": "表输入: 订单表", "position": {"x": 80, "y": 140}, "params": {"datasourceId": %d, "tableName": "demo_orders", "whereClause": ""}},
+                            {"id": "n2", "operatorKey": "clean_fill", "label": "空值填充: 手机号", "position": {"x": 390, "y": 140}, "params": {"field": "phone", "fillValue": "13000000000"}},
+                            {"id": "n3", "operatorKey": "sec_mask", "label": "数据脱敏: 手机号", "position": {"x": 700, "y": 140}, "params": {"field": "phone", "strategy": "PHONE"}},
+                            {"id": "n4", "operatorKey": "agg_group", "label": "按地区汇总", "position": {"x": 1010, "y": 140}, "params": {"groupBy": "region", "aggExprs": "COUNT(*) AS order_cnt, SUM(amount) AS total_amount, AVG(amount) AS avg_amount"}},
+                            {"id": "n5", "operatorKey": "table_output", "label": "表输出: 地区汇总表", "position": {"x": 1320, "y": 140}, "params": {"datasourceId": %d, "tableName": "etl_demo_region_summary", "writeMode": "OVERWRITE"}}
                           ],
                           "edges": [
                             {"id": "e1", "source": "n1", "target": "n2"},

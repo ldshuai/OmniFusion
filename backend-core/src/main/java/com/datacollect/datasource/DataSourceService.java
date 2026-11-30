@@ -33,9 +33,18 @@ public class DataSourceService {
     }
 
     public List<Map<String, Object>> list() {
-        return jdbc.queryForList(
-                "SELECT id, name, ds_type, host, port, database_name, username, extra_props, status, created_at, updated_at " +
-                "FROM ds_datasource ORDER BY id DESC");
+        return list(null);
+    }
+
+    public List<Map<String, Object>> list(String category) {
+        String base = "SELECT id, name, ds_type, host, port, database_name, username, extra_props, status, created_at, updated_at FROM ds_datasource ";
+        if ("DB".equalsIgnoreCase(category)) {
+            return jdbc.queryForList(base + "WHERE UPPER(ds_type) NOT IN ('KAFKA', 'RABBITMQ', 'WEBSOCKET') ORDER BY id DESC");
+        }
+        if ("STREAM".equalsIgnoreCase(category)) {
+            return jdbc.queryForList(base + "WHERE UPPER(ds_type) IN ('KAFKA', 'RABBITMQ', 'WEBSOCKET') ORDER BY id DESC");
+        }
+        return jdbc.queryForList(base + "ORDER BY id DESC");
     }
 
     public Long create(DataSourceConfigDto.SaveRequest req, Long userId) {
@@ -125,6 +134,26 @@ public class DataSourceService {
     public Map<String, Object> executeSql(Long id, String sql) {
         DataSourceConfigDto.ConnInfo info = getConnInfo(id);
         return resolveAdapter(info.dsType()).executeSql(info, sql);
+    }
+
+    public Map<String, Object> executeQueryWithTimeout(Long id, String sql, int timeoutSec) {
+        DataSourceConfigDto.ConnInfo info = getConnInfo(id);
+        return resolveAdapter(info.dsType()).executeQueryWithTimeout(info, sql, timeoutSec);
+    }
+
+    public Map<String, Object> executeParameterizedQuery(Long id, String sql, List<Object> params, int timeoutSec) {
+        DataSourceConfigDto.ConnInfo info = getConnInfo(id);
+        return resolveAdapter(info.dsType()).executeParameterizedQuery(info, sql, params, timeoutSec);
+    }
+
+    public int executeParameterizedUpdate(Long id, String sql, List<Object> params) {
+        DataSourceConfigDto.ConnInfo info = getConnInfo(id);
+        return resolveAdapter(info.dsType()).executeParameterizedUpdate(info, sql, params);
+    }
+
+    public List<String> getPrimaryKeyColumns(Long id, String tableName) {
+        DataSourceConfigDto.ConnInfo info = getConnInfo(id);
+        return resolveAdapter(info.dsType()).getPrimaryKeyColumns(info, tableName);
     }
 
     private String toJson(Map<String, Object> map) {

@@ -3,6 +3,7 @@ package com.datacollect.realtime;
 import com.datacollect.auth.AuthPrincipal;
 import com.datacollect.common.Result;
 import com.datacollect.etl.DagModels.DagDefinition;
+import com.datacollect.etl.DagModels.ValidationResult;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -24,10 +25,21 @@ public class RealtimeController {
 
     public record SaveJobReq(@NotBlank String name, DagDefinition dag) {}
     public record SimulateReq(@NotBlank String jsonMessage, boolean sendViaKafka) {}
+    public record PreviewReq(DagDefinition dag, @NotBlank String jsonMessage) {}
 
     @GetMapping("/operators")
     public Result<List<Map<String, Object>>> operators() {
         return Result.ok(operatorRegistry.listGrouped());
+    }
+
+    @PostMapping("/validate")
+    public Result<ValidationResult> validate(@RequestBody DagDefinition dag) {
+        return Result.ok(jobManager.validate(dag));
+    }
+
+    @PostMapping("/preview")
+    public Result<Map<String, Object>> preview(@Valid @RequestBody PreviewReq req) {
+        return Result.ok(jobManager.previewDag(req.dag(), req.jsonMessage()));
     }
 
     @GetMapping("/jobs")

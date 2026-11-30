@@ -29,7 +29,8 @@ public class FormController {
     public record SaveTemplateReq(@NotBlank String name, String mode, Long datasourceId, String targetTable, Map<String, Object> schema) {}
     public record FromDsReq(@NotNull Long datasourceId, @NotBlank String tableName) {}
     public record CreateTaskReq(@NotNull Long templateId, @NotBlank String title, List<Long> assigneeIds, Long reviewerId, String deadline) {}
-    public record SubmitReq(@NotNull Long taskId, String submitMode, @NotNull Map<String, Object> data) {}
+    public record SubmitReq(@NotNull Long taskId, String submitMode, String fileName, @NotNull Map<String, Object> data) {}
+    public record BatchSubmitReq(@NotNull Long taskId, String submitMode, String fileName, @NotNull List<Map<String, Object>> records) {}
     public record AuditReq(boolean approve, String comment) {}
 
     @GetMapping("/templates")
@@ -88,9 +89,26 @@ public class FormController {
         return Result.ok(Map.of("id", id));
     }
 
+    @PostMapping("/tasks/{id}/archive")
+    public Result<Void> archiveTask(@PathVariable Long id) {
+        formService.archiveTask(id);
+        return Result.ok();
+    }
+
+    @PostMapping("/tasks/{id}/reopen")
+    public Result<Void> reopenTask(@PathVariable Long id) {
+        formService.reopenTask(id);
+        return Result.ok();
+    }
+
     @PostMapping("/submissions")
     public Result<Map<String, Object>> submit(@Valid @RequestBody SubmitReq req, @AuthenticationPrincipal AuthPrincipal user) {
-        return Result.ok(formService.submit(req.taskId(), req.submitMode(), req.data(), user != null ? user.userId() : 1L));
+        return Result.ok(formService.submit(req.taskId(), req.submitMode(), req.fileName(), req.data(), user != null ? user.userId() : 1L));
+    }
+
+    @PostMapping("/submissions/batch")
+    public Result<Map<String, Object>> submitBatch(@Valid @RequestBody BatchSubmitReq req, @AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(formService.submitBatch(req.taskId(), req.submitMode(), req.fileName(), req.records(), user != null ? user.userId() : 1L));
     }
 
     @GetMapping("/submissions")
@@ -100,24 +118,34 @@ public class FormController {
         return Result.ok(formService.listSubmissions(taskId, auditStatus));
     }
 
+    @GetMapping("/submissions/{id}")
+    public Result<Map<String, Object>> getSubmission(@PathVariable Long id) {
+        return Result.ok(formService.getSubmissionDetail(id));
+    }
+
     @PostMapping("/submissions/{id}/audit")
-    public Result<Void> audit(@PathVariable Long id, @RequestBody AuditReq req, @AuthenticationPrincipal AuthPrincipal user) {
-        formService.auditSubmission(id, req.approve(), req.comment(), user != null ? user.userId() : 1L);
-        return Result.ok();
+    public Result<Map<String, Object>> audit(@PathVariable Long id, @RequestBody AuditReq req, @AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(formService.auditSubmission(id, req.approve(), req.comment(), user != null ? user.userId() : 1L));
+    }
+
+    @GetMapping("/submissions/{id}/import-progress")
+    public Result<Map<String, Object>> importProgress(@PathVariable Long id) {
+        return Result.ok(formService.getSubmissionImportProgress(id));
     }
 
     @PostMapping("/import")
     public Result<Map<String, Object>> importFile(
             @RequestParam Long templateId,
+            @RequestParam(required = false) Long taskId,
             @RequestParam(defaultValue = "CLASSIFIED") String importMode,
             @RequestParam("file") MultipartFile file,
             @AuthenticationPrincipal AuthPrincipal user) throws Exception {
-        return Result.ok(formService.importDataFile(templateId, importMode, file, user != null ? user.userId() : 1L));
+        return Result.ok(formService.importDataFile(templateId, taskId, importMode, file, user != null ? user.userId() : 1L));
     }
 
     @GetMapping("/import-jobs")
-    public Result<List<Map<String, Object>>> importJobs() {
-        return Result.ok(formService.listImportJobs());
+    public Result<List<Map<String, Object>>> importJobs(@RequestParam(required = false) Long taskId) {
+        return Result.ok(formService.listImportJobs(taskId));
     }
 
     @GetMapping("/import-jobs/{id}/errors")
