@@ -1,0 +1,134 @@
+services:
+  postgres:
+    image: dc-demo/postgres:8dfee83d8bd4
+    pull_policy: never
+    container_name: dc-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-datacollect}
+      POSTGRES_USER: ${POSTGRES_USER:-dcadmin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-DcAdmin@2026}
+    ports:
+      - "15432:5432"
+    volumes:
+      - dc_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dcadmin} -d ${POSTGRES_DB:-datacollect}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  kafka:
+    image: dc-demo/kafka:29a81359d19e
+    pull_policy: never
+    container_name: dc-kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "19092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  minio:
+    image: dc-demo/minio:4f75fd76598a
+    pull_policy: never
+    container_name: dc-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dcminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-DcMinio@2026}
+    ports:
+      - "19000:9000"
+      - "19001:9001"
+    volumes:
+      - dc_minio_data:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/live HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ \"$$line\" == *200* ]]"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  python-service:
+    image: dc-demo/python-service:3e5f5d525ee4
+    pull_policy: never
+    container_name: dc-python
+    environment:
+      CORE_SERVICE_URL: http://core-service:8080
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dc-internal-secret-2026}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-dcminio}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-DcMinio@2026}
+    ports:
+      - "18000:8000"
+    depends_on:
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  core-service:
+    image: dc-demo/core-service:bb0b46d5677c
+    pull_policy: never
+    container_name: dc-core
+    environment:
+      SPRING_PROFILES_ACTIVE: shared-workspace
+      SPRING_FLYWAY_BASELINE_VERSION: "0"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-datacollect}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-dcadmin}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-DcAdmin@2026}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-dcminio}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-DcMinio@2026}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      PYTHON_SERVICE_URL: http://python-service:8000
+      DC_INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dc-internal-secret-2026}
+      DC_JWT_SECRET: ${JWT_SECRET:-DataCollectPlatformJwtSecretKey2026SuperSecureLongEnough}
+      DC_SM4_KEY: ${SM4_KEY:-0123456789abcdeffedcba9876543210}
+    ports:
+      - "127.0.0.1:18081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  web:
+    image: dc-demo/web:a15ad7b91217
+    pull_policy: never
+    container_name: dc-web
+    ports:
+      - "127.0.0.1:18080:80"
+    depends_on:
+      core-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:80/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  dc_pg_data:
+  dc_minio_data:
