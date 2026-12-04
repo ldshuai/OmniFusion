@@ -3,7 +3,7 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.spider.interpreter import SpiderInterpreter
@@ -56,6 +56,17 @@ def demo_news_page(p: int = 1):
         for t, s in items
     )
     return f"<html><body><h1>行业资讯 第 {p} 页</h1><section>{cards}</section></body></html>"
+
+
+@app.get("/demo-site/geonames-modifications.txt", response_class=PlainTextResponse)
+def demo_geonames_modifications():
+    """内置离线 GeoNames 每日增量变更 TSV 模拟端点（19 列标准格式），用于内网环境下验证 1.3 爬虫增量采集"""
+    rows = [
+        "1808926\tWest Lake\tWest Lake\t西湖,杭州西湖,Xi Hu,Xihu\t30.2431\t120.1415\tH\tLK\tCN\t\t02\t\t\t\t0\t\t12\tAsia/Shanghai\t2026-12-01",
+        "1814906\tChongqing\tChongqing\t重庆,重庆市,Chungking\t29.5630\t106.5516\tP\tPPLA\tCN\t\t33\t\t\t\t32054159\t\t237\tAsia/Shanghai\t2026-12-01",
+        "1790645\tXiamen\tXiamen\t厦门,厦门市,Amoy\t24.4798\t118.0894\tP\tPPLA2\tCN\t\t07\t\t\t\t5163970\t\t18\tAsia/Shanghai\t2026-12-01",
+    ]
+    return "\n".join(rows) + "\n"
 
 
 @app.get("/demo-site/api/items")

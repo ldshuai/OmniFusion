@@ -568,7 +568,9 @@ public class FormService implements ApplicationRunner {
                             jobId, rowNo, toJson(row), String.join("; ", errs));
                 } else {
                     try {
-                        if (dsId != null && targetTbl != null && !targetTbl.isBlank()) {
+                        if ("ods_place_manual".equalsIgnoreCase(targetTbl)) {
+                            writePlaceManualAndRemediate(row, subId, rowNo);
+                        } else if (dsId != null && targetTbl != null && !targetTbl.isBlank()) {
                             tableWriter.writeRecord(dsId, targetTbl, sanitizeRowForDb(schema, row), true);
                         }
                         success++;
@@ -1080,6 +1082,105 @@ public class FormService implements ApplicationRunner {
         }
         res.add(cur.toString());
         return res;
+    }
+
+    private void writePlaceManualAndRemediate(Map<String, Object> row, Long subId, int rowNo) {
+        String sourceId = row.get("source_id") != null && !row.get("source_id").toString().isBlank()
+                ? row.get("source_id").toString().trim()
+                : ("manual-" + subId + "-" + rowNo);
+        Long originQuarantineId = null;
+        if (row.get("origin_quarantine_id") != null && !row.get("origin_quarantine_id").toString().isBlank()) {
+            try { originQuarantineId = Long.parseLong(row.get("origin_quarantine_id").toString().trim()); } catch (Exception ignored) {}
+        }
+        String nameZh = row.get("name_zh") != null ? row.get("name_zh").toString().trim() : "";
+        String primaryName = row.get("primary_name") != null && !row.get("primary_name").toString().isBlank()
+                ? row.get("primary_name").toString().trim() : nameZh;
+        if (nameZh.isBlank()) nameZh = primaryName;
+
+        // 解析 aliases (支持数组、JSON 数组字符串或逗号分隔字符串)
+        List<String> aliasList = new ArrayList<>();
+        Object rawAliases = row.get("aliases");
+        if (rawAliases instanceof Collection<?> col) {
+            for (Object o : col) if (o != null && !o.toString().isBlank()) aliasList.add(o.toString().trim());
+        } else if (rawAliases != null && !rawAliases.toString().isBlank()) {
+            String s = rawAliases.toString().trim();
+            if (s.startsWith("[")) {
+                try {
+                    List<String> parsed = objectMapper.readValue(s, new TypeReference<>() {});
+                    for (String a : parsed) if (a != null && !a.isBlank()) aliasList.add(a.trim());
+                } catch (Exception ignored) {}
+            } else {
+                for (String a : s.split("[,，;；]")) if (!a.isBlank()) aliasList.add(a.trim());
+            }
+        }
+
+        // 解析经纬度 (兼容 lon/lat 或 GEO_POINT location)
+        Double lon = parseDoubleObj(row.get("lon"));
+        Double lat = parseDoubleObj(row.get("lat"));
+        if ((lon == null || lat == null) && row.get("location") != null) {
+            Object loc = row.get("location");
+            if (loc instanceof Map<?, ?> m) {
+                lon = parseDoubleObj(m.get("lon") != null ? m.get("lon") : m.get("lng"));
+                lat = parseDoubleObj(m.get("lat"));
+            } else {
+                String[] parts = loc.toString().split("[,\\s]+");
+                if (parts.length >= 2) {
+                    lon = parseDoubleObj(parts[0]);
+                    lat = parseDoubleObj(parts[1]);
+                }
+            }
+        }
+        if (lon == null || lat == null) {
+            throw new IllegalArgumentException("缺少有效经纬度 (lon/lat 或 location)");
+        }
+
+        String catGroup = row.get("category_group") != null && !row.get("category_group").toString().isBlank()
+                ? row.get("category_group").toString().trim() : "settlement";
+        String catCode = row.get("category_code") != null && !row.get("category_code").toString().isBlank()
+                ? row.get("category_code").toString().trim() : "unspecified_" + catGroup;
+        String catName = row.get("category_name") != null && !row.get("category_name").toString().isBlank()
+                ? row.get("category_name").toString().trim() : catGroup;
+        String objStatus = row.get("object_status") != null && !row.get("object_status").toString().isBlank()
+                ? row.get("object_status").toString().trim() : "active";
+        int displayTier = 6;
+        if (row.get("display_tier") != null && !row.get("display_tier").toString().isBlank()) {
+            try { displayTier = Integer.parseInt(row.get("display_tier").toString().trim()); } catch (Exception ignored) {}
+        }
+
+        jdbc.update("""
+                INSERT INTO ods_place_manual (
+                    source_id, origin_quarantine_id, name_zh, primary_name, aliases,
+                    category_group, category_code, category_name, object_status, display_tier,
+                    lon, lat, properties, audit_status, updated_at
+                ) VALUES (?, ?, ?, ?, CAST(? AS JSONB), ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), 'APPROVED', NOW())
+                ON CONFLICT (source_id) DO UPDATE SET
+                    origin_quarantine_id = EXCLUDED.origin_quarantine_id,
+                    name_zh = EXCLUDED.name_zh,
+                    primary_name = EXCLUDED.primary_name,
+                    aliases = EXCLUDED.aliases,
+                    category_group = EXCLUDED.category_group,
+                    category_code = EXCLUDED.category_code,
+                    category_name = EXCLUDED.category_name,
+                    object_status = EXCLUDED.object_status,
+                    display_tier = EXCLUDED.display_tier,
+                    lon = EXCLUDED.lon,
+                    lat = EXCLUDED.lat,
+                    properties = EXCLUDED.properties,
+                    audit_status = 'APPROVED',
+                    updated_at = NOW()
+                """,
+                sourceId, originQuarantineId, nameZh, primaryName, toJson(aliasList),
+                catGroup, catCode, catName, objStatus, displayTier,
+                lon, lat, toJson(Map.of("submissionId", subId, "rowNo", rowNo)));
+
+        if (originQuarantineId != null && originQuarantineId > 0) {
+            jdbc.update("UPDATE dq_place_quarantine SET remediation_status = 'FIXED' WHERE id = ?", originQuarantineId);
+        }
+    }
+
+    private Double parseDoubleObj(Object o) {
+        if (o == null || o.toString().isBlank()) return null;
+        try { return Double.parseDouble(o.toString().trim()); } catch (Exception e) { return null; }
     }
 
     private Map<String, Object> parseMap(Object val) {

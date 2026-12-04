@@ -21,6 +21,7 @@ public class OperatorRegistry {
         registerSecurityOperators();
         registerNumberOperators();
         registerScriptOperators();
+        registerSpatialOperators();
     }
 
     private void add(OperatorDef def) {
@@ -50,9 +51,20 @@ public class OperatorRegistry {
         add(new OperatorDef("resource_input", cat, cl, "数据资源输入", 0, 1, "从平台统一数据资源读取", List.of(
                 str("resourceId", "数据资源ID", true, "输入资源ID")
         )));
-        add(new OperatorDef("csv_input", cat, cl, "CSV输入", 0, 1, "从MinIO文件资源读取CSV", List.of(
-                f("fileId", "CSV文件", "file", true, null, null, "选择CSV文件"),
-                f("delimiter", "分隔符", "string", false, ",", null, ",")
+        add(new OperatorDef("csv_input", cat, cl, "CSV/文本流输入", 0, 1, "从MinIO流式读取CSV/TSV及ZIP压缩文本", List.of(
+                f("fileId", "文本或ZIP文件", "file", true, null, null, "选择CSV/TSV/ZIP文件"),
+                f("delimiter", "分隔符", "string", false, ",", null, ", 或 \\t"),
+                f("hasHeader", "包含表头", "boolean", false, true, null, ""),
+                str("columnNames", "自定义列名(无表头时逗号分隔)", false, "例如: geonameid,name,asciiname"),
+                str("zipEntry", "ZIP内目标文件名(可选)", false, "例如: allCountries.txt"),
+                sel("quoteChar", "引号模式", false, "\"", List.of("\"", "NONE"))
+        )));
+        add(new OperatorDef("spatial_file_input", cat, cl, "空间矢量文件输入", 0, 1, "通用流式读取OSM PBF/GeoJSON/GPKG等空间矢量文件，输出(fid,layer,geom_wkb,properties_json)", List.of(
+                f("fileId", "空间矢量文件", "file", true, null, null, "选择.osm.pbf/.geojson/.gpkg文件"),
+                sel("format", "文件格式", false, "AUTO", List.of("AUTO", "OSM_PBF", "GEOJSON", "GEOPACKAGE")),
+                sel("layer", "要素图层", false, "ALL", List.of("ALL", "points", "lines", "multipolygons")),
+                str("requiredTagKeys", "必含属性键过滤(逗号分隔,可选)", false, "例如: name,name:zh"),
+                str("defaultCountryCode", "缺省国家/地区代码(ISO-2,可选)", false, "例如: TW / JP / US / CN")
         )));
         add(new OperatorDef("excel_input", cat, cl, "EXCEL输入", 0, 1, "从MinIO文件资源读取Excel", List.of(
                 f("fileId", "Excel文件", "file", true, null, null, "选择Excel文件"),
@@ -67,14 +79,24 @@ public class OperatorRegistry {
                 f("datasourceId", "数据源", "datasource", true, null, null, "选择数据源"),
                 f("sql", "查询SQL", "code", true, "SELECT * FROM demo_orders", null, "SELECT ...")
         )));
-        add(new OperatorDef("table_output", cat, cl, "表输出", 1, 0, "写入目标数据源表(不存在自动建表)", List.of(
+        add(new OperatorDef("table_output", cat, cl, "表输出", 1, 0, "批量/COPY写入目标数据源表，支持UPSERT与PostGIS多几何列", List.of(
                 f("datasourceId", "目标数据源", "datasource", true, null, null, "选择数据源"),
-                str("tableName", "目标表名", true, "例如: etl_orders_summary"),
-                sel("writeMode", "写入模式", false, "APPEND", List.of("APPEND", "OVERWRITE"))
+                str("tableName", "目标表名", true, "例如: dwd_place_standard"),
+                sel("writeMode", "写入模式", false, "APPEND", List.of("APPEND", "OVERWRITE", "UPSERT")),
+                str("upsertKeys", "UPSERT冲突键(逗号分隔,可选)", false, "例如: source_type,source_id"),
+                str("geomColumns", "WKB几何列(逗号分隔,可选)", false, "例如: geom,geom_simplified"),
+                str("jsonbColumns", "JSONB列(逗号分隔,可选)", false, "例如: aliases,extra_attributes"),
+                f("batchSize", "批次大小", "number", false, 5000, null, "5000")
         )));
-        add(new OperatorDef("es_output", cat, cl, "ES输出", 1, 0, "批量写入Elasticsearch索引", List.of(
+        add(new OperatorDef("es_output", cat, cl, "ES输出", 1, 0, "分批Bulk流式写入Elasticsearch索引，支持蓝绿重建与别名切换", List.of(
                 f("datasourceId", "ES数据源", "datasource", true, null, null, "选择ES数据源"),
-                str("indexName", "索引名称", true, "例如: orders_index")
+                str("indexName", "目标物理索引名", true, "例如: ${new_es_index} 或 place-fused-search-v1"),
+                str("docIdField", "文档ID字段(可选)", false, "例如: id"),
+                f("batchSize", "Bulk批次大小", "number", false, 5000, null, "5000"),
+                f("indexSettingsJson", "索引模板JSON(可选)", "code", false, "", null, "{\"settings\":...,\"mappings\":...}"),
+                str("aliasName", "蓝绿别名(可选)", false, "例如: place-fused-search"),
+                f("recreateIndex", "写入前重建目标索引", "boolean", false, false, null, ""),
+                str("refreshIntervalAfter", "写完恢复refresh_interval(可选)", false, "例如: 30s")
         )));
     }
 
@@ -368,6 +390,53 @@ public class OperatorRegistry {
         )));
         add(new OperatorDef("script_java", cat, cl, "Java表达式脚本", 1, 1, "通过Java逻辑脚本处理数据", List.of(
                 f("code", "Java表达式", "code", true, "// 自定义Java逻辑", null, "Java snippet")
+        )));
+        add(new OperatorDef("flink_sql", cat, cl, "Flink SQL 脚本", 0, 1, "在 Flink 1.20 Table/SQL 引擎中执行流内 SQL 变换(TRANSFORM)或原生多语句脚本(STANDALONE)", List.of(
+                sel("mode", "执行模式", true, "TRANSFORM", List.of("TRANSFORM", "STANDALONE")),
+                f("sql", "Flink SQL 脚本", "code", true, "SELECT * FROM input", null, "SELECT ... FROM input"),
+                str("inputSchema", "输入列Schema声明(可选,列:类型逗号分隔)", false, "例如: id:STRING,display_name:STRING,population:BIGINT"),
+                str("resultViewName", "STANDALONE输出视图名(可选)", false, "例如: out_view")
+        )));
+        add(new OperatorDef("pg_sql_script", cat, cl, "PG SQL 脚本", 0, 1, "在 PostgreSQL 执行多语句 DML/DDL/聚簇/建索引/切流，支持蓝绿变量占位符与守恒断言熔断", List.of(
+                f("datasourceId", "PostgreSQL数据源", "datasource", true, null, null, "选择PG数据源"),
+                f("sql", "PostgreSQL 脚本(分号分隔)", "code", true, "SELECT 1;", null, "支持 ${inactive_slot_lower} / ${next_version} 等变量"),
+                f("transactional", "单事务原子执行(VACUUM需关闭)", "boolean", false, true, null, ""),
+                f("assertSql", "守恒断言SQL(返回true或>0才放行,可选)", "code", false, "", null, "SELECT COUNT(*) > 0 FROM ..."),
+                f("clearGatewayCache", "执行后清空网关LRU缓存", "boolean", false, false, null, ""),
+                str("switchEsAlias", "执行后切换ES别名(可选)", false, "例如: place-fused-search"),
+                f("esDatasourceId", "ES数据源(切别名/清旧索引时可选)", "datasource", false, null, null, "选择ES数据源"),
+                f("deletePrevEsIndex", "切别名后删除旧ES物理索引", "boolean", false, false, null, "")
+        )));
+    }
+
+    private void registerSpatialOperators() {
+        String cat = "SPATIAL", cl = "空间计算";
+        add(new OperatorDef("spatial_make_point", cat, cl, "坐标构建点几何", 1, 1, "由经纬度数值列构建标准 WKB 点几何(SRID 4326)", List.of(
+                str("lonField", "经度字段", true, "longitude"),
+                str("latField", "纬度字段", true, "latitude"),
+                f("targetGeomField", "输出WKB几何列", "string", true, "geom", null, "geom")
+        )));
+        add(new OperatorDef("spatial_validate_fix", cat, cl, "空间几何校验修复", 1, 1, "检测几何有效性并可选调用 JTS GeometryFixer 保拓扑自动修复", List.of(
+                f("geomField", "输入WKB几何列", "string", true, "geom_wkb", null, "geom_wkb"),
+                f("autoFix", "自动保拓扑修复", "boolean", false, true, null, ""),
+                f("validFlagField", "输出有效性标记列", "string", true, "is_geom_valid", null, "is_geom_valid")
+        )));
+        add(new OperatorDef("spatial_simplify", cat, cl, "保拓扑线面抽稀", 1, 1, "使用 TopologyPreservingSimplifier 对线/面抽稀并在同行产出轻量抽稀几何列", List.of(
+                f("geomField", "源高精度几何列", "string", true, "geom_wkb", null, "geom_wkb"),
+                f("targetGeomField", "输出抽稀几何列", "string", true, "geom_simplified", null, "geom_simplified"),
+                f("tolerance", "抽稀容差(度)", "number", false, 0.0008, null, "0.0008")
+        )));
+        add(new OperatorDef("spatial_join", cat, cl, "分布式空间关联", 2, 1, "固定同级 GeoHash 分桶 + JTS 精确测距 + 连通分量二分图 1:1 最优消歧", List.of(
+                sel("joinType", "连接类型", false, "INNER", List.of("INNER", "LEFT", "FULL")),
+                f("leftIdField", "左流主键列", "string", true, "id", null, "id"),
+                f("rightIdField", "右流主键列", "string", true, "id", null, "id"),
+                f("leftGeomField", "左流几何列", "string", true, "geom_simplified", null, "geom_simplified"),
+                f("rightGeomField", "右流几何列", "string", true, "geom_simplified", null, "geom_simplified"),
+                f("distanceExpr", "最大距离(米或字段名)", "string", false, "500", null, "500 或 match_max_dist_m"),
+                f("gridPrecision", "GeoHash网格精度(严格同级)", "number", false, 5, null, "5"),
+                str("equalKeys", "附加等值分区键(可选)", false, "category_group=category_group,object_status=object_status"),
+                sel("extraMatchMode", "附加语义过滤", false, "NONE", List.of("NONE", "NORMALIZED_NAME_INTERSECT")),
+                f("oneToOne", "双向1:1最优消歧", "boolean", false, true, null, "")
         )));
     }
 

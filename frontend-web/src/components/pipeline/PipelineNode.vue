@@ -156,8 +156,22 @@ const props = defineProps<{
 const actions = inject(PipelineCanvasActionsKey, null)
 
 const accentColor = computed(() => props.data.color || '#689fff')
-const hasInPort = computed(() => props.data.inPorts !== 0)
-const hasOutPort = computed(() => props.data.outPorts !== 0)
+const hasInPort = computed(() => {
+  if (props.data.inPorts !== 0) return true
+  if (props.data.mode === 'etl') {
+    return Boolean(props.data.hasIncomingEdge)
+      || ['pg_sql_script', 'flink_sql', 'sql_input', 'table_input'].includes(props.data.operatorKey)
+  }
+  return false
+})
+const hasOutPort = computed(() => {
+  if (props.data.outPorts !== 0) return true
+  if (props.data.mode === 'etl') {
+    return Boolean(props.data.hasOutgoingEdge)
+      || ['table_output', 'es_output'].includes(props.data.operatorKey)
+  }
+  return false
+})
 const isSpiderLoop = computed(() => props.data.mode === 'spider' && props.data.type === 'LOOP')
 const statusState = computed(() => props.data.runResult?.status || '')
 

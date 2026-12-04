@@ -15,8 +15,8 @@ spring:
     baseline-on-migrate: true
   servlet:
     multipart:
-      max-file-size: 512MB
-      max-request-size: 512MB
+      max-file-size: 4GB
+      max-request-size: 4GB
 
 management:
   endpoints:
@@ -38,3 +38,8 @@ dc:
     access-key: ${MINIO_ACCESS_KEY:dcminio}
     secret-key: ${MINIO_SECRET_KEY:DcMinio@2026}
     default-bucket: ${MINIO_BUCKET:datacollect-files}
+  flink:
+    rest-url: ${FLINK_REST_URL:http://localhost:18082}
+    usrlib-jar: ${FLINK_USRLIB_JAR:/opt/flink/usrlib/dc-flink-operators.jar}
+  files:
+    local-import-root: ${LOCAL_IMPORT_ROOT:/mnt/place-originals}

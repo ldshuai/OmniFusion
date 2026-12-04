@@ -45,6 +45,16 @@ public class FileResourceController {
     }
 
     public record ExtractRequest(String folderPath, String folderName) {}
+    public record RegisterLocalRequest(String localPath, String displayName, String folderPath) {}
+
+    @PostMapping("/register-local")
+    public Result<Map<String, Object>> registerLocal(
+            @RequestBody RegisterLocalRequest request,
+            @AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(fileService.registerLocalFile(
+                request.localPath(), request.displayName(), request.folderPath(),
+                user != null ? user.userId() : null));
+    }
 
     @PostMapping("/{id}/extract")
     public Result<Map<String, Object>> extract(@PathVariable Long id, @RequestBody ExtractRequest request,

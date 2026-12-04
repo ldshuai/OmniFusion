@@ -6,12 +6,21 @@ import com.datacollect.datasource.DataSourceService;
 import com.datacollect.quality.engine.DqSqlDialect;
 import com.datacollect.quality.engine.SqlSafetyChecker;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -31,10 +40,21 @@ public class ApiQueryEngine {
 
     private final DataSourceService dataSourceService;
     private final ObjectMapper objectMapper;
+    private final JdbcTemplate jdbc;
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
 
     public ApiQueryEngine(DataSourceService dataSourceService, ObjectMapper objectMapper) {
+        this(dataSourceService, objectMapper, null);
+    }
+
+    @Autowired
+    public ApiQueryEngine(DataSourceService dataSourceService, ObjectMapper objectMapper, JdbcTemplate jdbc) {
         this.dataSourceService = dataSourceService;
         this.objectMapper = objectMapper;
+        this.jdbc = jdbc;
     }
 
     public record CompiledQuery(
@@ -64,8 +84,15 @@ public class ApiQueryEngine {
             throw new BusinessException("该数据服务关联的资源未绑定数据源");
         }
         DataSourceConfigDto.ConnInfo connInfo = dataSourceService.getConnInfo(dsId);
-        DqSqlDialect dialect = resolveDialectSafe(connInfo.dsType());
+        String apiMode = String.valueOf(svc.getOrDefault("api_mode", "WIZARD")).toUpperCase(Locale.ROOT);
+        String dsType = connInfo.dsType() != null ? connInfo.dsType().toUpperCase(Locale.ROOT) : "";
         int timeoutSec = intOrDefault(svc.get("timeout_sec"), 30);
+
+        if ("ES_TEMPLATE".equals(apiMode) || "ES".equals(dsType) || "ELASTICSEARCH".equals(dsType)) {
+            return executeEsTemplate(svc, connInfo, queryParams, timeoutSec, t0);
+        }
+
+        DqSqlDialect dialect = resolveDialectSafe(connInfo.dsType());
 
         CompiledQuery compiled = compile(svc, queryParams, dialect);
 
@@ -86,6 +113,169 @@ public class ApiQueryEngine {
         boolean hasMore = ((long) compiled.page() * compiled.pageSize()) < total;
         long latency = System.currentTimeMillis() - t0;
         return new QueryExecutionResult(records, total, compiled.page(), compiled.pageSize(), hasMore, compiled.dataSql(), latency);
+    }
+
+    @SuppressWarnings("unchecked")
+    private QueryExecutionResult executeEsTemplate(
+            Map<String, Object> svc,
+            DataSourceConfigDto.ConnInfo connInfo,
+            Map<String, String> queryParams,
+            int timeoutSec,
+            long t0) {
+        Map<String, String> safeParams = queryParams != null ? queryParams : Map.of();
+        int maxPageSize = Math.min(Math.max(intOrDefault(svc.get("max_page_size"), 100), 1), 1000);
+        int page = Math.max(parseInt(safeParams.get("page"), 1), 1);
+        int requestedSize = safeParams.containsKey("pageSize")
+                ? parseInt(safeParams.get("pageSize"), 20)
+                : parseInt(safeParams.get("limit"), 20);
+        int pageSize = Math.min(Math.max(requestedSize, 1), maxPageSize);
+        int from = (page - 1) * pageSize;
+
+        String rawTemplate = str(svc.get("sql_template"));
+        if (rawTemplate.isBlank()) {
+            throw new BusinessException("ES_TEMPLATE 模式必须提供查询 DSL 模板 (sql_template)");
+        }
+
+        // 1. 解析入参（合并默认值并校验必填）
+        List<Map<String, Object>> paramDefs = parseListOfMaps(svc.get("req_params_json"));
+        Map<String, String> resolved = new HashMap<>();
+        for (Map<String, Object> pd : paramDefs) {
+            String pName = str(pd.get("name"));
+            boolean required = Boolean.TRUE.equals(pd.get("required")) || Boolean.FALSE.equals(pd.get("nullable"));
+            String defVal = pd.get("defaultVal") != null ? pd.get("defaultVal").toString() : "";
+            String v = safeParams.get(pName);
+            if (v == null || v.isBlank()) v = defVal;
+            if ((v == null || v.isBlank()) && required) {
+                throw new BusinessException(400, "缺少必填参数: " + pName);
+            }
+            if (v != null && !v.isBlank()) {
+                resolved.put(pName, v.trim());
+            }
+        }
+        for (var e : safeParams.entrySet()) {
+            if (!resolved.containsKey(e.getKey()) && e.getValue() != null && !e.getValue().isBlank()) {
+                resolved.put(e.getKey(), e.getValue().trim());
+            }
+        }
+
+        // 派生辅助变量：分页、小写关键词与 sourceMode 复合过滤数组
+        Set<String> rawJsonParams = new HashSet<>(Set.of("from", "size", "sourceModesJson"));
+        resolved.put("from", String.valueOf(from));
+        resolved.put("size", String.valueOf(pageSize));
+        if (resolved.containsKey("q")) {
+            resolved.put("qLower", resolved.get("q").toLowerCase(Locale.ROOT));
+        }
+        String srcMode = resolved.getOrDefault("sourceMode", "").toLowerCase(Locale.ROOT);
+        switch (srcMode) {
+            case "fused" -> resolved.put("sourceModesJson", "[\"fused\"]");
+            case "geonames" -> resolved.put("sourceModesJson", "[\"geonames\",\"fused\"]");
+            case "osm" -> resolved.put("sourceModesJson", "[\"osm\",\"fused\"]");
+            case "manual" -> resolved.put("sourceModesJson", "[\"manual\"]");
+            default -> resolved.remove("sourceModesJson");
+        }
+
+        // 2. 展开可选条件块 /*[ ... ]*/
+        StringBuilder expanded = new StringBuilder();
+        Matcher blockMatcher = OPTIONAL_BLOCK.matcher(rawTemplate);
+        while (blockMatcher.find()) {
+            String inner = blockMatcher.group(1);
+            Matcher pm = NAMED_PARAM.matcher(inner);
+            boolean allPresent = true;
+            boolean hasAny = false;
+            while (pm.find()) {
+                hasAny = true;
+                if (!resolved.containsKey(pm.group(1))) {
+                    allPresent = false;
+                    break;
+                }
+            }
+            blockMatcher.appendReplacement(expanded, Matcher.quoteReplacement((hasAny && allPresent) ? inner : ""));
+        }
+        blockMatcher.appendTail(expanded);
+
+        // 3. 安全替换 #{param}
+        StringBuilder dslBuilder = new StringBuilder();
+        Matcher paramMatcher = NAMED_PARAM.matcher(expanded.toString());
+        while (paramMatcher.find()) {
+            String name = paramMatcher.group(1);
+            String val = resolved.get(name);
+            if (val == null) {
+                throw new BusinessException(400, "ES 模板缺少必要参数: " + name);
+            }
+            String replacement = rawJsonParams.contains(name) ? val : escapeJsonStringInner(val);
+            paramMatcher.appendReplacement(dslBuilder, Matcher.quoteReplacement(replacement));
+        }
+        paramMatcher.appendTail(dslBuilder);
+        String dslJson = dslBuilder.toString().trim();
+
+        // 4. 动态解析索引指针宏 (@ACTIVE_PLACE_ES_INDEX -> dws_place_publication_state.active_es_index)
+        String indexName = resolveEsIndexName(str(svc.get("table_name")));
+        String host = connInfo.host() != null && !connInfo.host().isBlank() ? connInfo.host() : "elasticsearch";
+        int port = connInfo.port() != null && connInfo.port() > 0 ? connInfo.port() : 9200;
+        String url = "http://" + host + ":" + port + "/" + indexName + "/_search";
+
+        try {
+            HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(Math.max(timeoutSec, 5)))
+                    .POST(HttpRequest.BodyPublishers.ofString(dslJson));
+            if (connInfo.username() != null && !connInfo.username().isBlank()) {
+                String auth = connInfo.username() + ":" + (connInfo.plainPassword() != null ? connInfo.plainPassword() : "");
+                reqBuilder.header("Authorization", "Basic " + Base64.getEncoder().encodeToString(auth.getBytes(StandardCharsets.UTF_8)));
+            }
+            HttpResponse<String> resp = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 300) {
+                throw new BusinessException("Elasticsearch 查询失败 (HTTP " + resp.statusCode() + "): " + resp.body());
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            JsonNode hitsNode = root.path("hits");
+            long total = hitsNode.path("total").isObject()
+                    ? hitsNode.path("total").path("value").asLong(0L)
+                    : hitsNode.path("total").asLong(0L);
+            List<Map<String, Object>> records = new ArrayList<>();
+            for (JsonNode hit : hitsNode.path("hits")) {
+                Map<String, Object> src = objectMapper.convertValue(hit.path("_source"), new TypeReference<LinkedHashMap<String, Object>>() {});
+                if (src != null) {
+                    if (!src.containsKey("id") && hit.has("_id")) {
+                        src.put("id", hit.get("_id").asText());
+                    }
+                    records.add(src);
+                }
+            }
+            boolean hasMore = ((long) page * pageSize) < total;
+            return new QueryExecutionResult(records, total, page, pageSize, hasMore, dslJson, System.currentTimeMillis() - t0);
+        } catch (BusinessException be) {
+            throw be;
+        } catch (Exception e) {
+            throw new BusinessException("调用 Elasticsearch 检索失败: " + e.getMessage());
+        }
+    }
+
+    private String resolveEsIndexName(String configured) {
+        if ("@ACTIVE_PLACE_ES_INDEX".equalsIgnoreCase(configured)) {
+            try {
+                String active = jdbc.queryForObject(
+                        "SELECT active_es_index FROM dws_place_publication_state WHERE singleton_id = 1", String.class);
+                if (active != null && !active.isBlank()) {
+                    return active.trim();
+                }
+            } catch (Exception ignored) {}
+            return "place-fused-search";
+        }
+        if (configured == null || configured.isBlank()) {
+            throw new BusinessException("ES_TEMPLATE 服务未配置目标索引或指针宏");
+        }
+        return configured.trim();
+    }
+
+    private String escapeJsonStringInner(String raw) {
+        try {
+            String quoted = objectMapper.writeValueAsString(raw);
+            return quoted.substring(1, quoted.length() - 1);
+        } catch (Exception e) {
+            return raw.replace("\\", "\\\\").replace("\"", "\\\"");
+        }
     }
 
     /**

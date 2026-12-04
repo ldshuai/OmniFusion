@@ -164,28 +164,36 @@ public class DuckDbEtlEngine {
             case "csv_input" -> {
                 Long fileId = asLong(p.get("fileId"));
                 String delim = asStr(p.get("delimiter"), ",");
+                boolean hasHeader = p.get("hasHeader") == null || Boolean.TRUE.equals(p.get("hasHeader")) || "true".equalsIgnoreCase(String.valueOf(p.get("hasHeader")));
+                String columnNames = asStr(p.get("columnNames"));
+                String zipEntry = asStr(p.get("zipEntry"));
+                String quoteChar = asStr(p.get("quoteChar"), "\"");
                 Map<String, Object> rec = fileResourceService.getById(fileId);
-                List<Map<String, Object>> rows = new ArrayList<>();
-                try (InputStream is = fileResourceService.openStream(rec);
-                     BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                    String headerLine = br.readLine();
-                    if (headerLine != null) {
-                        headerLine = headerLine.replace("\uFEFF", "");
-                        String[] headers = headerLine.split(java.util.regex.Pattern.quote(delim), -1);
-                        String line;
-                        while ((line = br.readLine()) != null) {
-                            if (line.isBlank()) continue;
-                            String[] vals = line.split(java.util.regex.Pattern.quote(delim), -1);
-                            Map<String, Object> row = new LinkedHashMap<>();
-                            for (int i = 0; i < headers.length; i++) {
-                                row.put(headers[i].trim(), i < vals.length ? vals[i].trim() : null);
-                            }
-                            rows.add(row);
-                        }
-                    }
+                String fileName = String.valueOf(rec.getOrDefault("name", ""));
+                int maxRows = dryRun ? 500 : 100000;
+                List<Map<String, Object>> rows;
+                try (InputStream is = fileResourceService.openStream(rec)) {
+                    rows = SpatialPreviewReader.readCsvStream(is, fileName, delim, hasHeader, columnNames, zipEntry, quoteChar, maxRows);
                 }
                 loadRowsToDuckDb(duck, outTable, rows);
-                log.append("从 CSV 文件 #").append(fileId).append(" 读取 ").append(rows.size()).append(" 行\n");
+                log.append("从文件 #").append(fileId).append(" (").append(fileName).append(") 流式读取 ").append(rows.size()).append(" 行")
+                        .append(dryRun ? " [预运行采样上限 500]" : "").append("\n");
+            }
+            case "spatial_file_input" -> {
+                Long fileId = asLong(p.get("fileId"));
+                String format = asStr(p.get("format"), "AUTO");
+                String layer = asStr(p.get("layer"), "ALL");
+                String requiredTagKeys = asStr(p.get("requiredTagKeys"));
+                Map<String, Object> rec = fileResourceService.getById(fileId);
+                String fileName = String.valueOf(rec.getOrDefault("name", ""));
+                int maxRows = dryRun ? 500 : 50000;
+                List<Map<String, Object>> rows;
+                try (InputStream is = fileResourceService.openStream(rec)) {
+                    rows = SpatialPreviewReader.readSpatialStream(is, fileName, format, layer, requiredTagKeys, maxRows);
+                }
+                loadRowsToDuckDb(duck, outTable, rows);
+                log.append("从空间矢量文件 #").append(fileId).append(" (").append(fileName).append(") 流式读取 ").append(rows.size()).append(" 条要素")
+                        .append(dryRun ? " [预运行采样上限 500]" : "").append("\n");
             }
             case "excel_input" -> {
                 Long fileId = asLong(p.get("fileId"));
@@ -494,6 +502,86 @@ public class DuckDbEtlEngine {
                 execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
             }
             case "quality_gate" -> executeQualityGate(duck, in0, outTable, p, dryRun, log);
+
+            // ==================== 9. 空间计算 (本地 500 行试跑预览) ====================
+            case "spatial_make_point" -> {
+                String lonF = asStr(p.get("lonField"), "longitude");
+                String latF = asStr(p.get("latField"), "latitude");
+                String targetF = asStr(p.get("targetGeomField"), "geom");
+                List<Map<String, Object>> rows = readRows(duck, in0, dryRun ? 500 : 10000);
+                var gf = new org.locationtech.jts.geom.GeometryFactory(new org.locationtech.jts.geom.PrecisionModel(), 4326);
+                var writer = new org.locationtech.jts.io.WKBWriter(2, false);
+                for (Map<String, Object> r : rows) {
+                    Double lon = tryParseDouble(r.get(lonF));
+                    Double lat = tryParseDouble(r.get(latF));
+                    if (lon != null && lat != null && lon >= -180 && lon <= 180 && lat >= -90 && lat <= 90) {
+                        byte[] wkb = writer.write(gf.createPoint(new org.locationtech.jts.geom.Coordinate(lon, lat)));
+                        r.put(targetF, toHex(wkb));
+                    } else {
+                        r.put(targetF, null);
+                    }
+                }
+                loadRowsToDuckDb(duck, outTable, rows);
+                log.append("本地构建点几何完成，共 ").append(rows.size()).append(" 行\n");
+            }
+            case "spatial_validate_fix" -> {
+                String geomF = asStr(p.get("geomField"), "geom_wkb");
+                boolean autoFix = p.get("autoFix") == null || Boolean.TRUE.equals(p.get("autoFix")) || "true".equalsIgnoreCase(String.valueOf(p.get("autoFix")));
+                String flagF = asStr(p.get("validFlagField"), "is_geom_valid");
+                List<Map<String, Object>> rows = readRows(duck, in0, dryRun ? 500 : 10000);
+                var reader = new org.locationtech.jts.io.WKBReader();
+                var writer = new org.locationtech.jts.io.WKBWriter(2, false);
+                for (Map<String, Object> r : rows) {
+                    byte[] wkb = fromHex(r.get(geomF));
+                    boolean valid = false;
+                    if (wkb != null) {
+                        try {
+                            var g = reader.read(wkb);
+                            if (g != null && !g.isEmpty()) {
+                                if (!g.isValid() && autoFix) {
+                                    g = org.locationtech.jts.geom.util.GeometryFixer.fix(g);
+                                }
+                                valid = g != null && !g.isEmpty() && g.isValid();
+                                if (valid) r.put(geomF, toHex(writer.write(g)));
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    r.put(flagF, valid);
+                }
+                loadRowsToDuckDb(duck, outTable, rows);
+                log.append("本地空间几何校验/修复完成，共 ").append(rows.size()).append(" 行\n");
+            }
+            case "spatial_simplify" -> {
+                String geomF = asStr(p.get("geomField"), "geom_wkb");
+                String targetF = asStr(p.get("targetGeomField"), "geom_simplified");
+                double tol = asDouble(p.get("tolerance"), 0.0008);
+                List<Map<String, Object>> rows = readRows(duck, in0, dryRun ? 500 : 10000);
+                var reader = new org.locationtech.jts.io.WKBReader();
+                var writer = new org.locationtech.jts.io.WKBWriter(2, false);
+                for (Map<String, Object> r : rows) {
+                    byte[] wkb = fromHex(r.get(geomF));
+                    if (wkb != null) {
+                        try {
+                            var g = reader.read(wkb);
+                            if (g != null && !(g instanceof org.locationtech.jts.geom.Point) && g.getNumPoints() > 4) {
+                                var s = org.locationtech.jts.simplify.TopologyPreservingSimplifier.simplify(g, tol);
+                                if (s != null && !s.isEmpty() && s.isValid()) {
+                                    wkb = writer.write(s);
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    r.put(targetF, wkb != null ? toHex(wkb) : null);
+                }
+                loadRowsToDuckDb(duck, outTable, rows);
+                log.append("本地保拓扑抽稀完成，共 ").append(rows.size()).append(" 行\n");
+            }
+            case "spatial_join" -> {
+                log.append("[预运行模式] 空间关联算子正式运行时将由 Flink 分布式 GeoHash 分桶引擎执行\n");
+                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + " LIMIT 50");
+            }
             default -> throw new BusinessException("未实现的算子执行器: " + key);
         }
     }
@@ -752,5 +840,21 @@ public class DuckDbEtlEngine {
     private Long asLong(Object o) { return o == null ? null : Long.parseLong(o.toString()); }
     private int asInt(Object o, int def) { try { return o == null ? def : Integer.parseInt(o.toString()); } catch (Exception e) { return def; } }
     private double asDouble(Object o, double def) { try { return o == null ? def : Double.parseDouble(o.toString()); } catch (Exception e) { return def; } }
+    private Double tryParseDouble(Object o) { if (o == null) return null; try { return Double.parseDouble(o.toString().trim()); } catch (Exception e) { return null; } }
+    private String toHex(byte[] b) { StringBuilder sb = new StringBuilder(b.length * 2); for (byte x : b) sb.append(String.format("%02x", x)); return sb.toString(); }
+    private byte[] fromHex(Object o) {
+        if (o instanceof byte[] b) return b;
+        if (o == null) return null;
+        String s = o.toString().trim();
+        if (s.isEmpty() || (s.length() & 1) != 0) return null;
+        byte[] out = new byte[s.length() / 2];
+        for (int i = 0; i < s.length(); i += 2) {
+            int hi = Character.digit(s.charAt(i), 16);
+            int lo = Character.digit(s.charAt(i + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i / 2] = (byte) ((hi << 4) + lo);
+        }
+        return out;
+    }
     private String esc(String s) { return s.replace("'", "''"); }
 }

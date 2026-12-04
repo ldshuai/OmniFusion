@@ -26,6 +26,17 @@
       <div class="topbar-group">
         <!-- 离线批主动作 -->
         <template v-if="mode === 'etl'">
+          <a-select
+            v-model:value="engineMode"
+            size="small"
+            style="width: 138px"
+            aria-label="执行引擎"
+            @change="dirty = true"
+          >
+            <a-select-option value="AUTO">自动路由 (AUTO)</a-select-option>
+            <a-select-option value="FLINK">Flink 批引擎</a-select-option>
+            <a-select-option value="LOCAL">本地轻量引擎</a-select-option>
+          </a-select>
           <a-button size="small" @click="runEtlPreview" :loading="running">
             <template #icon><EyeOutlined /></template>
             预运行
@@ -722,7 +733,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { VueFlow, useVueFlow, MarkerType, type Node, type Edge, type Connection } from '@vue-flow/core'
+import { VueFlow, useVueFlow, MarkerType, Position, type Node, type Edge, type Connection } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { MiniMap } from '@vue-flow/minimap'
 import dagre from '@dagrejs/dagre'
@@ -799,6 +810,7 @@ const zoomPercent = computed(() => Math.round((viewport.value?.zoom || 1) * 100)
 
 const taskName = ref('加载中...')
 const taskDesc = ref('')
+const engineMode = ref<'AUTO' | 'FLINK' | 'LOCAL'>('AUTO')
 const dirty = ref(false)
 const saving = ref(false)
 const running = ref(false)
@@ -1086,6 +1098,8 @@ const buildVfNode = (id: string, keyOrType: string, label: string, x: number, y:
       id,
       type: 'pipeline',
       position: { x, y },
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
       data: {
         mode: 'spider',
         type: keyOrType,
@@ -1105,6 +1119,8 @@ const buildVfNode = (id: string, keyOrType: string, label: string, x: number, y:
     id,
     type: 'pipeline',
     position: { x, y },
+    sourcePosition: Position.Right,
+    targetPosition: Position.Left,
     data: {
       mode: mode.value,
       operatorKey: keyOrType,
@@ -1739,7 +1755,7 @@ const saveTask = async () => {
   try {
     const data = serializeGraph()
     if (mode.value === 'etl') {
-      await http.put(`/etl/pipelines/${taskId.value}`, { name: taskName.value, description: taskDesc.value, dag: data })
+      await http.put(`/etl/pipelines/${taskId.value}`, { name: taskName.value, description: taskDesc.value, dag: data, engineMode: engineMode.value })
     } else if (mode.value === 'realtime') {
       await http.put(`/realtime/jobs/${taskId.value}`, { name: taskName.value, dag: data })
     } else {
@@ -1770,7 +1786,8 @@ const runEtlFull = async () => {
     const res: any = await http.post(`/etl/pipelines/${taskId.value}/run`)
     applyNodeTraces(res)
     loadInstances()
-    if (res.success) message.success(`执行成功（${res.totalDurationMs} ms）`)
+    if (res.status === 'RUNNING') message.info(`已异步提交 Flink 集群运行（Job: ${res.flinkJobId || res.instanceId}），可在运行历史查看实时进度`)
+    else if (res.success) message.success(`执行成功（${res.totalDurationMs} ms）`)
     else message.error(res.errorMessage || '执行失败')
   } finally { running.value = false }
 }
@@ -2041,6 +2058,7 @@ onMounted(async () => {
     const rec: any = await http.get(`/etl/pipelines/${taskId.value}`)
     taskName.value = rec.name
     taskDesc.value = rec.description || ''
+    engineMode.value = (rec.engine_mode || 'AUTO') as 'AUTO' | 'FLINK' | 'LOCAL'
     scheduleForm.scheduleType = rec.schedule_type || 'MANUAL'
     scheduleForm.scheduleExpr = rec.schedule_expr || ''
     scheduleForm.enabled = Boolean(rec.enabled)
@@ -2061,6 +2079,7 @@ onMounted(async () => {
     const rec: any = await http.get(`/spider/flows/${taskId.value}`)
     taskName.value = rec.name
     taskDesc.value = rec.description || ''
+    engineMode.value = (rec.engine_mode || 'AUTO') as 'AUTO' | 'FLINK' | 'LOCAL'
     scheduleForm.scheduleType = rec.schedule_type || 'MANUAL'
     scheduleForm.scheduleExpr = rec.schedule_expr || ''
     scheduleForm.enabled = Boolean(rec.enabled)

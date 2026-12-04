@@ -18,20 +18,24 @@ import java.util.zip.ZipFile;
 
 @Service
 public class FileResourceService {
+    private static final long MULTIPART_PART_SIZE = 16L * 1024 * 1024;
     private final MinioClient minioClient;
     private final JdbcTemplate jdbc;
     private final String defaultBucket;
     private final TransactionTemplate transactions;
+    private final Path localImportRoot;
 
     public FileResourceService(
             MinioClient minioClient,
             JdbcTemplate jdbc,
             TransactionTemplate transactions,
-            @Value("${dc.minio.default-bucket:datacollect-files}") String defaultBucket) {
+            @Value("${dc.minio.default-bucket:datacollect-files}") String defaultBucket,
+            @Value("${dc.files.local-import-root:/mnt/place-originals}") String localImportRoot) {
         this.minioClient = minioClient;
         this.jdbc = jdbc;
         this.defaultBucket = defaultBucket;
         this.transactions = transactions;
+        this.localImportRoot = Path.of(localImportRoot).toAbsolutePath().normalize();
     }
 
     private void ensureBucket() {
@@ -60,7 +64,7 @@ public class FileResourceService {
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(defaultBucket)
                     .object(objectKey)
-                    .stream(is, file.getSize(), -1)
+                    .stream(is, file.getSize(), MULTIPART_PART_SIZE)
                     .contentType(mime)
                     .build());
         } catch (Exception e) {
@@ -71,6 +75,50 @@ public class FileResourceService {
                 "INSERT INTO ds_file_resource (name, file_type, mime_type, size_bytes, bucket, object_key, folder_path, created_by) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 Long.class, originalName, fileType, mime, file.getSize(), defaultBucket, objectKey, folder, userId);
+        return getById(id);
+    }
+
+    public Map<String, Object> registerLocalFile(String localPath, String displayName, String folderPath, Long userId) {
+        if (localPath == null || localPath.isBlank()) {
+            throw new BusinessException("本地文件路径不能为空");
+        }
+        String normalizedRel = localPath.trim().replaceFirst("^/+", "");
+        Path resolved = localImportRoot.resolve(normalizedRel).toAbsolutePath().normalize();
+        if (!resolved.startsWith(localImportRoot)) {
+            throw new BusinessException("禁止访问导入根目录以外的路径");
+        }
+        if (!Files.isRegularFile(resolved)) {
+            throw new BusinessException("本地文件不存在或不可读: " + normalizedRel);
+        }
+        ensureBucket();
+        String finalName = (displayName != null && !displayName.isBlank())
+                ? displayName.trim()
+                : resolved.getFileName().toString();
+        if (finalName.contains("/") || finalName.contains("\\")) {
+            throw new BusinessException("文件名不能包含路径分隔符");
+        }
+        String folder = folderPath(folderPath);
+        String mime = contentType(finalName);
+        String fileType = detectFileType(finalName, mime);
+        String objectKey = LocalDate.now() + "/" + UUID.randomUUID() + "_" + finalName;
+        long size;
+        try {
+            size = Files.size(resolved);
+            try (InputStream is = Files.newInputStream(resolved)) {
+                minioClient.putObject(PutObjectArgs.builder()
+                        .bucket(defaultBucket)
+                        .object(objectKey)
+                        .stream(is, size, MULTIPART_PART_SIZE)
+                        .contentType(mime)
+                        .build());
+            }
+        } catch (Exception e) {
+            throw new BusinessException("本地大文件流式入桶失败: " + e.getMessage());
+        }
+        Long id = jdbc.queryForObject(
+                "INSERT INTO ds_file_resource (name, file_type, mime_type, size_bytes, bucket, object_key, folder_path, created_by) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                Long.class, finalName, fileType, mime, size, defaultBucket, objectKey, folder, userId);
         return getById(id);
     }
 
@@ -284,7 +332,8 @@ public class FileResourceService {
 
     private String detectFileType(String filename, String mime) {
         String lower = filename.toLowerCase();
-        if (lower.endsWith(".csv")) return "CSV";
+        if (lower.endsWith(".csv") || lower.endsWith(".tsv")) return "CSV";
+        if (lower.endsWith(".pbf") || lower.endsWith(".geojson") || lower.endsWith(".gpkg") || lower.endsWith(".shp") || lower.endsWith(".kml")) return "GIS";
         if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) return "EXCEL";
         if (lower.endsWith(".json")) return "JSON";
         if (lower.endsWith(".mp4") || lower.endsWith(".avi") || lower.endsWith(".mov") || lower.endsWith(".webm")) return "VIDEO";

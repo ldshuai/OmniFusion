@@ -57,6 +57,10 @@ public class InMemoryGatewayResultCache {
         return "svc:" + serviceId + ":v" + version + ":" + canonical;
     }
 
+    public void clearAll() {
+        cache.clear();
+    }
+
     public int size() {
         return cache.size();
     }

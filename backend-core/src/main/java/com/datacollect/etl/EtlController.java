@@ -31,7 +31,7 @@ public class EtlController {
         this.pipelineService = pipelineService;
     }
 
-    public record SavePipelineReq(@NotBlank String name, String description, DagDefinition dag) {}
+    public record SavePipelineReq(@NotBlank String name, String description, DagDefinition dag, String engineMode) {}
     public record ScheduleReq(@NotBlank String scheduleType, String scheduleExpr, boolean enabled) {}
 
     @GetMapping("/operators")
@@ -63,13 +63,13 @@ public class EtlController {
     public Result<Map<String, Long>> createPipeline(
             @Valid @RequestBody SavePipelineReq req,
             @AuthenticationPrincipal AuthPrincipal user) {
-        Long id = pipelineService.create(req.name(), req.description(), req.dag(), user != null ? user.userId() : null);
+        Long id = pipelineService.create(req.name(), req.description(), req.dag(), req.engineMode(), user != null ? user.userId() : null);
         return Result.ok(Map.of("id", id));
     }
 
     @PutMapping("/pipelines/{id}")
     public Result<Void> updatePipeline(@PathVariable Long id, @Valid @RequestBody SavePipelineReq req) {
-        pipelineService.update(id, req.name(), req.description(), req.dag());
+        pipelineService.update(id, req.name(), req.description(), req.dag(), req.engineMode());
         return Result.ok();
     }
 

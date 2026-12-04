@@ -138,13 +138,19 @@
 -- V12__flink_spatial_and_place_governance.sql
 CREATE EXTENSION IF NOT EXISTS postgis;
 
--- 1. ETL 流水线表扩展执行引擎字段与异步运行状态
+-- 1. ETL 流水线表与真实任务执行日志表扩展 (注意：平台实际运行实例表为 task_instance 与 task_node_log)
 ALTER TABLE etl_pipeline
     ADD COLUMN IF NOT EXISTS engine_mode VARCHAR(16) NOT NULL DEFAULT 'AUTO'; -- AUTO | FLINK | LOCAL
 
-ALTER TABLE etl_run_log
-    ADD COLUMN IF NOT EXISTS engine_used   VARCHAR(16) DEFAULT 'LOCAL',
-    ADD COLUMN IF NOT EXISTS flink_job_id  VARCHAR(64);
+ALTER TABLE task_instance
+    ADD COLUMN IF NOT EXISTS engine_used     VARCHAR(16) DEFAULT 'LOCAL',
+    ADD COLUMN IF NOT EXISTS flink_job_id    VARCHAR(64),
+    ADD COLUMN IF NOT EXISTS reconcile_json  JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+ALTER TABLE task_node_log
+    ADD COLUMN IF NOT EXISTS quarantined_rows BIGINT NOT NULL DEFAULT 0;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_task_node_log_inst_node ON task_node_log (instance_id, node_id);
 
 -- 2. 地名统一分类维表 (13 大类 + 标准细类，导入 governance_categories_v2.txt 全部 679 条映射)
 CREATE TABLE IF NOT EXISTS dim_place_category_v2 (
@@ -253,8 +259,22 @@ CREATE TABLE IF NOT EXISTS dwd_place_standard (
 CREATE INDEX IF NOT EXISTS idx_dwd_place_source_cat ON dwd_place_standard (source_type, category_group, object_status);
 CREATE INDEX IF NOT EXISTS idx_dwd_place_geom_simp  ON dwd_place_standard USING GIST (geom_simplified);
 
--- 7. DWS 跨源空间同义关联表 (双向 1:1 最优匹配结果)
-CREATE TABLE IF NOT EXISTS dws_place_cross_link (
+-- 7. DWS 蓝绿双物理槽表与跨库统一发布状态指针 (解决换配唯一键冲突、旧单源幽灵残留及 PG/ES 跨库读写撕裂)
+-- 每次全量/重融合发布始终 TRUNCATE 并 COPY 写入非活跃槽 (inactive slot)，经对账校验后在同一 PG 事务内切换视图与 active_es_index
+CREATE TABLE IF NOT EXISTS dws_place_publication_state (
+    singleton_id        SMALLINT     PRIMARY KEY DEFAULT 1 CHECK (singleton_id = 1),
+    publish_version     BIGINT       NOT NULL DEFAULT 0,
+    active_slot         CHAR(1)      NOT NULL DEFAULT 'A' CHECK (active_slot IN ('A', 'B')),
+    active_es_index     VARCHAR(128) NOT NULL DEFAULT '',
+    dwd_source_count    BIGINT       NOT NULL DEFAULT 0,
+    cross_link_count    BIGINT       NOT NULL DEFAULT 0,
+    fused_total_count   BIGINT       NOT NULL DEFAULT 0,
+    published_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+INSERT INTO dws_place_publication_state (singleton_id, publish_version, active_slot, active_es_index)
+VALUES (1, 0, 'A', '') ON CONFLICT (singleton_id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS dws_place_cross_link_slot_a (
     link_id             UUID         PRIMARY KEY,
     osm_std_id          UUID         NOT NULL UNIQUE REFERENCES dwd_place_standard(std_id) ON DELETE CASCADE,
     geonames_std_id     UUID         NOT NULL UNIQUE REFERENCES dwd_place_standard(std_id) ON DELETE CASCADE,
@@ -266,9 +286,9 @@ CREATE TABLE IF NOT EXISTS dws_place_cross_link (
     match_score         DOUBLE PRECISION NOT NULL,
     linked_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS dws_place_cross_link_slot_b (LIKE dws_place_cross_link_slot_a INCLUDING ALL);
 
--- 8. DWS 跨源互补融合主表 (严格 1:1 一地物一行，线上 API 唯一空间查询源)
-CREATE TABLE IF NOT EXISTS dws_place_fused (
+CREATE TABLE IF NOT EXISTS dws_place_fused_slot_a (
     id                  UUID         PRIMARY KEY, -- 融合记录取 UUIDv5('fused:' + osm_source_id + ':' + geonames_source_id)，单源记录直接复用 std_id
     display_name        VARCHAR(512) NOT NULL,
     name_zh             VARCHAR(512),
@@ -296,9 +316,14 @@ CREATE TABLE IF NOT EXISTS dws_place_fused (
     geom_simplified     geometry(Geometry, 4326) NOT NULL,
     updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_dws_fused_geom_simp   ON dws_place_fused USING GIST (geom_simplified);
-CREATE INDEX IF NOT EXISTS idx_dws_fused_tier_status ON dws_place_fused (object_status, display_tier, source_mode);
-CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated_at);
+CREATE INDEX IF NOT EXISTS idx_dws_fused_a_geom_simp   ON dws_place_fused_slot_a USING GIST (geom_simplified);
+CREATE INDEX IF NOT EXISTS idx_dws_fused_a_tier_status ON dws_place_fused_slot_a (object_status, display_tier, source_mode);
+
+CREATE TABLE IF NOT EXISTS dws_place_fused_slot_b (LIKE dws_place_fused_slot_a INCLUDING ALL);
+
+-- 线上 API 固定查询稳定视图（切版时通过单事务 CREATE OR REPLACE VIEW 指向新活跃槽）
+CREATE OR REPLACE VIEW v_dws_place_cross_link AS SELECT * FROM dws_place_cross_link_slot_a;
+CREATE OR REPLACE VIEW v_dws_place_fused      AS SELECT * FROM dws_place_fused_slot_a;
 ```
 
 ---
@@ -321,8 +346,8 @@ CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated
 │       │   └── EsStreamingBulkSink.java       # 分批 _bulk 写入 + 完成后原子切换 ES Alias
 │       ├── spatial/
 │       │   ├── JtsSpatialFunctions.java       # MakePoint / ValidateAndFix / SimplifyTopologyPreserving
-│       │   ├── GeoHashGridBucketer.java       # 左流扩张包络多桶发射(含斜向折线逐段求交) + 右流单点单桶发射
-│       │   └── DistributedSpatialJoinExecutor.java # 分区 Join + PreparedGeometry 精筛 + 双轮 ROW_NUMBER 1:1 消歧
+│       │   ├── GeoHashGridBucketer.java       # 严格同级网格精确求交多桶发射(折线逐段+多边形扫描线预筛) + 右流单点单桶发射
+│       │   └── DistributedSpatialJoinExecutor.java # 分区 Join + PreparedGeometry 精筛 + 连通分量二分图全局最优 1:1 消歧
 │       └── quality/
 │           └── FlinkQualityGateFunction.java  # 主流放行 + SideOutput 异常隔离流 + Accumulator 统计评分
 └── backend-core/src/main/java/com/datacollect/etl/
@@ -404,18 +429,38 @@ CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated
      - `scoreExpr`（打分公式）
      - `oneToOne`（`boolean`，默认 `true`）
    - **必须严格实现的四步算法**：
-     - **Step 1（左扩右单桶）**：左流按 `distanceExpr` 折算经纬度缓冲 $\Delta\text{lat} = d / 111320$, $\Delta\text{lon} = d / (111320 \cdot \max(\cos(\text{lat}), 0.01))$，枚举几何（长折线分段枚举、多边形按包络与 `PreparedGeometry` 预筛）覆盖的所有 GeoHash-5 桶码发射 `(bucketKey, LeftRow)`（单要素桶数设安全上限 `2048`，超限大洲级几何降级到粗一级网格）；右流点要素仅计算自身坐标所在的 **1 个** GeoHash-5 桶码发射 `(bucketKey, RightRow)`。
-     - **Step 2（联合键分区连接）**：分区键 `bucketKey = geohash5 + "|" + equalKeyValues`，执行 Flink Batch Hash/Sort-Merge Join。
+     - **Step 1（严格同级精度左扩右单桶 —— 严禁单侧降级缩短 GeoHash 位数）**：
+       - **同级键不变量**：左右两流在同一次关联中**必须严格输出相同长度 `gridPrecision`（默认 `5` 位）的 GeoHash 编码**。严禁出现“大几何降级发 4 位码 `abcd`、点仍发 5 位码 `abcd1`”的跨级混用（否则等值连接键失配会导致大面内部点 100% 漏检）！
+       - **左流精确相交网格枚举（替代粗略矩形外包框）**：左流按 `distanceExpr` 折算经纬度缓冲 $\Delta\text{lat} = d / 111320$, $\Delta\text{lon} = d / (111320 \cdot \max(\cos(\text{lat}), 0.01))$；对长折线按线段逐段求交 5 位格，对大面采用按纬度带扫描线（Scanline）结合 `PreparedGeometry.intersects(expandedCellRect)` 精确筛出**真正与缓冲几何相交**的 5 位格并发射 `(bucketKey, LeftRow)`（消除凹形与斜向几何的空白格，无需设桶上限降级）。
+       - **右流单桶零膨胀**：右流点要素仅计算自身坐标所在的 **1 个** `gridPrecision` 位 GeoHash 桶码发射 `(bucketKey, RightRow)`。
+     - **Step 2（联合键分区连接）**：分区键 `bucketKey = geohash + "|" + equalKeyValues`，执行 Flink Batch Hash/Sort-Merge Join。
      - **Step 3（去重与 JTS 精确球面测距）**：按 `(leftId, rightId)` 去重后，用 JTS `PreparedGeometry.intersects` 判断包含（包含则 `distance_meters = 0`）；若不相交，计算最近点对并用 Haversine 公式换算真实球面距离 `distance_meters`，保留 `distance_meters <= maxDist` 且通过附加名称过滤的候选对，计算 `match_score`。
-     - **Step 4（双向 1:1 消歧）**：当 `oneToOne=true` 时，先按 `leftId` 取 `score DESC, distance_meters ASC` 第 1 名，再在胜出集中按 `rightId` 取 `score DESC, distance_meters ASC` 第 1 名。
+     - **Step 4（连通分量二分图全局最优 1:1 消歧 —— 严禁两轮串联 `ROW_NUMBER` 截断）**：
+       - **禁止**使用“先按 `leftId` 取第 1 名、再按 `rightId` 取第 1 名”的两轮独立截断（该做法在 `(O1,G1)=95, (O2,G1)=90, (O2,G2)=88` 场景下会在首轮误删 `(O2,G2)` 并在次轮淘汰 `(O2,G1)`，导致 `O2,G2` 永久失配）。
+       - **正确算法**：当 `oneToOne=true` 时，按 `equalKeyValues` 分组收集全部候选边 `(leftId, rightId, match_score, distance_meters)`，通过并查集（Union-Find）切分不相交的二分图连通分量：
+         - 若连通分量边数 $\le 50$，执行精确 **最大权二分图匹配（Kuhn-Munkres / 带权增广路）**；
+         - 若连通分量边数 $> 50$，保留该分量全部候选边，按 **`(match_score DESC, distance_meters ASC, leftId ASC, rightId ASC)`** 严格全序扫描，维护 `matchedLeft` 与 `matchedRight` 集合（两端均未被占用则锁定配对并标记占用，否则跳过继续检查后续候选边），确保次优合法配对绝不丢失且结果确定唯一。
 
 ---
 
-### 4.3 双引擎路由规则（`EtlPipelineService` + `PipelineCanvasView.vue`）
+### 4.3 双引擎异步路由与多源多汇守恒对账（`EtlPipelineService` + `TaskInstanceController`）
 - 前端 [`PipelineCanvasView.vue`](file:///opt/workspace/2026/1/frontend-web/src/views/PipelineCanvasView.vue) 顶部工具栏增加引擎下拉框：`自动路由 (AUTO)` / `Flink 批处理引擎 (FLINK)` / `本地轻量引擎 (LOCAL)`。
-- 路由判定：
-  - 点击「**预运行 / 预览**」（`dryRun = true`）：始终走 `DuckDbEtlEngine`（`csv_input` 与 `spatial_file_input` 仅流式截取前 500 行样本送入内存 DuckDB 并调用同一个 `JtsSpatialFunctions` 工具类计算，确保预览结果与 Flink 正式运行完全一致，响应 < 2 秒）。
-  - 点击「**正式运行**」或 Quartz 定时触发（`dryRun = false`）：当 `engine_mode = 'FLINK'`，或 `engine_mode = 'AUTO'` 且画布包含 `spatial_*` 算子或输入文件大小 `> 50MB` 时，通过 `FlinkRestClient` 将编译后的 JobSpec 提交至 `dc-flink-jobmanager:8081`，异步记录 `flink_job_id` 并每 2 秒同步各顶点读写条数到 `etl_run_log` / `etl_node_log`。
+- **异步提交与非阻塞轮询（修复现有同步 HTTP 超时与假表名问题）**：
+  - 点击「**预运行 / 预览**」（`dryRun = true`）：始终同步走 `DuckDbEtlEngine`（截取前 500 行样本并复用 `JtsSpatialFunctions`，响应 < 2 秒）。
+  - 点击「**正式运行**」或 Quartz 定时触发（`dryRun = false`）：当 `engine_mode = 'FLINK'`（或 `AUTO` 且含 `spatial_*` 算子或输入文件 `> 50MB`）时：
+    1. `EtlPipelineService.executePipeline` 向真实表 **`task_instance`** 插入 `status='RUNNING', engine_used='FLINK'`，向 **`task_node_log`** 批量初始化各节点 `status='RUNNING'`，调用 `FlinkRestClient` 提交异步作业写入 `flink_job_id` 后**立即返回 HTTP 200**（`DagModels.RunResult` 扩展 `status` 字段返回 `"RUNNING"`，不阻塞请求线程）；
+    2. 后台 `@Scheduled(fixedDelay = 2000)` 轮询器查询 Flink `/jobs/{flinkJobId}` 与 Accumulators，通过 `ON CONFLICT (instance_id, node_id) DO UPDATE` 实时更新 `task_node_log` 的 `in_rows / out_rows / quarantined_rows / status`；前端复用现有 [`TaskInstanceController`](file:///opt/workspace/2026/1/backend-core/src/main/java/com/datacollect/scheduler/TaskInstanceController.java) 的 `/api/tasks/instances` 与 `/api/tasks/instances/{id}/logs` 展示实时进度。
+- **多输入多输出汇总与分源守恒对账门禁（修复首尾单节点计数失真）**：
+  - 废除原 `EtlPipelineService`“取拓扑第 1 个节点当总输入、最后 1 个节点当总输出”的逻辑，改为：
+    - `task_instance.input_rows` = **所有入度为 0 的源算子节点（`inPorts == 0`）实际读取行数之和**；
+    - `task_instance.output_rows` = **所有出度为 0 的汇算子节点（`outPorts == 0`）实际成功落库行数之和**；
+  - 作业进入收尾阶段时，从 Flink 自定义 `LongCounter` 累加器提取分路明细写入 `task_instance.reconcile_json`，并强制执行**守恒对账断言**（任一不等式违反则判为 `FAILED` 并禁止下游切流）：
+    - **流水线 1 分源守恒**：
+      - `geonames_main_read == geonames_dwd_upserted + geonames_quarantined + geonames_dup_dropped`
+      - `osm_candidate_read == osm_dwd_upserted + osm_quarantined`
+      - `manual_delta_read == manual_dwd_upserted`
+    - **流水线 2 跨库守恒**：
+      - `dwd_total_count - cross_link_slot_written == pg_fused_slot_written == es_new_index_count`
 
 ---
 
@@ -456,19 +501,39 @@ CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated
    - `extraMatchMode = "NORMALIZED_NAME_INTERSECT"`（归一化去除首尾空格与小写化后，`{name_zh, primary_name} ∪ aliases` 至少有一个精确交集词）
    - 打分公式：
      `score = (norm(l.name_zh) == norm(r.name_zh) ? 50 : 30) + (l.category_code == r.category_code ? 20 : 0) + 30 * (1.0 - distance_meters / match_max_dist_m)`
-   - `oneToOne = true` 双向唯一消歧 → 输出写入 **`dws_place_cross_link`**。
-3. **互补合并构造 `dws_place_fused`**：
-   - 关联命中的配对合并为 1 行 `source_mode = 'fused'`：
+   - `oneToOne = true` 连通分量二分图最优消歧 → 输出待写入非活跃槽表 **`dws_place_cross_link_slot_{inactive}`**。
+3. **互补合并构造融合集（写空闲蓝绿槽，杜绝旧版单源/旧融合记录幽灵残留与换配唯一键冲突）**：
+   - 启动前读取 `dws_place_publication_state.active_slot`：若当前线上读 `'A'`，本次目标空闲槽为 `'B'`（反之亦然），先对 `dws_place_cross_link_slot_{inactive}` 与 `dws_place_fused_slot_{inactive}` 执行 `TRUNCATE` 清空；
+   - 关联命中的配对合并为 1 行 `source_mode = 'fused'`（单源 `O1, G1` 不再单独输出到本轮融合集）：
      - `geom` 与 `geom_simplified`：优先取 OSM（保留真实线/面轮廓与抽稀骨架）；
      - `aliases`：合并双方 `aliases` 与异形原主名并去重；
      - `category_code / category_name`：若一方为 `unspecified_*`（未细分细类）而另一方为具体细类，取具体细类；
      - `country_code / admin1_code / admin2_code / population / elevation`：取 `COALESCE(geonames.val, osm.val)`；
      - `bbox_min_lon/lat, bbox_max_lon/lat`：取 `geom` 的外包框极值；
      - `linked_sources`：组装包含双方 `stdId`、`sourceId`、`matchScore`、`distanceMeters` 与原始摘要的 JSONB。
-   - 未配对的 `osm`、`geonames`、`manual` 记录保持各自 `source_mode` 原样并入。
-4. **双路并发输出**：
-   - 一路 `table_output (UPSERT)` 写入 **`dws_place_fused`**；
-   - 一路 `es_output`（`aliasName = "place-fused-search"`, `batchSize = 5000`）流式写入 **`dc-elasticsearch`** 并原子切换别名（**注意：推入 ES 的文档只含文本、分类、状态、档位与 `bbox` 四个浮点数，严禁将 WKB/GeoJSON 顶点数组写入 ES**）。
+   - 本轮未配对的 `osm`、`geonames`、`manual` 记录保持各自 `source_mode` 原样并入。
+4. **双库写空闲副本 + 单事务协调原子发布（消灭 PG 与 ES 跨存储版本撕裂）**：
+   - **Step A（无干扰写空闲副本）**：
+     - 一路 `table_output (COPY/APPEND)` 高速灌入空的 `dws_place_cross_link_slot_{inactive}` 与 `dws_place_fused_slot_{inactive}` 并执行 `ANALYZE`；
+     - 一路 `es_output` 全量写入**未挂载别名**的新物理索引 `place-fused-search-v{nextVer}` 并执行 `_refresh`（此阶段**不切换** ES 别名，线上流量仍 100% 读旧槽与旧 ES 物理索引；推入 ES 的文档只含文本、分类、状态、档位与 `bbox` 四个浮点数，严禁将 WKB/GeoJSON 顶点数组写入 ES）。
+   - **Step B（守恒对账校验）**：核验 `dwd_total - count(cross_link_slot_inactive) == count(fused_slot_inactive) == count(es_new_index)`。若不一致，保留空闲槽现场并将任务标为 `FAILED`，线上服务零影响。
+   - **Step C（PG 单事务统一协调切流）**：对账通过后，由发布协调器在 `dc-postgres` **单个事务**内完成切换：
+     ```sql
+     BEGIN;
+     CREATE OR REPLACE VIEW v_dws_place_cross_link AS SELECT * FROM dws_place_cross_link_slot_b; -- 或 slot_a
+     CREATE OR REPLACE VIEW v_dws_place_fused      AS SELECT * FROM dws_place_fused_slot_b;      -- 或 slot_a
+     UPDATE dws_place_publication_state
+        SET publish_version   = publish_version + 1,
+            active_slot       = 'B',
+            active_es_index   = 'place-fused-search-v{nextVer}',
+            dwd_source_count  = ?,
+            cross_link_count  = ?,
+            fused_total_count = ?,
+            published_at      = NOW()
+      WHERE singleton_id = 1;
+     COMMIT;
+     ```
+     提交成功后清空网关本地 LRU 缓存，同步更新 ES 别名 `place-fused-search` 供运维查询，并延迟 5 分钟异步清理已退役的旧 ES 物理索引（保护切版瞬间在途请求）。
 
 ---
 
@@ -560,9 +625,10 @@ CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated
 
 ## 6. Open-API 网关扩展与 4 个标准服务精确契约（`2026/1`）
 
-### 6.1 `ApiQueryEngine.java` 扩展 `ES_TEMPLATE` 模式
+### 6.1 `ApiQueryEngine.java` 扩展 `ES_TEMPLATE` 模式与跨库版本指针绑定
 在 [`ApiQueryEngine.java`](file:///opt/workspace/2026/1/backend-core/src/main/java/com/datacollect/service/engine/ApiQueryEngine.java) 的 `execute(...)` 方法中：
-- 当绑定数据源类型为 `ES` / `ELASTICSEARCH`（或 `api_mode = 'ES_TEMPLATE'`）时，`sql_template` 字段存放参数化 ES `_search` JSON DSL（同样支持 `/*[ ... ]*/` 可选条件块与 `#{param}` JSON 字符串安全转义替换），委托 `ElasticsearchAdapter` 发送 `POST /{table_name}/_search` 并解析 `hits.hits` 返回标准 `QueryExecutionResult`——由此天然继承 `OpenApiGatewayService` 的 **`AppKey + HMAC` 鉴权、QPS 限流、LRU 缓存、动态脱敏与调用监控日志**！
+- 当绑定数据源类型为 `ES` / `ELASTICSEARCH`（或 `api_mode = 'ES_TEMPLATE'`）时，`sql_template` 字段存放参数化 ES `_search` JSON DSL（同样支持 `/*[ ... ]*/` 可选条件块与 `#{param}` JSON 字符串安全转义替换）；
+- **统一版本一致性保障**：当 `table_name` 配置为动态指针宏 `@ACTIVE_PLACE_ES_INDEX` 时，查询引擎从 `dws_place_publication_state.active_es_index` 解析当前已提交发布的物理索引名（与 PG 视图 `v_dws_place_fused` 由同一个事务切换），委托 `ElasticsearchAdapter` 发送 `POST /{active_es_index}/_search`——确保任何时刻 ES 搜索到的 `id` 与 PG 地图视口/详情读取到的 `v_dws_place_fused` **100% 处于同一发布世代**，同时继承 `OpenApiGatewayService` 的 **`AppKey + HMAC` 鉴权、QPS 限流、LRU 缓存、动态脱敏与调用监控日志**！
 
 ### 6.2 注册并上架门户的 4 个标准 Open-API 服务
 
@@ -594,7 +660,7 @@ CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated
               ELSE ST_ClipByBox2D(geom_simplified, ST_MakeEnvelope(#{west}, #{south}, #{east}, #{north}, 4326))
           END, 6
       ) AS "geometryJson"
-  FROM dws_place_fused
+  FROM v_dws_place_fused
   WHERE object_status = #{objectStatus}
     AND display_tier <= #{displayTier}
     AND geom_simplified && ST_MakeEnvelope(#{west}, #{south}, #{east}, #{north}, 4326)
@@ -619,14 +685,14 @@ CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated
          bbox_min_lon AS "bboxMinLon", bbox_min_lat AS "bboxMinLat",
          bbox_max_lon AS "bboxMaxLon", bbox_max_lat AS "bboxMaxLat",
          ST_AsGeoJSON(geom, 7) AS "geometryJson"
-  FROM dws_place_fused
+  FROM v_dws_place_fused
   WHERE id = CAST(#{id} AS UUID)
   ```
 
 #### API 4：`place-detail`（融合详情与双源原始证据溯源）
 - **路径**：`GET /open-api/place-detail`
 - **入参**：`id`（必填，UUID）
-- **SQL 模板**：查询 `dws_place_fused` 全字段（除大几何列外），并通过 `linked_sources` JSONB 一并返回关联的 `dwd_place_standard` 双源原始属性（OSM `raw_category / extra_attributes` 与 GeoNames `country_code / admin1_code / admin2_code / population / elevation / record_locator`）及匹配得分 `matchScore`、匹配距离 `distanceMeters`。
+- **SQL 模板**：查询 `v_dws_place_fused` 全字段（除大几何列外），并通过 `linked_sources` JSONB 一并返回关联的 `dwd_place_standard` 双源原始属性（OSM `raw_category / extra_attributes` 与 GeoNames `country_code / admin1_code / admin2_code / population / elevation / record_locator`）及匹配得分 `matchScore`、匹配距离 `distanceMeters`。
 
 ---
 
@@ -716,17 +782,17 @@ CREATE INDEX IF NOT EXISTS idx_dws_fused_updated_at  ON dws_place_fused (updated
   2. 实现 `FlinkQualityGateFunction`（主流 + `SideOutput` 隔离流 + 评分写回 `dq_report`）。
   3. 实现 `FlinkDagCompiler`、`FlinkRestClient` 与前端画布 `AUTO / FLINK / LOCAL` 引擎选择器。
 - **验收标准**：
-  - JUnit 单元测试覆盖：① 自相交多边形修复；② `spatial_simplify` 保拓扑抽稀前后顶点数对比且同行保留双几何；③ `spatial_join` 跨 GeoHash 网格线 50 米邻近点面 100% 命中且双向 `1:1` 消歧无一对多；
-  - 用 `CN.txt` + `fujian-261025.osm.pbf` 提交 Flink 批作业，Flink WebUI (`:18082`) 显示 `FINISHED`，运行日志准确回显各算子读写行数。
+  - JUnit 单元测试必须覆盖：① 自相交多边形修复；② `spatial_simplify` 保拓扑抽稀前后顶点数对比且同行保留双几何；③ **`spatial_join` 覆盖超过 3,000 个 5 位 GeoHash 格的超大面内部点 100% 命中（验证无跨级降级丢点）以及跨网格边界 50 米邻近点面命中**；④ **二分图消歧反例测试：构造 `(O1,G1)=95, (O2,G1)=90, (O2,G2)=88`，验证同时产出 `(O1,G1)` 与 `(O2,G2)` 而非丢失 `(O2,G2)`**；
+  - 用 `CN.txt` + `fujian-261025.osm.pbf` 异步提交 Flink 批作业，`POST /api/etl/pipelines/{id}/run` 在 1 秒内返回 `RUNNING`，`task_instance` 与 `task_node_log` 实时刷新并在完成后满足 `reconcile_json` 分源守恒等式。
 
-### 切片 S3：维表导入、千万级全量融合跑批与填报/爬虫闭环
+### 切片 S3：维表导入、千万级全量蓝绿融合跑批与填报/爬虫闭环
 - **任务**：
   1. 导入 679 条 GeoNames 细码规则至 `dim_place_category_v2` 及 OSM 标签规则至 `dim_osm_tag_rule_v2`。
-  2. 编排并触发两条正式 Flink 流水线跑通全量 `allCountries.zip` + `alternateNamesV2.zip` + `china-261112.osm.pbf`，产出 `dwd_place_standard`、`dws_place_cross_link`、`dws_place_fused`、`dq_place_quarantine` 与 ES `place-fused-search` 别名索引。
-  3. 预置 1.4《标准地名补录与异常纠偏单》表单模板与 1.3《GeoNames 每日增量采集》爬虫任务并验证增量合入。
+  2. 编排并触发两条正式 Flink 流水线跑通全量 `allCountries.zip` + `alternateNamesV2.zip` + `china-261112.osm.pbf`，通过蓝绿双槽机制产出 `dwd_place_standard`、`v_dws_place_cross_link`、`v_dws_place_fused`、`dq_place_quarantine` 与 ES 索引并完成单事务切版。
+  3. 预置 1.4《标准地名补录与异常纠偏单》表单模板与 1.3《GeoNames 每日增量采集》爬虫任务并验证重发布换配场景。
 - **验收标准**：
-  - SQL 核验：`dws_place_fused` 总行数 ≥ 1,350 万，其中 `is_fused = true` 的中国区跨源融合记录数万~数十万级，`geom` 与 `geom_simplified` 均非空且 `ST_IsValid` 为真；`dws_place_cross_link` 中 `osm_std_id` 与 `geonames_std_id` 无任何重复；
-  - ES 核验：通过 `place-fused-search` 检索 `xihu`、`xh`、`chongqing`、`xiamen`、`West Lake` 均在 50ms 内精准返回目标记录及 `bbox`。
+  - **数据守恒与换配无残留核验**：验证从「单源未配对 `O1, G1`」到「配对融合为 `F1`」再到「换配为 `(O1, G2)`」连续两次重发布后，`v_dws_place_fused` 中绝无旧 `O1, G1` 幽灵残留、无唯一键冲突报错，且 `count(v_dws_place_fused) == ES active_es_index 文档数 == count(dwd) - count(v_dws_place_cross_link)`；
+  - ES 核验：通过 `active_es_index` 检索 `xihu`、`xh`、`chongqing`、`xiamen`、`West Lake` 均在 50ms 内精准返回目标记录及 `bbox`。
 
 ### 切片 S4：`2026/1` Open-API 网关扩展与数据门户产品发布
 - **任务**：

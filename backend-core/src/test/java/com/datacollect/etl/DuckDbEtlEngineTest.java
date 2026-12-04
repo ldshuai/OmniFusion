@@ -21,7 +21,7 @@ class DuckDbEtlEngineTest {
     void testRegistryHasAllEightCategories() {
         OperatorRegistry reg = new OperatorRegistry();
         var grouped = reg.listGrouped();
-        assertEquals(8, grouped.size());
+        assertEquals(9, grouped.size());
         assertTrue(reg.listAll().size() >= 65, "Expected >= 65 operators, got " + reg.listAll().size());
     }
 
