@@ -28,14 +28,14 @@ class DataServiceStage1Test {
     void wizardModeShouldBuildParameterizedSqlWithPaginationAndSorting() {
         Map<String, Object> svc = new HashMap<>();
         svc.put("api_mode", "WIZARD");
-        svc.put("table_name", "demo_orders");
+        svc.put("table_name", "sample_records");
         svc.put("max_page_size", 500);
-        svc.put("resp_fields_json", "[{\"field\":\"id\"},{\"field\":\"order_no\",\"alias\":\"orderNo\"},{\"field\":\"amount\"}]");
+        svc.put("resp_fields_json", "[{\"field\":\"id\"},{\"field\":\"record_no\",\"alias\":\"recordNo\"},{\"field\":\"amount\"}]");
         svc.put("req_params_json", """
                 [
                   {"name":"region","field":"region","op":"IN","dataType":"STRING","multiValue":true},
                   {"name":"min_amount","field":"amount","op":"GTE","dataType":"DECIMAL"},
-                  {"name":"keyword","field":"customer","op":"LIKE","dataType":"STRING"}
+                  {"name":"keyword","field":"source_name","op":"LIKE","dataType":"STRING"}
                 ]
                 """);
         svc.put("order_by_json", "[{\"field\":\"amount\",\"direction\":\"DESC\"}]");
@@ -51,8 +51,8 @@ class DataServiceStage1Test {
         );
 
         ApiQueryEngine.CompiledQuery pg = queryEngine.compile(svc, params, DqSqlDialect.POSTGRESQL);
-        assertTrue(pg.countSql().startsWith("SELECT COUNT(*) AS cnt FROM \"demo_orders\" WHERE "));
-        assertTrue(pg.dataSql().contains("\"order_no\" AS \"orderNo\""));
+        assertTrue(pg.countSql().startsWith("SELECT COUNT(*) AS cnt FROM \"sample_records\" WHERE "));
+        assertTrue(pg.dataSql().contains("\"record_no\" AS \"recordNo\""));
         assertTrue(pg.dataSql().contains("ORDER BY \"amount\" ASC"));
         assertTrue(pg.dataSql().endsWith("LIMIT 20 OFFSET 20"));
         // SQL injection string must stay inside bound params, never interpolated into SQL
@@ -71,7 +71,7 @@ class DataServiceStage1Test {
         svc.put("api_mode", "SQL");
         svc.put("sql_template", """
                 SELECT o.id, o.region, o.amount
-                FROM demo_orders o
+                FROM sample_records o
                 WHERE o.status = #{status}
                 /*[ AND o.region = #{region} ]*/
                 /*[ AND o.amount >= #{minAmount} ]*/
@@ -86,7 +86,7 @@ class DataServiceStage1Test {
 
         // Only status and minAmount provided -> region optional block omitted
         ApiQueryEngine.CompiledQuery compiled = queryEngine.compile(
-                svc, Map.of("status", "PAID", "minAmount", "500"), DqSqlDialect.POSTGRESQL);
+                svc, Map.of("status", "ACTIVE", "minAmount", "500"), DqSqlDialect.POSTGRESQL);
         assertFalse(compiled.dataSql().contains("o.region ="));
         assertTrue(compiled.dataSql().contains("o.amount >= ?"));
         assertEquals(2, compiled.dataParams().size());
@@ -96,9 +96,9 @@ class DataServiceStage1Test {
                 queryEngine.compile(svc, Map.of("region", "华东"), DqSqlDialect.POSTGRESQL));
 
         // Dangerous DML SQL -> rejected by SqlSafetyChecker
-        svc.put("sql_template", "DELETE FROM demo_orders WHERE status = #{status}");
+        svc.put("sql_template", "DELETE FROM sample_records WHERE status = #{status}");
         assertThrows(BusinessException.class, () ->
-                queryEngine.compile(svc, Map.of("status", "PAID"), DqSqlDialect.POSTGRESQL));
+                queryEngine.compile(svc, Map.of("status", "ACTIVE"), DqSqlDialect.POSTGRESQL));
     }
 
     @Test
@@ -144,10 +144,10 @@ class DataServiceStage1Test {
         String nonce = "nonce-001";
         Map<String, String> params = Map.of("region", "华东", "page", "1");
 
-        String sig = HmacSignVerifier.computeSignature(secret, "GET", "orders_query", params, ts, nonce);
+        String sig = HmacSignVerifier.computeSignature(secret, "GET", "records_query", params, ts, nonce);
         assertTrue(HmacSignVerifier.isTimestampValid(ts));
-        assertTrue(HmacSignVerifier.verify(secret, "GET", "orders_query", params, ts, nonce, sig));
-        assertFalse(HmacSignVerifier.verify(secret, "GET", "orders_query", Map.of("region", "华南", "page", "1"), ts, nonce, sig));
+        assertTrue(HmacSignVerifier.verify(secret, "GET", "records_query", params, ts, nonce, sig));
+        assertFalse(HmacSignVerifier.verify(secret, "GET", "records_query", Map.of("region", "华南", "page", "1"), ts, nonce, sig));
         assertFalse(HmacSignVerifier.isTimestampValid(String.valueOf(Instant.now().getEpochSecond() - 600)));
 
         InMemoryGatewayRateLimiter limiter = new InMemoryGatewayRateLimiter();
@@ -169,16 +169,16 @@ class DataServiceStage1Test {
     @Test
     void openApiGeneratorShouldIncludeSignHeadersAndCodeSnippets() {
         Map<String, Object> svc = Map.of(
-                "service_code", "orders_query",
-                "name", "订单查询API",
+                "service_code", "records_query",
+                "name", "记录查询API",
                 "http_method", "GET",
                 "auth_mode", "APP_SIGN",
                 "current_version", 2,
                 "req_params_json", "[{\"name\":\"region\",\"field\":\"region\",\"op\":\"EQ\",\"dataType\":\"STRING\",\"example\":\"华东\"}]",
-                "resp_fields_json", "[\"id\",\"order_no\",\"amount\"]"
+                "resp_fields_json", "[\"id\",\"record_no\",\"amount\"]"
         );
         Map<String, Object> doc = docGenerator.generate(svc, "http://127.0.0.1:8080");
-        assertEquals("/open-api/orders_query", doc.get("endpoint"));
+        assertEquals("/open-api/records_query", doc.get("endpoint"));
         @SuppressWarnings("unchecked")
         Map<String, String> snippets = (Map<String, String>) doc.get("snippets");
         assertTrue(snippets.get("curl").contains("X-Signature"));

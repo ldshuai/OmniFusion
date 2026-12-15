@@ -270,7 +270,7 @@
           <div class="slide-body">
             <div class="col-left">
               <ul class="bullet-list">
-                <li><span class="bullet-dot"></span><span>贯穿全场的一条数据主线：以「核心订单与区域运营数据 (demo_orders)」全生命周期为主轴</span></li>
+                <li><span class="bullet-dot"></span><span>贯穿全场的一条数据主线：以「地名采集与核验数据 (ods_place_manual)」全生命周期为主轴</span></li>
 <li><span class="bullet-dot"></span><span>打破工具割裂：引接 → 整编/流/爬 → 填报 → 下推质检与整改 → 资产血缘与安全网关 → 自助门户消费</span></li>
 <li><span class="bullet-dot"></span><span>技术底座亮点：零新增外部重型中间件 · 4 大关系型方言单趟 SQL 下推 · 国密 SM4 与 HMAC 防重放签名</span></li>
 <li><span class="bullet-dot"></span><span>纯内网离线就绪：单套 Docker Compose 一键交付，兼具高性能计算与企业级数据安全治理</span></li>
@@ -295,7 +295,7 @@
 
           <footer class="speaker-box">
             <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
-            <div class="speaker-text">各位领导、专家好！今天用 10 分钟时间，为大家完整演示多源数据采集与治理平台。传统数据工具往往各模块割裂：采集归采集、质检归质检、API 开放又要另搭一套网关。今天我们的演示不按零散菜单罗列，而是用一条真实的业务数据主线——「核心订单与区域运营数据 (demo_orders)」，带大家看它如何从源端引接进入平台，经历离线、实时、爬虫、填报四路汇聚，再通过下推式质量检测与在线整改拿到健康通行证，最终封装为带动态脱敏、带血缘、带签名限流的数据产品，在数据门户完成自助订阅与消费闭环。</div>
+            <div class="speaker-text">各位领导、专家好！今天用 10 分钟时间，为大家完整演示多源数据采集与治理平台。传统数据工具往往各模块割裂：采集归采集、质检归质检、API 开放又要另搭一套网关。今天我们的演示不按零散菜单罗列，而是用一条真实的业务数据主线——「地名采集与核验数据 (ods_place_manual)」，带大家看它如何从源端引接进入平台，经历离线、实时、爬虫、填报四路汇聚，再通过下推式质量检测与在线整改拿到健康通行证，最终封装为带动态脱敏、带血缘、带签名限流的数据产品，在数据门户完成自助订阅与消费闭环。</div>
           </footer>
         </section>
         
@@ -312,7 +312,7 @@
           </header>
 
           <div class="slide-title-block">
-            <h1>一张订单表的“六幕通关之旅”</h1>
+            <h1>一张地名补录表的“六幕通关之旅”</h1>
             <p class="subtitle">环环相扣的数据增值链：每一幕的输出都是下一幕的输入</p>
           </div>
 
@@ -339,14 +339,14 @@
                   <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
                   <span class="shot-caption">系统实机画面 · 全链路数据流转契约</span>
                 </div>
-                <img src="images/screenshots/p1_03_etl.png" alt="一张订单表的“六幕通关之旅”" />
+                <img src="images/screenshots/p1_03_etl.png" alt="一张地名补录表的“六幕通关之旅”" />
               </div>
             </div>
           </div>
 
           <footer class="speaker-box">
             <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
-            <div class="speaker-text">请看这张全景主线图。整场演示围绕同一张核心业务表 demo_orders 展开六个环节：第一步先把底层数据库、实时队列和 MinIO 文件仓连上来；第二步通过离线 ETL、实时流和网络爬虫把多路数据汇聚成标准表；第三步针对系统外缺失的线下记录，用填报模块补齐并审核入库；第四步我们对这张表做全量 SQL 下推质检和异常在线整改；第五步在数据质量达标后，一键扫描建档、自动生成上下游血缘，并封装成带动态脱敏和防重放签名的标准 API；最后第六步发布到数据门户，由消费方申请订阅、导出 Excel 或定时增量推送，并在监控大盘实时观测 P95 耗时。</div>
+            <div class="speaker-text">请看这张全景主线图。整场演示围绕同一张核心业务表 ods_place_manual 展开六个环节：第一步先把底层数据库、实时队列和 MinIO 文件仓连上来；第二步通过离线 ETL、实时流和网络爬虫把多路数据汇聚成标准表；第三步针对系统外缺失的线下记录，用填报模块补齐并审核入库；第四步我们对这张表做全量 SQL 下推质检和异常在线整改；第五步在数据质量达标后，一键扫描建档、自动生成上下游血缘，并封装成带动态脱敏和防重放签名的标准 API；最后第六步发布到数据门户，由消费方申请订阅、导出 Excel 或定时增量推送，并在监控大盘实时观测 P95 耗时。</div>
           </footer>
         </section>
         
@@ -444,7 +444,7 @@
 
           <footer class="speaker-box">
             <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
-            <div class="speaker-text">第二幕上半场是「离线可视化数据整编」。数据工程师只需在画布上拖拉拽，即可组合输入输出、转换、聚合、清洗、日期、国密安全等 8 大类算子，底层基于内嵌 DuckDB 引擎做高速内存加工。特别值得一提的是，我们在整编画布中直接植入了 quality_gate 质量门禁算子：订单数据在写入目标表前先过门禁，一旦违规率超标可以立即阻断下游或者把脏数据隔离到整改台，真正做到脏数据不出流水线。</div>
+            <div class="speaker-text">第二幕上半场是「离线可视化数据整编」。数据工程师只需在画布上拖拉拽，即可组合输入输出、转换、聚合、清洗、日期、国密安全等 8 大类算子，底层基于内嵌 DuckDB 引擎做高速内存加工。特别值得一提的是，我们在整编画布中直接植入了 quality_gate 质量门禁算子：地名记录数据在写入目标表前先过门禁，一旦违规率超标可以立即阻断下游或者把脏数据隔离到整改台，真正做到脏数据不出流水线。</div>
           </footer>
         </section>
         
@@ -477,7 +477,7 @@
                 <div class="metric-card"><div class="metric-val">Schema 自适应</div><div class="metric-lbl">动态表输出自动扩列</div></div>
 <div class="metric-card"><div class="metric-val">4 种提取器</div><div class="metric-lbl">CSS/XPath/正则/JsonPath</div></div>
 <div class="metric-card"><div class="metric-val">零代码</div><div class="metric-lbl">循环与条件可视化爬虫</div></div>
-<div class="metric-card"><div class="metric-val">流批一体</div><div class="metric-lbl">汇入同一订单主表</div></div>
+<div class="metric-card"><div class="metric-val">流批一体</div><div class="metric-lbl">汇入同一地名补录表</div></div>
               </div>
             </div>
             <div class="col-right">
@@ -493,7 +493,7 @@
 
           <footer class="speaker-box">
             <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
-            <div class="speaker-text">除了 T+1 离线整编，实时订单流和外部互联网数据怎么进仓？切到同一个工作台的「实时流」和「网络爬虫」视图。在实时流画布中，我们对接 Kafka 实时消费订单报文，经过 JSON 扁平化清洗后直接分发入库；它支持动态表输出，当上游 JSON 新增字段时能自动在目标表建列，不会因为字段变更导致流任务中断。而在爬虫画布中，通过拖拽抓取、XPath/JsonPath 提取、循环和 SQL 输出节点，无需写一行代码就能把外部公开数据定时抓回本地库。</div>
+            <div class="speaker-text">除了 T+1 离线整编，实时地名记录流和外部互联网数据怎么进仓？切到同一个工作台的「实时流」和「网络爬虫」视图。在实时流画布中，我们对接 Kafka 实时消费地名记录报文，经过 JSON 扁平化清洗后直接分发入库；它支持动态表输出，当上游 JSON 新增字段时能自动在目标表建列，不会因为字段变更导致流任务中断。而在爬虫画布中，通过拖拽抓取、XPath/JsonPath 提取、循环和 SQL 输出节点，无需写一行代码就能把外部公开数据定时抓回本地库。</div>
           </footer>
         </section>
         
@@ -517,7 +517,7 @@
           <div class="slide-body">
             <div class="col-left">
               <ul class="bullet-list">
-                <li><span class="bullet-dot"></span><span>双模式模板设计：数据源模式自动读取 demo_orders 表结构生成表单；手动模式支持文本、数字、下拉、富文本、表格、经纬度拖拽排版</span></li>
+                <li><span class="bullet-dot"></span><span>双模式模板设计：数据源模式自动读取 ods_place_manual 表结构生成表单；手动模式支持文本、数字、下拉、富文本、表格、经纬度拖拽排版</span></li>
 <li><span class="bullet-dot"></span><span>在线 + 离线双轨采集：支持导出标准 Excel / HTML 离线模板 → 无网环境录入 → 网络恢复后批量导入（带实时进度条）</span></li>
 <li><span class="bullet-dot"></span><span>三级校验与异常导出：格式校验（日期/数字）、完整性校验（必填）、逻辑校验（字段关联）；导入异常精准到行号与原因并支持导出</span></li>
 <li><span class="bullet-dot"></span><span>任务下发与审核闭环：按指派人与截止时间下发任务，审核员 (AUDITOR) 审批通过后方才正式写入目标业务表；配套日/周/月/季/年统计</span></li>
@@ -591,7 +591,7 @@
 
           <footer class="speaker-box">
             <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
-            <div class="speaker-text">现在多路数据已经汇聚到 demo_orders 表，数据到底准不准？第四幕我们进入「数据质量管理」。面对一张新表，点击「一键智能画像」，系统自动分析全表分布并推荐出主键唯一、金额区间、状态枚举等一整套规则。在底层执行上，我们采用纯关系型两阶段单趟 SQL 下推引擎：无论源库是 PG、MySQL、Oracle 还是达梦，系统会把同表的二十几条规则编译成一条聚合 SQL 下推到源库一次扫表算完。除了 20 类静态规则外，还支持行数波动、3σ 均值偏移和分类 PSI 三类动态时序漂移检测。</div>
+            <div class="speaker-text">现在多路数据已经汇聚到 ods_place_manual 表，数据到底准不准？第四幕我们进入「数据质量管理」。面对一张新表，点击「一键智能画像」，系统自动分析全表分布并推荐出主键唯一、经纬度范围、状态枚举等一整套规则。在底层执行上，我们采用纯关系型两阶段单趟 SQL 下推引擎：无论源库是 PG、MySQL、Oracle 还是达梦，系统会把同表的二十几条规则编译成一条聚合 SQL 下推到源库一次扫表算完。除了 20 类静态规则外，还支持行数波动、3σ 均值偏移和分类 PSI 三类动态时序漂移检测。</div>
           </footer>
         </section>
         
@@ -640,7 +640,7 @@
 
           <footer class="speaker-box">
             <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
-            <div class="speaker-text">查出问题只是第一步，怎么形成治理闭环？一旦质检得分低于阈值，系统不仅通过 WebSocket 实时弹出站内预警，还会通过多通道分发器推送到钉钉、飞书、邮件或企业 Webhook。点开「异常数据整改」抽屉，每一条违规记录的主键、错误列和原始行快照清清楚楚。我们可以在线单条或批量填入修正值——系统在回写源库前会先用原规则做预校验，填错格式当场拦截；通过后使用强类型参数化语句安全回写源库，并支持一键定向复检。至此，demo_orders 拿到了 95 分以上的绿色健康分！</div>
+            <div class="speaker-text">查出问题只是第一步，怎么形成治理闭环？一旦质检得分低于阈值，系统不仅通过 WebSocket 实时弹出站内预警，还会通过多通道分发器推送到钉钉、飞书、邮件或企业 Webhook。点开「异常数据整改」抽屉，每一条违规记录的主键、错误列和原始行快照清清楚楚。我们可以在线单条或批量填入修正值——系统在回写源库前会先用原规则做预校验，填错格式当场拦截；通过后使用强类型参数化语句安全回写源库，并支持一键定向复检。至此，ods_place_manual 拿到了 95 分以上的绿色健康分！</div>
           </footer>
         </section>
         
@@ -738,7 +738,7 @@
 
           <footer class="speaker-box">
             <div class="speaker-tag">🎙 演讲串词（按 S 键显隐）</div>
-            <div class="speaker-text">建好资产目录后，我们切到「API 服务开发与网关」页签，把 demo_orders 封装成标准接口 /open-api/orders_query。简单单表查询用向导模式点选即可；复杂多表关联和聚合用只读 SQL 模板模式，支持 #{param} 参数化绑定和动态可选条件，底层经过词法安全沙箱严格校验。每次发布都会生成不可变版本快照，支持一键回滚。在网关安全上，内核实现了完整的 9 步网关流水线：支持 AppKey 与 HMAC-SHA256 防重放签名鉴权、IP 黑白名单、滑动窗口 QPS 限流、日调用配额、TTL 结果缓存，以及 8 类全链路动态字段脱敏。</div>
+            <div class="speaker-text">建好资产目录后，我们切到「API 服务开发与网关」页签，展示融合地名数据的分页查询接口 /open-api/place-page。简单单表查询用向导模式点选即可；复杂多表关联和聚合用只读 SQL 模板模式，支持 #{param} 参数化绑定和动态可选条件，底层经过词法安全沙箱严格校验。每次发布都会生成不可变版本快照，支持一键回滚。在网关安全上，内核实现了完整的 9 步网关流水线：支持 AppKey 与 HMAC-SHA256 防重放签名鉴权、IP 黑白名单、滑动窗口 QPS 限流、日调用配额、TTL 结果缓存，以及 8 类全链路动态字段脱敏。</div>
           </footer>
         </section>
         
@@ -845,7 +845,7 @@
   <nav class="control-bar">
     <div class="tl-dots">
       <button class="tl-dot active" onclick="goSlide(0)" title="P1: 多源数据采集与治理平台">P1</button>
-<button class="tl-dot" onclick="goSlide(1)" title="P2: 一张订单表的“六幕通关之旅”">P2</button>
+<button class="tl-dot" onclick="goSlide(1)" title="P2: 一张地名补录表的“六幕通关之旅”">P2</button>
 <button class="tl-dot" onclick="goSlide(2)" title="P3: 第一幕：多源异构数据引接与对象存储底座">P3</button>
 <button class="tl-dot" onclick="goSlide(3)" title="P4: 第二幕(上)：可视化离线 ETL 整编与质量门禁">P4</button>
 <button class="tl-dot" onclick="goSlide(4)" title="P5: 第二幕(下)：实时流 Schema 自适应接入与零代码爬虫">P5</button>

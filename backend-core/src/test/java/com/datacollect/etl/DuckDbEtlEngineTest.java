@@ -63,7 +63,7 @@ class DuckDbEtlEngineTest {
                 validator, dsMock, fileMock, crypto, new ObjectMapper(), "http://localhost:18000", "tok");
 
         DagDefinition dag = new DagDefinition("1.0", List.of(
-                new DagNode("n1", "table_input", "表输入", new Position(0, 0), Map.of("datasourceId", 1, "tableName", "demo_orders")),
+                new DagNode("n1", "table_input", "表输入", new Position(0, 0), Map.of("datasourceId", 1, "tableName", "sample_records")),
                 new DagNode("n2", "clean_fill", "填充手机号", new Position(200, 0), Map.of("field", "phone", "fillValue", "13000000000")),
                 new DagNode("n3", "sec_mask", "脱敏手机号", new Position(400, 0), Map.of("field", "phone", "strategy", "PHONE")),
                 new DagNode("n4", "agg_group", "地区汇总", new Position(600, 0), Map.of("groupBy", "region", "aggExprs", "COUNT(*) AS cnt, SUM(amount) AS total"))

@@ -105,7 +105,6 @@ import {
   CompressOutlined
 } from '@ant-design/icons-vue'
 import http from '../../api/http'
-import { visibleLineageNode } from './catalogDisplay'
 
 const props = defineProps<{
   nodeType?: string
@@ -150,7 +149,7 @@ const loadLineage = async () => {
       params.nodeId = props.nodeId
     }
     const res: any = await http.get('/service/lineage', { params })
-    const rawNodes: any[] = (res.nodes || []).filter(visibleLineageNode)
+    const rawNodes: any[] = (res.nodes || [])
     const rawEdges: any[] = res.edges || []
 
     const g = new dagre.graphlib.Graph()

@@ -4,9 +4,6 @@ import com.datacollect.common.BusinessException;
 import com.datacollect.common.CryptoService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
-import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -17,8 +14,7 @@ import java.util.*;
  * 消费者应用与密钥管理（AppKey + SM4 加密 AppSecret + IP 黑白名单）
  */
 @Service
-@Order(65)
-public class DataServiceAppService implements ApplicationRunner {
+public class DataServiceAppService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private final JdbcTemplate jdbc;
     private final CryptoService cryptoService;
@@ -28,27 +24,6 @@ public class DataServiceAppService implements ApplicationRunner {
         this.jdbc = jdbc;
         this.cryptoService = cryptoService;
         this.objectMapper = objectMapper;
-    }
-
-    @Override
-    public void run(ApplicationArguments args) {
-        Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM data_service_app", Integer.class);
-        if (cnt == null || cnt == 0) {
-            String demoKey = "ak_demo_portal_2026";
-            String demoSecret = "sk_demo_secret_2026_omnifusion_3d";
-            Long appId = jdbc.queryForObject(
-                    "INSERT INTO data_service_app (name, app_key, app_secret_enc, owner_user_id, description, default_qps_limit, default_daily_quota, status) " +
-                    "VALUES ('门户演示消费应用', ?, ?, 1, '系统初始化示例应用，可用于测试 APP_KEY 与 HMAC 签名调用', 50, 50000, 'ACTIVE') RETURNING id",
-                    Long.class, demoKey, cryptoService.encryptSm4(demoSecret));
-            if (appId != null) {
-                List<Long> apiIds = jdbc.queryForList("SELECT id FROM data_service_api", Long.class);
-                for (Long apiId : apiIds) {
-                    jdbc.update(
-                            "INSERT INTO data_app_api_grant (app_id, service_id, qps_limit, daily_quota, enabled) VALUES (?, ?, 50, 50000, TRUE) ON CONFLICT DO NOTHING",
-                            appId, apiId);
-                }
-            }
-        }
     }
 
     public List<Map<String, Object>> listApps(Long ownerUserId, boolean isAdmin) {

@@ -45,7 +45,7 @@ public class OperatorRegistry {
         String cat = "IO", cl = "数据输入输出";
         add(new OperatorDef("table_input", cat, cl, "表输入", 0, 1, "从关系型/多源数据源读取表数据", List.of(
                 f("datasourceId", "数据源", "datasource", true, null, null, "选择数据源"),
-                str("tableName", "数据表名", true, "例如: demo_orders"),
+                str("tableName", "数据表名", true, "例如: sample_records"),
                 str("whereClause", "过滤条件(可选)", false, "例如: amount > 100")
         )));
         add(new OperatorDef("resource_input", cat, cl, "数据资源输入", 0, 1, "从平台统一数据资源读取", List.of(
@@ -77,7 +77,7 @@ public class OperatorRegistry {
         )));
         add(new OperatorDef("sql_input", cat, cl, "SQL输入", 0, 1, "在指定数据源执行查询SQL", List.of(
                 f("datasourceId", "数据源", "datasource", true, null, null, "选择数据源"),
-                f("sql", "查询SQL", "code", true, "SELECT * FROM demo_orders", null, "SELECT ...")
+                f("sql", "查询SQL", "code", true, "SELECT * FROM sample_records", null, "SELECT ...")
         )));
         add(new OperatorDef("table_output", cat, cl, "表输出", 1, 0, "批量/COPY写入目标数据源表，支持UPSERT与PostGIS多几何列", List.of(
                 f("datasourceId", "目标数据源", "datasource", true, null, null, "选择数据源"),
@@ -103,7 +103,7 @@ public class OperatorRegistry {
     private void registerTransformOperators() {
         String cat = "TRANSFORM", cl = "数据转换";
         add(new OperatorDef("filter", cat, cl, "数据过滤", 1, 1, "按SQL条件表达式过滤行", List.of(
-                str("condition", "过滤条件", true, "例如: amount >= 1000 AND status = 'PAID'")
+                str("condition", "过滤条件", true, "例如: amount >= 1000 AND status = 'ACTIVE'")
         )));
         add(new OperatorDef("join", cat, cl, "数据连接", 2, 1, "将两路输入按关联键JOIN", List.of(
                 sel("joinType", "连接类型", true, "INNER", List.of("INNER", "LEFT", "RIGHT", "FULL")),
@@ -135,8 +135,8 @@ public class OperatorRegistry {
                 sel("mode", "模式", true, "LOWER", List.of("UPPER", "LOWER"))
         )));
         add(new OperatorDef("regex_replace", cat, cl, "正则替换", 1, 1, "使用正则表达式替换字段文本", List.of(
-                str("field", "字段名", true, "order_no"),
-                str("pattern", "正则表达式", true, "ORD-\\d+-"),
+                str("field", "字段名", true, "record_no"),
+                str("pattern", "正则表达式", true, "REC-\\d+-"),
                 str("replacement", "替换为", false, "NO-")
         )));
         add(new OperatorDef("cond_expr", cat, cl, "条件表达式", 1, 1, "CASE WHEN条件映射新列", List.of(
@@ -146,11 +146,11 @@ public class OperatorRegistry {
                 str("elseVal", "否则取值", true, "'普通'")
         )));
         add(new OperatorDef("str_length", cat, cl, "数据长度", 1, 1, "计算字符串长度", List.of(
-                str("field", "源字段", true, "customer"),
-                str("targetField", "长度字段名", true, "customer_len")
+                str("field", "源字段", true, "source_name"),
+                str("targetField", "长度字段名", true, "source_name_len")
         )));
         add(new OperatorDef("regex_count", cat, cl, "正则计数", 1, 1, "统计正则匹配次数", List.of(
-                str("field", "源字段", true, "order_no"),
+                str("field", "源字段", true, "record_no"),
                 str("pattern", "正则表达式", true, "\\d+"),
                 str("targetField", "结果字段名", true, "match_cnt")
         )));
@@ -196,15 +196,15 @@ public class OperatorRegistry {
         }
         add(new OperatorDef("agg_arg_max", cat, cl, "最大关联值", 1, 1, "取指标最大行对应的关联字段值", List.of(
                 str("groupBy", "分组字段(可空)", false, "region"),
-                str("valueField", "目标关联字段", true, "customer"),
+                str("valueField", "目标关联字段", true, "source_name"),
                 str("orderField", "比较字段", true, "amount"),
-                str("targetField", "结果字段名", true, "top_customer")
+                str("targetField", "结果字段名", true, "top_source_name")
         )));
         add(new OperatorDef("agg_arg_min", cat, cl, "最小关联值", 1, 1, "取指标最小行对应的关联字段值", List.of(
                 str("groupBy", "分组字段(可空)", false, "region"),
-                str("valueField", "目标关联字段", true, "customer"),
+                str("valueField", "目标关联字段", true, "source_name"),
                 str("orderField", "比较字段", true, "amount"),
-                str("targetField", "结果字段名", true, "min_customer")
+                str("targetField", "结果字段名", true, "min_source_name")
         )));
     }
 
@@ -215,27 +215,27 @@ public class OperatorRegistry {
                 str("fillValue", "填充默认值", true, "未留存")
         )));
         add(new OperatorDef("clean_dedup", cat, cl, "数据去重", 1, 1, "按指定字段或整行去重", List.of(
-                str("keys", "去重字段(空则整行去重)", false, "order_no")
+                str("keys", "去重字段(空则整行去重)", false, "record_no")
         )));
         add(new OperatorDef("clean_split", cat, cl, "数据拆分", 1, 1, "按分隔符拆分文本取指定段", List.of(
-                str("field", "源字段", true, "order_no"),
+                str("field", "源字段", true, "record_no"),
                 f("delimiter", "分隔符", "string", true, "-", null, "-"),
                 f("index", "段序号(从1开始)", "number", true, 2, null, "2"),
                 str("targetField", "输出字段名", true, "order_year")
         )));
         add(new OperatorDef("clean_extract", cat, cl, "数据提取", 1, 1, "按正则提取子串", List.of(
-                str("field", "源字段", true, "order_no"),
+                str("field", "源字段", true, "record_no"),
                 str("pattern", "正则表达式", true, "(\\d{4})"),
                 str("targetField", "输出字段名", true, "extracted")
         )));
         add(new OperatorDef("clean_merge", cat, cl, "数据合并", 1, 1, "拼接多个字段为一列", List.of(
-                str("fields", "字段列表(逗号分隔)", true, "region,customer"),
+                str("fields", "字段列表(逗号分隔)", true, "region,source_name"),
                 f("separator", "连接符", "string", false, "-", null, "-"),
                 str("targetField", "输出字段名", true, "merged_col")
         )));
         add(new OperatorDef("clean_replace", cat, cl, "数据替换", 1, 1, "固定字符串替换", List.of(
                 str("field", "字段名", true, "status"),
-                str("search", "查找内容", true, "PAID"),
+                str("search", "查找内容", true, "ACTIVE"),
                 str("replacement", "替换为", true, "已支付")
         )));
         add(new OperatorDef("clean_compare", cat, cl, "数据对比", 1, 1, "对比两字段是否相等生成布尔列", List.of(
@@ -251,7 +251,7 @@ public class OperatorRegistry {
                 str("fields", "删除字段(逗号分隔)", true, "phone")
         )));
         add(new OperatorDef("clean_transform", cat, cl, "数据转换(去空格)", 1, 1, "去除首尾空白字符", List.of(
-                str("field", "字段名", true, "customer")
+                str("field", "字段名", true, "source_name")
         )));
         add(new OperatorDef("clean_filter", cat, cl, "数据筛选", 1, 1, "剔除空值或不符合条件的行", List.of(
                 str("condition", "保留条件", true, "phone IS NOT NULL")
@@ -305,14 +305,14 @@ public class OperatorRegistry {
                 sel("strategy", "脱敏策略", true, "PHONE", List.of("PHONE", "ID_CARD", "EMAIL", "DEFAULT"))
         )));
         add(new OperatorDef("sec_md5", cat, cl, "MD5加密", 1, 1, "计算字段MD5摘要", List.of(
-                str("field", "目标字段", true, "customer")
+                str("field", "目标字段", true, "source_name")
         )));
         add(new OperatorDef("sec_base64", cat, cl, "Base64编码", 1, 1, "字段Base64编码/解码", List.of(
-                str("field", "目标字段", true, "customer"),
+                str("field", "目标字段", true, "source_name"),
                 sel("mode", "模式", false, "ENCODE", List.of("ENCODE", "DECODE"))
         )));
         add(new OperatorDef("sec_hex", cat, cl, "HEX编码", 1, 1, "字段十六进制编码/解码", List.of(
-                str("field", "目标字段", true, "customer"),
+                str("field", "目标字段", true, "source_name"),
                 sel("mode", "模式", false, "ENCODE", List.of("ENCODE", "DECODE"))
         )));
         add(new OperatorDef("sec_sm2", cat, cl, "SM2国密加密", 1, 1, "使用国密SM2非对称加密字段", List.of(

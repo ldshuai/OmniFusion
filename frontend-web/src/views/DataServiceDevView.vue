@@ -1501,7 +1501,7 @@ import {
   SendOutlined
 } from '@ant-design/icons-vue'
 import http from '../api/http'
-import { catalogTime, countProductsByTag, orderSampleServiceCode, visibleProduct, visibleTag } from '../components/service/catalogDisplay'
+import { catalogTime, countProductsByTag } from '../components/service/catalogDisplay'
 import LineageGraphPanel from '../components/service/LineageGraphPanel.vue'
 import ServiceMonitorPanel from '../components/service/ServiceMonitorPanel.vue'
 import ResourceProfilePanel from '../components/service/ResourceProfilePanel.vue'
@@ -1515,7 +1515,6 @@ const apis = ref<any[]>([])
 const products = ref<any[]>([])
 const tags = ref<any[]>([])
 const datasources = ref<any[]>([])
-const sampleDatasourceId = ref<number>()
 const dataFiles = ref<any[]>([])
 const pushJobs = ref<any[]>([])
 const pushLogs = ref<any[]>([])
@@ -1895,29 +1894,27 @@ const loadBase = async () => {
     http.get('/datasources', { params: { category: 'DB' } }),
     http.get('/files').catch(() => [])
   ])
-  const sample = (rs as any[]).find(r => r.name === '示例订单业务表' && r.table_name === 'demo_orders')
-  sampleDatasourceId.value = sample?.datasource_id
-  resources.value = (rs as any[]).filter(r => r !== sample)
-  apis.value = (ap as any[]).filter(a => a.service_code !== orderSampleServiceCode)
-  products.value = (pr as any[]).filter(visibleProduct).map(p => ({ ...p, tags: (p.tags || []).filter(visibleTag) }))
-  tags.value = (tg as any[]).filter(visibleTag)
+  resources.value = (rs as any[])
+  apis.value = (ap as any[])
+  products.value = (pr as any[])
+  tags.value = (tg as any[])
   datasources.value = ds as any
   dataFiles.value = Array.isArray(fl) ? fl : []
   nextTick(renderResourceCharts)
 }
 
 const loadPushJobs = async () => {
-  pushJobs.value = ((await http.get('/service/push-jobs')) as any[]).filter(visibleProduct)
+  pushJobs.value = ((await http.get('/service/push-jobs')) as any[])
 }
 
 const loadSubscriptions = async () => {
   const list = (await http.get('/service/subscriptions', { params: { status: subFilter.value } })) as any[]
-  subscriptions.value = list.filter(visibleProduct)
+  subscriptions.value = list
   if (subFilter.value === 'PENDING') {
     pendingSubCount.value = subscriptions.value.length
   } else {
     const pend = (await http.get('/service/subscriptions', { params: { status: 'PENDING' } }).catch(() => [])) as any[]
-    pendingSubCount.value = pend.filter(visibleProduct).length
+    pendingSubCount.value = pend.length
   }
 }
 
@@ -2115,7 +2112,7 @@ const loadTablesForDs = async (dsId?: number) => {
     return
   }
   try {
-    dsTables.value = ((await http.get(`/datasources/${dsId}/tables`)) as string[]).filter(t => dsId !== sampleDatasourceId.value || t !== 'demo_orders')
+    dsTables.value = ((await http.get(`/datasources/${dsId}/tables`)) as string[])
   } catch {
     dsTables.value = []
   }

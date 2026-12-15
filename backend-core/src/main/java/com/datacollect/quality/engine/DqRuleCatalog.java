@@ -44,7 +44,7 @@ public final class DqRuleCatalog {
             new RuleTypeMeta("REGEX", "正则格式检查", "BASIC", "基础行级", "COLUMN", true, true,
                     "校验文本字段符合正则表达式格式",
                     List.of(
-                            new ParamSpec("pattern", "正则表达式", "string", true, "^ORD-\\d{4}-\\d{4}$", List.of(), "如 ^1[3-9]\\d{9}$"),
+                            new ParamSpec("pattern", "正则表达式", "string", true, "^REC-\\d{4}-\\d{4}$", List.of(), "如 ^1[3-9]\\d{9}$"),
                             new ParamSpec("ignoreNull", "忽略空值", "boolean", false, false, List.of(), "")
                     )),
             new RuleTypeMeta("EMAIL", "邮箱格式校验", "BASIC", "基础行级", "COLUMN", true, true,
@@ -56,7 +56,7 @@ public final class DqRuleCatalog {
             new RuleTypeMeta("ENUM_SET", "枚举值域检查", "BASIC", "基础行级", "COLUMN", true, true,
                     "校验字段值必须属于指定合法枚举集合",
                     List.of(
-                            new ParamSpec("values", "合法枚举列表", "tags", true, List.of("PAID", "UNPAID", "CANCELLED"), List.of(), "输入枚举值后回车添加"),
+                            new ParamSpec("values", "合法枚举列表", "tags", true, List.of("ACTIVE", "INACTIVE", "ARCHIVED"), List.of(), "输入枚举值后回车添加"),
                             new ParamSpec("ignoreNull", "忽略空值", "boolean", false, false, List.of(), "")
                     )),
             new RuleTypeMeta("LENGTH_RANGE", "字符串长度区间", "BASIC", "基础行级", "COLUMN", true, true,
@@ -77,7 +77,7 @@ public final class DqRuleCatalog {
             // 二、跨列与表级（5类）
             new RuleTypeMeta("COMPOUND_UNIQUE", "多列联合唯一", "CROSS_COLUMN", "跨列与表级", "CROSS_COLUMN", false, true,
                     "校验多个字段组合在全表范围内唯一",
-                    List.of(new ParamSpec("columns", "联合唯一字段列表", "tags", true, List.of("order_no", "customer"), List.of(), "输入字段名后回车添加"))),
+                    List.of(new ParamSpec("columns", "联合唯一字段列表", "tags", true, List.of("record_no", "source_name"), List.of(), "输入字段名后回车添加"))),
             new RuleTypeMeta("COLUMN_COMPARE", "跨列大小比较", "CROSS_COLUMN", "跨列与表级", "CROSS_COLUMN", false, true,
                     "校验同一行内两列满足指定比较关系（如 end_time >= start_time）",
                     List.of(
@@ -95,7 +95,7 @@ public final class DqRuleCatalog {
             new RuleTypeMeta("REFERENTIAL", "外键参照完整性", "CROSS_COLUMN", "跨列与表级", "TABLE", true, true,
                     "校验当前列的值在同库参照表指定列中存在",
                     List.of(
-                            new ParamSpec("refTable", "参照表名", "string", true, "", List.of(), "如 dim_customer"),
+                            new ParamSpec("refTable", "参照表名", "string", true, "", List.of(), "如 dim_source_name"),
                             new ParamSpec("refColumn", "参照字段名", "string", true, "id", List.of(), "如 id"),
                             new ParamSpec("ignoreNull", "忽略空值", "boolean", false, false, List.of(), "")
                     )),
@@ -113,7 +113,7 @@ public final class DqRuleCatalog {
                     "通过 JDBC 元数据校验表必需字段是否存在或字段集合完全一致",
                     List.of(
                             new ParamSpec("mode", "匹配模式", "select", true, "CONTAINS", List.of("CONTAINS", "EXACT"), ""),
-                            new ParamSpec("columns", "期望字段集合", "tags", true, List.of("id", "order_no", "amount"), List.of(), "输入字段名后回车")
+                            new ParamSpec("columns", "期望字段集合", "tags", true, List.of("id", "record_no", "amount"), List.of(), "输入字段名后回车")
                     )),
             new RuleTypeMeta("SCHEMA_COL_TYPE", "字段物理类型校验", "SCHEMA", "Schema 结构", "SCHEMA", true, false,
                     "校验指定字段在数据库中的物理数据类型是否符合预期类别",

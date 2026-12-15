@@ -7,20 +7,13 @@ import com.datacollect.datasource.DataSourceService;
 import com.datacollect.ontology.OntologyObjectService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
-import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
 
 @Service
-@Order(105)
-public class BiService implements ApplicationRunner {
-    private static final Logger log = LoggerFactory.getLogger(BiService.class);
+public class BiService {
 
     private final JdbcTemplate jdbc;
     private final DataSourceService dataSourceService;
@@ -32,72 +25,6 @@ public class BiService implements ApplicationRunner {
         this.objectMapper = objectMapper;
     }
 
-    @Override
-    public void run(ApplicationArguments args) {
-        seedSampleBiAssets();
-    }
-
-    public void seedSampleBiAssets() {
-        try {
-            Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM bi_dataset", Integer.class);
-            if (cnt != null && cnt > 0) return;
-
-            Long f1 = jdbc.queryForObject("INSERT INTO bi_folder (name) VALUES ('交易主题数据集') RETURNING id", Long.class);
-            Long f2 = jdbc.queryForObject("INSERT INTO bi_folder (name) VALUES ('本体融合数据集') RETURNING id", Long.class);
-
-            List<Map<String, Object>> dsList = jdbc.queryForList("SELECT id FROM ds_datasource ORDER BY id ASC LIMIT 1");
-            Long dsId = dsList.isEmpty() ? null : ((Number) dsList.get(0).get("id")).longValue();
-
-            Long ds1Id = null;
-            if (dsId != null) {
-                ds1Id = jdbc.queryForObject(
-                        "INSERT INTO bi_dataset (folder_id, name, source_kind, datasource_id, table_name, fields_json, created_by) " +
-                        "VALUES (?, '一期演示订单表 (demo_orders)', 'DATASOURCE', ?, 'demo_orders', CAST(? AS JSONB), 1) RETURNING id",
-                        Long.class, f1, dsId,
-                        toJson(List.of("order_no", "customer_name", "region", "amount", "status", "created_at")));
-            }
-
-            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ont_ontology WHERE code = 'trade_kg'");
-            Long ds2Id = null;
-            if (!onts.isEmpty()) {
-                Long ontId = ((Number) onts.get(0).get("id")).longValue();
-                List<Map<String, Object>> ots = jdbc.queryForList(
-                        "SELECT id FROM ont_object_type WHERE ontology_id = ? AND api_name = 'Order'", ontId);
-                if (!ots.isEmpty()) {
-                    Long otId = ((Number) ots.get(0).get("id")).longValue();
-                    ds2Id = jdbc.queryForObject(
-                            "INSERT INTO bi_dataset (folder_id, name, source_kind, ontology_id, object_type_id, fields_json, created_by) " +
-                            "VALUES (?, '二期本体交易订单集 (trade_kg.Order)', 'ONTOLOGY', ?, ?, CAST(? AS JSONB), 1) RETURNING id",
-                            Long.class, f2, ontId, otId,
-                            toJson(List.of("order_no", "amount", "status", "ship_region", "order_time")));
-                }
-            }
-
-            Long primaryDs = ds1Id != null ? ds1Id : ds2Id;
-            Long ontDs = ds2Id != null ? ds2Id : primaryDs;
-            if (primaryDs != null) {
-                List<Map<String, Object>> widgets = List.of(
-                        Map.of("id", "w1", "title", "交易总金额 (SUM)", "chartType", "kpi", "datasetId", primaryDs, "dimField", "region", "metricField", "amount", "aggOp", "SUM", "colSpan", 3, "height", 170),
-                        Map.of("id", "w2", "title", "订单均价完成度 (水波图)", "chartType", "liquid", "datasetId", primaryDs, "dimField", "region", "metricField", "amount", "aggOp", "AVG", "colSpan", 3, "height", 170),
-                        Map.of("id", "w3", "title", "单笔峰值监控 (仪表盘)", "chartType", "gauge", "datasetId", primaryDs, "dimField", "region", "metricField", "amount", "aggOp", "MAX", "colSpan", 3, "height", 170),
-                        Map.of("id", "w4", "title", "金额离散度 (标准差)", "chartType", "kpi", "datasetId", primaryDs, "dimField", "region", "metricField", "amount", "aggOp", "STDDEV", "colSpan", 3, "height", 170),
-                        Map.of("id", "w5", "title", "各区域订单金额分布 (分组柱状图)", "chartType", "grouped_bar", "datasetId", primaryDs, "dimField", "region", "seriesField", "status", "metricField", "amount", "aggOp", "SUM", "colSpan", 6, "height", 280),
-                        Map.of("id", "w6", "title", "本体订单状态构成 (瀑布图)", "chartType", "waterfall", "datasetId", ontDs, "dimField", "status", "metricField", "amount", "aggOp", "SUM", "colSpan", 6, "height", 280),
-                        Map.of("id", "w7", "title", "区域订单趋势 (面积图)", "chartType", "area", "datasetId", primaryDs, "dimField", "region", "metricField", "amount", "aggOp", "AVG", "colSpan", 6, "height", 260),
-                        Map.of("id", "w8", "title", "订单汇总分析表", "chartType", "summary_table", "datasetId", primaryDs, "dimField", "region", "metricField", "amount", "aggOp", "SUM", "colSpan", 6, "height", 260)
-                );
-                jdbc.update(
-                        "INSERT INTO bi_dashboard (name, description, layout_json, filters_json, created_by) " +
-                        "VALUES ('数据采集与融合运营分析大屏', '多源关系库与动态本体联合可视化大屏，支持点击联动下钻', CAST(? AS JSONB), CAST('[]' AS JSONB), 1)",
-                        toJson(widgets));
-            }
-            log.info("已初始化示例 BI 目录、数据集与可视化大屏");
-        } catch (Exception e) {
-            log.warn("示例 BI 资产初始化跳过: {}", e.getMessage());
-        }
-    }
-
-    // ==================== 目录管理 ====================
     public List<Map<String, Object>> listFolders() {
         return jdbc.queryForList("SELECT * FROM bi_folder ORDER BY id ASC");
     }

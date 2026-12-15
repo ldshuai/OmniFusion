@@ -91,42 +91,7 @@ public class DataServiceHubService implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         Integer tagCnt = jdbc.queryForObject("SELECT COUNT(*) FROM data_tag", Integer.class);
         if (tagCnt == null || tagCnt == 0) {
-            jdbc.update("INSERT INTO data_tag (dimension, name) VALUES ('DOMAIN','订单交易'),('DOMAIN','监测采集'),('DATA_TYPE','关系型表'),('DATA_TYPE','汇总宽表'),('SCENE','对外API开放'),('SCENE','报表导出分析')");
-        }
-
-        Integer resCnt = jdbc.queryForObject("SELECT COUNT(*) FROM data_resource", Integer.class);
-        if (resCnt == null || resCnt == 0) {
-            List<Long> dsIds = jdbc.queryForList("SELECT id FROM ds_datasource ORDER BY id ASC LIMIT 1", Long.class);
-            long dsId = dsIds.isEmpty() ? 1L : dsIds.get(0);
-            Long resId = jdbc.queryForObject(
-                    "INSERT INTO data_resource (name, resource_type, datasource_id, table_name, created_by) VALUES (?, 'DB_TABLE', ?, 'demo_orders', 1) RETURNING id",
-                    Long.class, "示例订单业务表", dsId);
-            if (resId != null) {
-                String reqParams = """
-                        [
-                          {"name": "region", "field": "region", "op": "EQ", "multiValue": true, "nullable": true, "defaultVal": ""},
-                          {"name": "status", "field": "status", "op": "EQ", "multiValue": false, "nullable": true, "defaultVal": ""},
-                          {"name": "min_amount", "field": "amount", "op": "GT", "multiValue": false, "nullable": true, "defaultVal": ""}
-                        ]
-                        """;
-                String respFields = "[\"id\",\"order_no\",\"customer\",\"region\",\"amount\",\"status\",\"created_at\"]";
-                Long svcId = jdbc.queryForObject(
-                        "INSERT INTO data_service_api (service_code, name, category, resource_id, http_method, req_params_json, resp_fields_json, enabled, created_by) " +
-                        "VALUES ('orders_query', '订单明细标准查询API', '交易服务', ?, 'GET', CAST(? AS JSONB), CAST(? AS JSONB), TRUE, 1) RETURNING id",
-                        Long.class, resId, reqParams, respFields);
-
-                List<Long> tagIds = jdbc.queryForList("SELECT id FROM data_tag ORDER BY id ASC", Long.class);
-                if (svcId != null && tagIds.size() >= 6) {
-                    jdbc.update(
-                            "INSERT INTO data_product (name, description, delivery_type, service_ids, delivery_cfg, tag_ids, published, created_by) VALUES " +
-                            "('订单开放查询 API 产品', '提供按地区、状态与金额过滤的标准 REST API 查询能力', 'API', CAST(? AS JSONB), '{}'::jsonb, CAST(? AS JSONB), TRUE, 1)," +
-                            "('订单数据一键打包下载', '实时导出标准 CSV 格式订单明细文件供离线分析', 'DOWNLOAD', CAST(? AS JSONB), '{\"format\":\"CSV\"}'::jsonb, CAST(? AS JSONB), TRUE, 1)," +
-                            "('订单数据流推送产品', '支持将订单明细实时推送至 Kafka Topic 或外部 Webhook', 'PUSH', CAST(? AS JSONB), '{\"targetType\":\"KAFKA\",\"topic\":\"dc-product-push\"}'::jsonb, CAST(? AS JSONB), TRUE, 1)",
-                            "[" + svcId + "]", "[" + tagIds.get(0) + "," + tagIds.get(2) + "," + tagIds.get(4) + "]",
-                            "[" + svcId + "]", "[" + tagIds.get(0) + "," + tagIds.get(2) + "," + tagIds.get(5) + "]",
-                            "[" + svcId + "]", "[" + tagIds.get(0) + "," + tagIds.get(3) + "," + tagIds.get(4) + "]");
-                }
-            }
+            jdbc.update("INSERT INTO data_tag (dimension, name) VALUES ('DOMAIN','监测采集'),('DATA_TYPE','关系型表'),('DATA_TYPE','汇总宽表'),('SCENE','对外API开放'),('SCENE','报表导出分析')");
         }
     }
 

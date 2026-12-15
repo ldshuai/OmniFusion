@@ -224,7 +224,7 @@
             <a-select-option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item label="镜像别名"><a-input v-model:value="newMirror.aliasName" placeholder="例如: 订单镜像" /></a-form-item>
+        <a-form-item label="镜像别名"><a-input v-model:value="newMirror.aliasName" placeholder="例如: 地名镜像" /></a-form-item>
       </a-form>
     </a-modal>
 

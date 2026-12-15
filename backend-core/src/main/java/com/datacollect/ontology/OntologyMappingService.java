@@ -7,11 +7,6 @@ import com.datacollect.datasource.DataSourceService;
 import com.datacollect.scheduler.TaskSchedulerService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
-import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -19,9 +14,7 @@ import java.sql.*;
 import java.util.*;
 
 @Service
-@Order(90)
-public class OntologyMappingService implements ApplicationRunner {
-    private static final Logger log = LoggerFactory.getLogger(OntologyMappingService.class);
+public class OntologyMappingService {
 
     private final JdbcTemplate jdbc;
     private final DataSourceService dataSourceService;
@@ -37,57 +30,6 @@ public class OntologyMappingService implements ApplicationRunner {
         this.objectService = objectService;
         this.schedulerService = schedulerService;
         this.objectMapper = objectMapper;
-    }
-
-    @Override
-    public void run(ApplicationArguments args) {
-        seedSampleMapping();
-    }
-
-    public void seedSampleMapping() {
-        try {
-            Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM ont_mapping_task", Integer.class);
-            if (cnt != null && cnt > 0) return;
-
-            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ont_ontology WHERE code = 'trade_kg'");
-            List<Map<String, Object>> dsList = jdbc.queryForList("SELECT id FROM ds_datasource ORDER BY id ASC LIMIT 1");
-            if (onts.isEmpty() || dsList.isEmpty()) return;
-
-            Long ontId = ((Number) onts.get(0).get("id")).longValue();
-            Long dsId = ((Number) dsList.get(0).get("id")).longValue();
-            List<Map<String, Object>> orderTypes = jdbc.queryForList(
-                    "SELECT id FROM ont_object_type WHERE ontology_id = ? AND api_name = 'Order'", ontId);
-            if (orderTypes.isEmpty()) return;
-            Long orderTypeId = ((Number) orderTypes.get(0).get("id")).longValue();
-
-            Map<String, Object> mappingJson = Map.of(
-                    "targets", List.of(Map.of(
-                            "kind", "OBJECT",
-                            "targetId", orderTypeId,
-                            "pkSourceField", "order_no",
-                            "titleSourceField", "order_no",
-                            "timeSourceField", "created_at",
-                            "fieldMappings", List.of(
-                                    Map.of("sourceField", "order_no", "targetProp", "order_no"),
-                                    Map.of("sourceField", "amount", "targetProp", "amount"),
-                                    Map.of("sourceField", "status", "targetProp", "status"),
-                                    Map.of("sourceField", "region", "targetProp", "ship_region"),
-                                    Map.of("sourceField", "created_at", "targetProp", "order_time")
-                            )
-                    ))
-            );
-            List<Map<String, Object>> tagRules = List.of(
-                    Map.of("field", "amount", "op", ">=", "value", 5000, "tag", "大额订单"),
-                    Map.of("field", "status", "op", "==", "value", "PAID", "tag", "已支付")
-            );
-            jdbc.update(
-                    "INSERT INTO ont_mapping_task (ontology_id, name, target_kind, target_id, datasource_id, source_table, filter_expr, tag_rules_json, mapping_json, import_policy, schedule_type, enabled, created_by) " +
-                    "VALUES (?, '演示订单表 -> 订单对象融合', 'OBJECT', ?, ?, 'demo_orders', 'amount > 0', CAST(? AS JSONB), CAST(? AS JSONB), 'MERGE_NON_NULL', 'MANUAL', false, 1)",
-                    ontId, orderTypeId, dsId, toJson(tagRules), toJson(mappingJson));
-            log.info("已初始化示例本体映射任务: demo_orders -> trade_kg.Order");
-        } catch (Exception e) {
-            log.warn("示例本体映射初始化跳过: {}", e.getMessage());
-        }
     }
 
     public List<Map<String, Object>> listMappings(Long ontologyId) {

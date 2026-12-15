@@ -134,7 +134,7 @@
           </a-col>
           <a-col :span="8">
             <a-form-item label="监听属性范围 (逗号分隔，留空监听全部)">
-              <a-input v-model:value="ruleForm.listenFieldsText" placeholder="如 amount,status" />
+              <a-input v-model:value="ruleForm.listenFieldsText" placeholder="如 value,status" />
             </a-form-item>
           </a-col>
         </a-row>
@@ -244,21 +244,21 @@ const scheduledCount = computed(() => rules.value.filter(r => r.monitor_mode ===
 const ruleModalVisible = ref(false)
 const ruleForm = reactive<any>({
   id: null, name: '', objectTypeId: null, monitorMode: 'REALTIME', triggerType: 'THRESHOLD_BREACH',
-  triggerCfgJson: '{"field":"amount","op":">=","threshold":10000}',
+  triggerCfgJson: '{"field":"value","op":">=","threshold":10000}',
   filterJson: '{"logic":"AND","conditions":[]}',
-  listenFieldsText: 'amount,status',
+  listenFieldsText: 'value,status',
   actionTypeId: null, functionId: null,
-  actionParamsJson: '{"amount":"{{after.amount}}"}',
+  actionParamsJson: '{"value":"{{after.value}}"}',
   dependsOnId: null, scheduleExpr: '60', enabled: true
 })
 
 const simVisible = ref(false)
 const simTarget = ref<any>(null)
 const simForm = reactive({
-  pkValue: 'ORD-SIM-001',
+  pkValue: 'REC-SIM-001',
   changeType: 'UPDATED',
-  beforeJson: '{"amount": 2000, "status": "PENDING"}',
-  afterJson: '{"amount": 18000, "status": "PAID"}'
+  beforeJson: '{"value": 2000, "status": "PENDING"}',
+  afterJson: '{"value": 18000, "status": "ACTIVE"}'
 })
 
 const diffVisible = ref(false)
@@ -348,12 +348,12 @@ function openRuleModal(r: any) {
     ruleForm.objectTypeId = objectTypes.value[0]?.id || null
     ruleForm.monitorMode = 'REALTIME'
     ruleForm.triggerType = 'THRESHOLD_BREACH'
-    ruleForm.triggerCfgJson = JSON.stringify({ field: 'amount', op: '>=', threshold: 10000 }, null, 2)
+    ruleForm.triggerCfgJson = JSON.stringify({ field: 'value', op: '>=', threshold: 10000 }, null, 2)
     ruleForm.filterJson = JSON.stringify({ logic: 'AND', conditions: [] }, null, 2)
-    ruleForm.listenFieldsText = 'amount,status'
+    ruleForm.listenFieldsText = 'value,status'
     ruleForm.actionTypeId = null
     ruleForm.functionId = functions.value[0]?.id || null
-    ruleForm.actionParamsJson = JSON.stringify({ amount: '{{after.amount}}' }, null, 2)
+    ruleForm.actionParamsJson = JSON.stringify({ value: '{{after.value}}' }, null, 2)
     ruleForm.dependsOnId = null
     ruleForm.scheduleExpr = '60'
     ruleForm.enabled = true

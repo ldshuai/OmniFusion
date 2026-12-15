@@ -263,7 +263,7 @@
         <a-form-item label="任务名称" required>
           <a-input
             v-model:value="createForm.name"
-            placeholder="请输入清晰的任务名称，例如：订单清洗脱敏汇总"
+            placeholder="请输入清晰的任务名称，例如：地名清洗与分类汇总"
             @pressEnter="confirmCreate"
           />
         </a-form-item>

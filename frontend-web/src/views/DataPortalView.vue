@@ -1037,7 +1037,7 @@ import {
   FileTextOutlined
 } from '@ant-design/icons-vue'
 import http from '../api/http'
-import { catalogTime, countProductsByTag, visibleProduct, visibleTag } from '../components/service/catalogDisplay'
+import { catalogTime, countProductsByTag } from '../components/service/catalogDisplay'
 import LineageGraphPanel from '../components/service/LineageGraphPanel.vue'
 
 const router = useRouter()
@@ -1275,16 +1275,16 @@ const resetPortalFilter = () => {
 
 const loadPortalProducts = async () => {
   const list = (await http.get('/service/products', { params: { onlyPublished: true } })) as any[]
-  portalProducts.value = list.filter(visibleProduct).map(p => ({ ...p, tags: (p.tags || []).filter(visibleTag) }))
+  portalProducts.value = list
 }
 
 const loadMyApps = async () => {
   const apps = (await http.get('/service/apps')) as any[]
-  myApps.value = apps.filter(a => !(a.name === '门户演示消费应用' && a.description === '系统初始化示例应用，可用于测试 APP_KEY 与 HMAC 签名调用'))
+  myApps.value = apps
 }
-const loadMySubs = async () => { mySubs.value = ((await http.get('/service/subscriptions/mine')) as any[]).filter(visibleProduct) }
-const loadMyFavs = async () => { myFavs.value = ((await http.get('/service/favorites/mine')) as any[]).filter(visibleProduct) }
-const loadMyExports = async () => { myExports.value = ((await http.get('/service/exports/mine')) as any[]).filter(visibleProduct) }
+const loadMySubs = async () => { mySubs.value = ((await http.get('/service/subscriptions/mine')) as any[]) }
+const loadMyFavs = async () => { myFavs.value = ((await http.get('/service/favorites/mine')) as any[]) }
+const loadMyExports = async () => { myExports.value = ((await http.get('/service/exports/mine')) as any[]) }
 
 // ==================== Product Detail Drawer (Online Query / Docs / Dict / Debug) ====================
 const detailOpen = ref(false)
@@ -1400,7 +1400,6 @@ const debugLoading = ref(false)
 
 const openProductDetail = async (id: number, preferTab?: string) => {
   detailProduct.value = (await http.get(`/service/products/${id}`)) as any
-  detailProduct.value.tags = (detailProduct.value.tags || []).filter(visibleTag)
   releaseRows.value = []
   releasesLoading.value = false
   const firstSvcId = detailProduct.value?.services?.[0]?.id
@@ -1595,7 +1594,7 @@ const onWbViewChange = (v: any) => {
 }
 
 onMounted(async () => {
-  tags.value = ((await http.get('/service/tags')) as any[]).filter(visibleTag)
+  tags.value = ((await http.get('/service/tags')) as any[])
   await Promise.all([loadPortalProducts(), loadMyApps(), loadMySubs(), loadMyExports(), loadMyFavs()])
 })
 </script>

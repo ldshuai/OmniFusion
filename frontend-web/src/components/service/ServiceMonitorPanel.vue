@@ -295,7 +295,6 @@ import * as echarts from 'echarts'
 import { message } from 'ant-design-vue'
 import { ReloadOutlined, BellOutlined, DownloadOutlined } from '@ant-design/icons-vue'
 import http from '../../api/http'
-import { orderSampleServiceCode } from './catalogDisplay'
 
 const props = defineProps<{ apis: any[]; publishedProducts: number }>()
 
@@ -636,7 +635,7 @@ const loadOverview = async () => {
   loadingOverview.value = true
   try {
     overview.value = await http.get('/service/monitor/overview', {
-      params: { excludeServiceCode: orderSampleServiceCode, hours: hours.value, serviceId: filterServiceId.value }
+      params: { hours: hours.value, serviceId: filterServiceId.value }
     })
     await nextTick()
     renderCharts()
@@ -658,7 +657,6 @@ const searchLogs = async (page = 1) => {
       hours: hours.value,
       page,
       pageSize: logs.pageSize,
-      excludeServiceCode: orderSampleServiceCode,
       serviceCode: logFilter.serviceCode || undefined,
       statusCode: logFilter.statusCode,
       clientIp: logFilter.clientIp || undefined,
@@ -672,7 +670,7 @@ const searchLogs = async (page = 1) => {
 
 const exportLogs = () => {
   const token = localStorage.getItem('dc_token') || ''
-  const qs = new URLSearchParams({ hours: String(hours.value), token, excludeServiceCode: orderSampleServiceCode })
+  const qs = new URLSearchParams({ hours: String(hours.value), token })
   if (logFilter.serviceCode) qs.set('serviceCode', logFilter.serviceCode)
   if (logFilter.statusCode) qs.set('statusCode', String(logFilter.statusCode))
   if (logFilter.clientIp) qs.set('clientIp', logFilter.clientIp)
@@ -681,7 +679,7 @@ const exportLogs = () => {
 }
 
 const loadAlertRules = async () => {
-  alertRules.value = ((await http.get('/service/alert-rules')) as any[]).filter(r => r.service_code !== orderSampleServiceCode)
+  alertRules.value = ((await http.get('/service/alert-rules')) as any[])
   try { alertChannels.value = (await http.get('/quality/alert-channels')) as any } catch { alertChannels.value = [] }
 }
 

@@ -3,12 +3,7 @@ package com.datacollect.ontology;
 import com.datacollect.common.BusinessException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
-import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -22,9 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
-@Order(95)
-public class OntologyManageService implements ApplicationRunner {
-    private static final Logger log = LoggerFactory.getLogger(OntologyManageService.class);
+public class OntologyManageService {
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}");
 
     private final JdbcTemplate jdbc;
@@ -48,111 +41,6 @@ public class OntologyManageService implements ApplicationRunner {
                 .build();
     }
 
-    @Override
-    public void run(ApplicationArguments args) {
-        seedSampleManagementAssets();
-    }
-
-    public void seedSampleManagementAssets() {
-        try {
-            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ont_ontology WHERE code = 'trade_kg'");
-            if (onts.isEmpty()) return;
-            Long ontId = ((Number) onts.get(0).get("id")).longValue();
-
-            List<Map<String, Object>> orderTypes = jdbc.queryForList(
-                    "SELECT id FROM ont_object_type WHERE ontology_id = ? AND api_name = 'Order'", ontId);
-            if (orderTypes.isEmpty()) return;
-            Long orderTypeId = ((Number) orderTypes.get(0).get("id")).longValue();
-
-            // 1. 条件格式化图标示例
-            jdbc.update(
-                    "UPDATE ont_object_type SET cond_icons_json = CAST(? AS JSONB) " +
-                    "WHERE id = ? AND (cond_icons_json IS NULL OR cond_icons_json = '[]'::jsonb)",
-                    toJson(List.of(
-                            Map.of("field", "amount", "op", ">=", "value", 10000, "icon", "warning", "color", "#DC2626", "label", "高额预警"),
-                            Map.of("field", "status", "op", "==", "value", "PAID", "icon", "check-circle", "color", "#0D9488", "label", "已支付")
-                    )), orderTypeId);
-
-            // 2. 示例状态模型
-            Integer smCnt = jdbc.queryForObject("SELECT COUNT(*) FROM ont_state_model WHERE ontology_id = ?", Integer.class, ontId);
-            if (smCnt == null || smCnt == 0) {
-                List<Map<String, Object>> states = List.of(
-                        Map.of("code", "PENDING", "label", "待支付", "color", "#D97706"),
-                        Map.of("code", "PAID", "label", "已支付", "color", "#0F4C81"),
-                        Map.of("code", "SHIPPED", "label", "已发货", "color", "#7C3AED"),
-                        Map.of("code", "COMPLETED", "label", "已完成", "color", "#0D9488"),
-                        Map.of("code", "CANCELLED", "label", "已取消", "color", "#64748B")
-                );
-                List<Map<String, Object>> transitions = List.of(
-                        Map.of("from", "PENDING", "to", "PAID", "label", "支付确认"),
-                        Map.of("from", "PENDING", "to", "CANCELLED", "label", "取消订单"),
-                        Map.of("from", "PAID", "to", "SHIPPED", "label", "安排发货"),
-                        Map.of("from", "PAID", "to", "CANCELLED", "label", "退款取消"),
-                        Map.of("from", "SHIPPED", "to", "COMPLETED", "label", "签收完成")
-                );
-                jdbc.update(
-                        "INSERT INTO ont_state_model (ontology_id, object_type_id, name, state_property, states_json, transitions_json) " +
-                        "VALUES (?, ?, '订单生命周期状态机', 'status', CAST(? AS JSONB), CAST(? AS JSONB))",
-                        ontId, orderTypeId, toJson(states), toJson(transitions));
-            }
-
-            // 3. 示例动作类型
-            Integer actCnt = jdbc.queryForObject("SELECT COUNT(*) FROM ont_action_type WHERE ontology_id = ?", Integer.class, ontId);
-            if (actCnt == null || actCnt == 0) {
-                List<Map<String, Object>> params = List.of(
-                        Map.of("name", "order_no", "type", "STRING", "description", "订单号", "required", true),
-                        Map.of("name", "new_status", "type", "STRING", "description", "目标状态(PAID/SHIPPED/COMPLETED)", "required", true),
-                        Map.of("name", "remark", "type", "STRING", "description", "审批备注", "required", false)
-                );
-                List<Map<String, Object>> rules = List.of(
-                        Map.of(
-                                "op", "UPDATE_OBJECT",
-                                "objectTypeId", orderTypeId,
-                                "pkExpr", "{{order_no}}",
-                                "props", Map.of("status", "{{new_status}}", "audit_remark", "{{remark}}")
-                        )
-                );
-                jdbc.update(
-                        "INSERT INTO ont_action_type (ontology_id, code, name, description, params_json, rules_json, mcp_enabled) " +
-                        "VALUES (?, 'update_order_status', '流转订单状态', '按状态机校验并更新订单对象状态', CAST(? AS JSONB), CAST(? AS JSONB), true)",
-                        ontId, toJson(params), toJson(rules));
-            }
-
-            // 4. 示例 Python 本体函数
-            Integer fnCnt = jdbc.queryForObject("SELECT COUNT(*) FROM ont_function WHERE ontology_id = ?", Integer.class, ontId);
-            if (fnCnt == null || fnCnt == 0) {
-                String sampleCode = """
-                        def calc_order_risk_score(amount: float, vip_level: str = "NORMAL", history_count: int = 1) -> dict:
-                            \"\"\"计算订单实时风控评分与风险等级
-
-                            Args:
-                                amount: 订单金额（元）
-                                vip_level: 客户等级（NORMAL/GOLD/PLATINUM）
-                                history_count: 历史成交笔数
-                            \"\"\"
-                            base = min(amount / 500.0, 60.0)
-                            discount = {"PLATINUM": 20.0, "GOLD": 10.0}.get(vip_level.upper(), 0.0)
-                            loyalty = min(history_count * 2.0, 15.0)
-                            score = round(max(0.0, min(100.0, base - discount - loyalty + 15.0)), 2)
-                            level = "HIGH" if score >= 65 else ("MEDIUM" if score >= 35 else "LOW")
-                            return {"risk_score": score, "risk_level": level, "vip_level": vip_level}
-                        """;
-                List<Map<String, Object>> fnParams = List.of(
-                        Map.of("name", "amount", "type", "float", "description", "订单金额（元）", "required", true),
-                        Map.of("name", "vip_level", "type", "str", "description", "客户等级（NORMAL/GOLD/PLATINUM）", "required", false, "default", "NORMAL"),
-                        Map.of("name", "history_count", "type", "int", "description", "历史成交笔数", "required", false, "default", 1)
-                );
-                jdbc.update(
-                        "INSERT INTO ont_function (ontology_id, code, name, description, code_body, params_json, return_type, published, mcp_enabled, created_by) " +
-                        "VALUES (?, 'calc_order_risk_score', '订单风控评分函数', '计算订单实时风控评分与风险等级', ?, CAST(? AS JSONB), 'dict', true, true, 1)",
-                        ontId, sampleCode, toJson(fnParams));
-            }
-        } catch (Exception e) {
-            log.warn("初始化示例本体管理资产跳过: {}", e.getMessage());
-        }
-    }
-
-    // ==================== 1. 动态本体总览 ====================
     public Map<String, Object> getOverview(Long ontologyId) {
         List<Map<String, Object>> onts = jdbc.queryForList("SELECT * FROM ont_ontology WHERE id = ?", ontologyId);
         if (onts.isEmpty()) throw new BusinessException(404, "本体不存在: " + ontologyId);

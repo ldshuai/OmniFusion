@@ -149,37 +149,16 @@ const activeFile = ref('')
 
 const sandboxRunning = ref(false)
 const sandboxResult = ref<any>(null)
-const sandboxCode = ref(`# 1. 内部环境无参数初始化 OSDK 客户端
-client = OntologyClient()
-print("当前绑定本体:", client.ontology_code, client.ontology_name)
+const sandboxCode = ref(`client = OntologyClient()
+print("当前本体:", client.ontology_code, client.ontology_name)
 
-# 2. 流式链式查询 + 嵌套布尔过滤 (AND / OR) + 分页
-orders = (
-    client.objects.Order
-    .where((Q("amount", "gte", 1000) & Q("status", "ne", "CANCELLED")) | Q("ship_region", "contains", "华"))
-    .limit(5)
-    .offset(0)
-    .fetch()
-)
-print("链式查询命中订单数:", len(orders))
-for o in orders[:3]:
-    print(" ->", type(o).__name__, o.pk_value, "amount=", getattr(o, "amount", None), "status=", getattr(o, "status", None))
-
-# 3. 实时数值聚合统计 (SUM / AVG / MIN / MAX)
-agg = client.objects.Order.aggregate("amount")
-print("订单金额实时聚合:", json.dumps(agg, ensure_ascii=False))
-
-# 4. 声明式 UnitOfWork 本地批量变更容器（显式 commit 后统一提交）
-OrderCls = client.types.Order
-batch = client.batch()
-batch.upsert(OrderCls(pk_value="ORD-OSDK-9001", title="OSDK测试订单", order_no="ORD-OSDK-9001", amount=8888, status="PENDING", tags=["OSDK"]))
-print("提交前本地待提交条数:", batch.pending_count())
-receipt = batch.commit()
-print("UnitOfWork 批量提交回执:", json.dumps(receipt, ensure_ascii=False))
-
-# 5. 动态切换本体示例
-client.switch_ontology(client.ontology_code)
-print("动态切换本体完成:", client.ontology_code)
+# 从当前本体中选择一个对象类型，只读取前五条记录
+types = sorted(vars(client.types))
+print("可用对象类型:", types)
+if types:
+    records = getattr(client.objects, types[0]).limit(5).fetch()
+    for record in records:
+        print(record.pk_value, record.title)
 `)
 
 const refreshing = ref(false)

@@ -20,7 +20,7 @@
           <!-- 全局多维筛选器（区域 / 状态 / 联动下钻面包屑） -->
           <a-space wrap>
             <a-input v-model:value="globalFilter.region" placeholder="区域筛选 (如 华东)" style="width: 135px" size="small" allow-clear @change="refreshAllWidgets" />
-            <a-input v-model:value="globalFilter.status" placeholder="状态筛选 (如 PAID)" style="width: 135px" size="small" allow-clear @change="refreshAllWidgets" />
+            <a-input v-model:value="globalFilter.status" placeholder="状态筛选 (如 ACTIVE)" style="width: 135px" size="small" allow-clear @change="refreshAllWidgets" />
             <a-button size="small" @click="refreshAllWidgets">刷新全部</a-button>
           </a-space>
         </div>

@@ -9,10 +9,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.event.EventListener;
-import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -21,8 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
-@Order(100)
-public class AutomateService implements ApplicationRunner {
+public class AutomateService {
     private static final Logger log = LoggerFactory.getLogger(AutomateService.class);
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([a-zA-Z0-9_.-]+)\\s*\\}\\}");
     private static final ThreadLocal<Integer> CASCADE_DEPTH = ThreadLocal.withInitial(() -> 0);
@@ -38,55 +34,6 @@ public class AutomateService implements ApplicationRunner {
         this.manageService = manageService;
         this.schedulerService = schedulerService;
         this.objectMapper = objectMapper;
-    }
-
-    @Override
-    public void run(ApplicationArguments args) {
-        seedSampleAutomateRules();
-    }
-
-    public void seedSampleAutomateRules() {
-        try {
-            Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM automate_rule", Integer.class);
-            if (cnt != null && cnt > 0) return;
-
-            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ont_ontology WHERE code = 'trade_kg'");
-            if (onts.isEmpty()) return;
-            Long ontId = ((Number) onts.get(0).get("id")).longValue();
-
-            List<Map<String, Object>> ots = jdbc.queryForList(
-                    "SELECT id FROM ont_object_type WHERE ontology_id = ? AND api_name = 'Order'", ontId);
-            List<Map<String, Object>> fns = jdbc.queryForList(
-                    "SELECT id FROM ont_function WHERE ontology_id = ? AND code = 'calc_order_risk_score'", ontId);
-            if (ots.isEmpty() || fns.isEmpty()) return;
-
-            Long orderTypeId = ((Number) ots.get(0).get("id")).longValue();
-            Long riskFnId = ((Number) fns.get(0).get("id")).longValue();
-
-            Long rule1Id = jdbc.queryForObject(
-                    "INSERT INTO automate_rule (ontology_id, name, object_type_id, monitor_mode, trigger_type, trigger_cfg, filter_json, listen_fields, function_id, action_params, enabled, created_by) " +
-                    "VALUES (?, '大额订单阈值越界实时风控', ?, 'REALTIME', 'THRESHOLD_BREACH', CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), ?, CAST(? AS JSONB), true, 1) RETURNING id",
-                    Long.class,
-                    ontId, orderTypeId,
-                    toJson(Map.of("field", "amount", "op", ">=", "threshold", 10000)),
-                    toJson(Map.of("logic", "AND", "conditions", List.of(Map.of("field", "status", "op", "ne", "value", "CANCELLED")))),
-                    toJson(List.of("amount", "status")),
-                    riskFnId,
-                    toJson(Map.of("amount", "{{after.amount}}", "vip_level", "NORMAL", "history_count", 1))
-            );
-
-            jdbc.update(
-                    "INSERT INTO automate_rule (ontology_id, name, object_type_id, monitor_mode, trigger_type, trigger_cfg, filter_json, listen_fields, function_id, action_params, depends_on_id, enabled, created_by) " +
-                    "VALUES (?, '高风险订单级联复核任务', ?, 'REALTIME', 'DEPENDENCY', CAST('{}' AS JSONB), CAST('{}' AS JSONB), CAST('[]' AS JSONB), ?, CAST(? AS JSONB), ?, true, 1)",
-                    ontId, orderTypeId,
-                    riskFnId,
-                    toJson(Map.of("amount", "{{after.amount}}", "vip_level", "GOLD", "history_count", 2)),
-                    rule1Id
-            );
-            log.info("已初始化示例自动化监控规则 2 条 (trade_kg)");
-        } catch (Exception e) {
-            log.warn("初始化示例自动化规则跳过: {}", e.getMessage());
-        }
     }
 
     public List<Map<String, Object>> listRules(Long ontologyId) {

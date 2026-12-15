@@ -63,48 +63,18 @@ public class QualityService implements ApplicationRunner {
         if (mCnt == null || mCnt == 0) {
             List<Long> dsIds = jdbc.queryForList("SELECT id FROM ds_datasource ORDER BY id ASC LIMIT 1", Long.class);
             long dsId = dsIds.isEmpty() ? 1L : dsIds.get(0);
-            Long modelId = jdbc.queryForObject(
+            jdbc.queryForObject(
                     "INSERT INTO dq_model (name, output_datasource_id, output_table, description, created_by) " +
-                    "VALUES ('核心交易数据质量模型', ?, 'dq_quality_result_export', '输出质检结果汇总至指定数据源表', 1) RETURNING id",
+                    "VALUES ('通用数据质量模型', ?, 'dq_quality_result_export', '输出质检结果汇总至指定数据源表', 1) RETURNING id",
                     Long.class, dsId);
 
-            Long r1 = jdbc.queryForObject(
+            jdbc.queryForObject(
                     "INSERT INTO dq_rule (name, rule_type, rule_level, severity, mostly, config_json, alert_threshold, description, created_by) " +
                     "VALUES ('字段非空检查', 'NOT_NULL', 'COLUMN', 'CRITICAL', 1.0, '{\"allowWhitespace\":false}'::jsonb, 5.0, '核心联系字段不可为空', 1) RETURNING id",
-                    Long.class);
-            Long r2 = jdbc.queryForObject(
-                    "INSERT INTO dq_rule (name, rule_type, rule_level, severity, mostly, config_json, alert_threshold, description, created_by) " +
-                    "VALUES ('订单金额值域检查', 'RANGE', 'COLUMN', 'WARN', 1.0, '{\"min\":0,\"max\":100000,\"inclusive\":true}'::jsonb, 5.0, '单笔订单金额应在 [0, 100000] 范围内', 1) RETURNING id",
-                    Long.class);
-            Long r3 = jdbc.queryForObject(
-                    "INSERT INTO dq_rule (name, rule_type, rule_level, severity, mostly, config_json, alert_threshold, description, created_by) " +
-                    "VALUES ('订单编号正则检查', 'REGEX', 'COLUMN', 'WARN', 1.0, '{\"pattern\":\"^ORD-\\\\d{4}-\\\\d{4}$\"}'::jsonb, 5.0, '订单号遵循 ORD-YYYY-NNNN 编码规范', 1) RETURNING id",
-                    Long.class);
-            Long r4 = jdbc.queryForObject(
-                    "INSERT INTO dq_rule (name, rule_type, rule_level, severity, mostly, config_json, alert_threshold, description, created_by) " +
-                    "VALUES ('订单状态枚举检查', 'ENUM_SET', 'COLUMN', 'WARN', 1.0, '{\"values\":[\"PAID\",\"UNPAID\",\"CANCELLED\",\"REFUNDED\"]}'::jsonb, 2.0, '订单状态限定于标准业务枚举', 1) RETURNING id",
                     Long.class);
             jdbc.update(
                     "INSERT INTO dq_rule (name, rule_type, rule_level, severity, mostly, config_json, alert_threshold, description, created_by) " +
                     "VALUES ('邮箱格式校验', 'EMAIL', 'COLUMN', 'WARN', 1.0, '{}'::jsonb, 5.0, '标准电子邮箱格式校验', 1)");
-            jdbc.update(
-                    "INSERT INTO dq_rule (name, rule_type, rule_level, severity, mostly, config_json, alert_threshold, description, created_by) " +
-                    "VALUES ('订单表行数波动监控', 'DRIFT_ROW_COUNT', 'DRIFT', 'WARN', 1.0, '{\"baselineMode\":\"AVG_7\",\"maxDropPct\":0.30,\"maxSurgePct\":1.0}'::jsonb, 5.0, '对比历史基线监控行数骤降与暴涨', 1)");
-
-            if (modelId != null && r1 != null && r2 != null && r3 != null && r4 != null) {
-                String itemsJson = """
-                        [
-                          {"datasourceId": %d, "tableName": "demo_orders", "pkColumn": "id", "columnName": "phone", "ruleId": %d, "weight": 30},
-                          {"datasourceId": %d, "tableName": "demo_orders", "pkColumn": "id", "columnName": "amount", "ruleId": %d, "weight": 30},
-                          {"datasourceId": %d, "tableName": "demo_orders", "pkColumn": "id", "columnName": "order_no", "ruleId": %d, "weight": 20},
-                          {"datasourceId": %d, "tableName": "demo_orders", "pkColumn": "id", "columnName": "status", "ruleId": %d, "weight": 20}
-                        ]
-                        """.formatted(dsId, r1, dsId, r2, dsId, r3, dsId, r4);
-                jdbc.update(
-                        "INSERT INTO dq_plan (name, model_id, items_json, score_threshold, sample_limit, schedule_type, enabled, description, created_by) " +
-                        "VALUES ('订单核心表综合质检方案（示例）', ?, CAST(? AS JSONB), 95.0, 200, 'MANUAL', FALSE, '演示多规则 SQL 下推质检与异常回写闭环', 1)",
-                        modelId, itemsJson);
-            }
         }
     }
 
