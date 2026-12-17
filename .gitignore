@@ -1,28 +1,37 @@
-# IDE & 系统文件
+# IDE 与系统文件
 .idea/
 *.iml
 .vscode/
 .DS_Store
+Thumbs.db
 
-# Java / Maven 构建产物（含 162MB fat jar）
-backend-core/target/
+# Java / Maven 各模块构建产物
+target/
+*.class
 
-# 前端依赖与构建产物
-frontend-web/node_modules/
-frontend-web/dist/
+# 前端依赖、构建和测试产物
+node_modules/
+/frontend-web/dist/
+/frontend-web/coverage/
+*.tsbuildinfo
 
 # Python 缓存与虚拟环境
-python-engine/**/__pycache__/
-*.pyc
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .venv/
 venv/
 
-# 本地环境变量文件
+# 本地环境配置，保留可共享的示例
 .env
+.env.*
 *.env.local
+!.env.example
+!.env.sample
+!.env.template
 
-#deploy/images/
-#deploy/runtime/
-
-deploy/
-flink-operators/target/
+# 运行日志与本地部署包
+*.log
+/deploy/
