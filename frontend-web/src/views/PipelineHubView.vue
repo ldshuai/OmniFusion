@@ -383,16 +383,16 @@
             <span class="dc-code-chip">{{ record.operator_key }}</span>
           </template>
           <template v-else-if="column.key === 'status'">
-            <span class="glow-pill" :class="record.status === 'SUCCESS' ? 'ok' : 'danger'">
+            <span class="glow-pill" :class="record.status === 'SUCCESS' ? 'ok' : record.status === 'RUNNING' ? 'info' : 'danger'">
               <span class="dot" />
               {{ record.status }}
             </span>
           </template>
           <template v-else-if="column.key === 'rows'">
-            <span class="mono-text tabular-num">{{ record.in_rows ?? 0 }} / {{ record.out_rows ?? 0 }}</span>
+            <span class="mono-text tabular-num">{{ record.in_rows ?? "—" }} / {{ record.out_rows ?? "—" }}</span>
           </template>
           <template v-else-if="column.key === 'log_text'">
-            <pre class="node-log-pre">{{ record.log_text || '—' }}</pre>
+            <NodeLogDetail :error="record.error_detail" :log="record.log_text" />
           </template>
         </template>
       </a-table>
@@ -401,6 +401,8 @@
 </template>
 
 <script setup lang="ts">
+import NodeLogDetail from '../components/pipeline/NodeLogDetail.vue'
+import { etlResult } from '../components/pipeline/etlResult'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
@@ -538,7 +540,7 @@ const histCols = [
   { title: '实例', key: 'id', width: 72 },
   { title: '触发方式', key: 'trigger_type', width: 96 },
   { title: '状态', key: 'status', width: 96 },
-  { title: '入/出行', key: 'rows', width: 100 },
+  { title: '输入 / 输出（行）', key: 'rows', width: 142 },
   { title: '耗时', key: 'duration', width: 88 },
   { title: '开始时间', key: 'started_at', width: 164 },
   { title: '操作', key: 'actions', width: 128, align: 'right' as const }
@@ -548,7 +550,7 @@ const logCols = [
   { title: '节点名', dataIndex: 'node_name', width: 150 },
   { title: '算子', key: 'operator_key', width: 124 },
   { title: '状态', key: 'status', width: 90 },
-  { title: '入/出行', key: 'rows', width: 92 },
+  { title: '输入 / 输出（行）', key: 'rows', width: 142 },
   { title: '详细日志', key: 'log_text' }
 ]
 
@@ -669,9 +671,9 @@ const runOnce = async (rec: UnifiedTask) => {
   busyKey.value = rec.uid
   try {
     if (rec.mode === 'etl') {
-      const res: any = await http.post(`/etl/pipelines/${rec.id}/run`)
-      if (res.success) message.success(`整编执行成功（耗时 ${res.totalDurationMs} ms）`)
-      else message.error(res.errorMessage || '执行失败')
+      const res: any = await http.post(`/etl/pipelines/${rec.id}/run`, null, { timeout: 0 })
+      const result = etlResult(res)
+      message[result.level](result.text)
     } else if (rec.mode === 'spider') {
       const res: any = await http.post(`/spider/flows/${rec.id}/run`)
       if (res.success) message.success(`爬虫执行完成（实例 #${res.instanceId}，提取 ${(res.outputs || []).length} 条）`)
@@ -757,8 +759,12 @@ const viewNodeLogs = async (instId: number) => {
 }
 
 const rerunInst = async (instId: number) => {
-  await http.post(`/tasks/instances/${instId}/rerun`)
-  message.success('已触发重跑')
+  const res: any = await http.post(`/tasks/instances/${instId}/rerun`, null, { timeout: 0 })
+  if (historyTarget.value?.mode === 'etl') {
+    const result = etlResult(res)
+    message[result.level](result.text)
+  } else if (res.success) message.success('重跑完成')
+  else message.error(res.error || '重跑失败')
   loadHistory()
 }
 
@@ -1072,21 +1078,7 @@ onUnmounted(() => {
   color: var(--text-primary);
 }
 
-.node-log-pre {
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: #071021;
-  border: 1px solid rgba(38, 63, 102, 0.75);
-  color: #c8d6e5;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 160px;
-  overflow-y: auto;
-}
+
 
 @media (max-width: 720px) {
   .create-mode-grid {

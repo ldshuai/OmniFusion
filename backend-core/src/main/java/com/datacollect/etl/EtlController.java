@@ -32,6 +32,9 @@ public class EtlController {
     }
 
     public record SavePipelineReq(@NotBlank String name, String description, DagDefinition dag, String engineMode) {}
+    public record UpdatePipelineReq(@NotBlank String name, String description,
+                                    @jakarta.validation.constraints.NotNull com.fasterxml.jackson.databind.JsonNode dag,
+                                    String engineMode) {}
     public record ScheduleReq(@NotBlank String scheduleType, String scheduleExpr, boolean enabled) {}
 
     @GetMapping("/operators")
@@ -46,7 +49,9 @@ public class EtlController {
 
     @PostMapping("/preview")
     public Result<RunResult> preview(@RequestBody DagDefinition dag, @RequestParam(defaultValue = "100") int limit) {
-        return Result.ok(etlEngine.execute(dag, true, Math.min(Math.max(limit, 1), 500), null));
+        var plan = dagValidator.plan(dag, null);
+        return Result.ok(etlEngine.execute(plan, true, Math.min(Math.max(limit, 1), 500), null)
+                .withValidation(plan.validation()));
     }
 
     @GetMapping("/pipelines")
@@ -68,7 +73,7 @@ public class EtlController {
     }
 
     @PutMapping("/pipelines/{id}")
-    public Result<Void> updatePipeline(@PathVariable Long id, @Valid @RequestBody SavePipelineReq req) {
+    public Result<Void> updatePipeline(@PathVariable Long id, @Valid @RequestBody UpdatePipelineReq req) {
         pipelineService.update(id, req.name(), req.description(), req.dag(), req.engineMode());
         return Result.ok();
     }

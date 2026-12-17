@@ -2,6 +2,7 @@ package com.datacollect.etl;
 
 import com.datacollect.common.BusinessException;
 import com.datacollect.etl.flink.FlinkDagCompiler;
+import com.datacollect.etl.flink.GateReport;
 import com.datacollect.etl.flink.FlinkRestClient;
 import com.datacollect.etl.flink.StagedPipelineExecutor;
 import com.datacollect.message.MessageService;
@@ -30,6 +31,7 @@ public class EtlPipelineService implements ApplicationRunner {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final DuckDbEtlEngine engine;
+    private final DagValidator validator;
     private final OperatorRegistry operatorRegistry;
     private final FlinkDagCompiler flinkCompiler;
     private final FlinkRestClient flinkRestClient;
@@ -42,6 +44,7 @@ public class EtlPipelineService implements ApplicationRunner {
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             DuckDbEtlEngine engine,
+            DagValidator validator,
             OperatorRegistry operatorRegistry,
             FlinkDagCompiler flinkCompiler,
             FlinkRestClient flinkRestClient,
@@ -52,6 +55,7 @@ public class EtlPipelineService implements ApplicationRunner {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.engine = engine;
+        this.validator = validator;
         this.operatorRegistry = operatorRegistry;
         this.flinkCompiler = flinkCompiler;
         this.flinkRestClient = flinkRestClient;
@@ -96,26 +100,43 @@ public class EtlPipelineService implements ApplicationRunner {
     }
 
     public Long create(String name, String description, DagDefinition dag, String engineMode, Long userId) {
-        String mode = normalizeEngineMode(engineMode, dag);
-        String dagJson = toJson(dag);
+        requireKnownOperators(dag);
+        String mode = DagValidator.normalizeEngineMode(engineMode, dag);
+        String dagJson = toJson(dag.withSettings(mode, dag.jobMode(), dag.blueGreenContext()));
         return jdbc.queryForObject(
                 "INSERT INTO etl_pipeline (name, description, dag_json, engine_mode, created_by) VALUES (?, ?, CAST(? AS JSONB), ?, ?) RETURNING id",
                 Long.class, name, description, dagJson, mode, userId);
     }
 
-    public void update(Long id, String name, String description, DagDefinition dag, String engineMode) {
-        String mode = normalizeEngineMode(engineMode, dag);
-        DagDefinition effectiveDag = dag;
-        if (dag != null && dag.safeJobMode() == null) {
-            List<String> existingModes = jdbc.queryForList(
-                    "SELECT dag_json->>'jobMode' FROM etl_pipeline WHERE id = ?", String.class, id);
-            if (!existingModes.isEmpty() && existingModes.get(0) != null && !existingModes.get(0).isBlank()) {
-                effectiveDag = new DagDefinition(dag.version(), dag.nodes(), dag.edges(), dag.engineMode(), existingModes.get(0));
+    private void requireKnownOperators(DagDefinition dag) {
+        if (dag == null) return;
+        for (DagNode node : dag.safeNodes()) {
+            if (operatorRegistry.find(node.operatorKey()).isEmpty()) {
+                throw new BusinessException("节点 [" + node.label() + "] (" + node.id() + ") 未知算子类型: " + node.operatorKey());
             }
         }
-        jdbc.update(
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public void update(Long id, String name, String description, com.fasterxml.jackson.databind.JsonNode patch, String engineMode) {
+        if (!patch.isObject()) throw new BusinessException("缺少流程定义");
+        var saved = jdbc.queryForMap("SELECT dag_json, engine_mode FROM etl_pipeline WHERE id=? FOR UPDATE", id);
+        try {
+            DagDefinition old = objectMapper.readValue(saved.get("dag_json").toString(), DagDefinition.class);
+            DagDefinition dag = objectMapper.treeToValue(patch, DagDefinition.class);
+            requireKnownOperators(dag);
+            // 缺字段表示旧客户端未编辑该配置，显式 null / {} 表示清除。
+            String requested = engineMode == null && !patch.has("engineMode")
+                    ? Objects.toString(saved.get("engine_mode"),old.engineMode()) : engineMode;
+            String mode = DagValidator.normalizeEngineMode(requested, dag);
+            DagDefinition effectiveDag = dag.withSettings(mode, patch.has("jobMode") ? dag.jobMode() : old.jobMode(),
+                    patch.has("blueGreenContext") ? dag.blueGreenContext() : old.blueGreenContext());
+            jdbc.update(
                 "UPDATE etl_pipeline SET name=?, description=?, dag_json=CAST(? AS JSONB), engine_mode=?, updated_at=NOW() WHERE id=?",
                 name, description, toJson(effectiveDag), mode, id);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new BusinessException("流程定义格式不正确，请检查节点和蓝绿配置");
+        }
     }
 
     public void delete(Long id) {
@@ -134,28 +155,30 @@ public class EtlPipelineService implements ApplicationRunner {
         Map<String, Object> rec = getById(pipelineId);
         DagDefinition dag = (DagDefinition) rec.get("dag");
         String pipelineName = String.valueOf(rec.getOrDefault("name", "etl-" + pipelineId));
-        String engineMode = rec.get("engine_mode") != null ? rec.get("engine_mode").toString() : "AUTO";
+        String engineMode = rec.get("engine_mode") != null ? rec.get("engine_mode").toString() : null;
         Long createdBy = rec.get("created_by") != null ? ((Number) rec.get("created_by")).longValue() : 1L;
 
-        String placeJobMode = flinkCompiler.detectPlaceJobMode(dag);
+        var plan = validator.plan(dag, engineMode);
+        if (!plan.validation().valid()) return plan.rejected(null).withValidation(plan.validation());
+        String placeJobMode = plan.jobMode();
         if ("STAGED_ZERO_CODE".equals(placeJobMode)) {
-            return submitStagedZeroCodeAsync(pipelineId, pipelineName, triggerType, parentInstanceId, dag, createdBy);
+            return submitStagedZeroCodeAsync(pipelineId, pipelineName, triggerType, parentInstanceId, plan, createdBy);
         }
         if ("PLACE_DWS_FUSE_AND_PUBLISH".equals(placeJobMode)) {
-            return submitPlaceBlueGreenAsync(pipelineId, pipelineName, triggerType, parentInstanceId, dag, createdBy);
+            return submitPlaceBlueGreenAsync(pipelineId, pipelineName, triggerType, parentInstanceId, plan.resolvedDag(), createdBy);
         }
 
-        boolean useFlink = flinkCompiler.shouldUseFlink(dag, engineMode);
+        boolean useFlink = "FLINK".equals(plan.validation().effectiveEngine());
         Long instId = jdbc.queryForObject(
                 "INSERT INTO task_instance (task_type, task_id, trigger_type, parent_inst_id, status, engine_used, started_at) " +
                 "VALUES ('ETL', ?, ?, ?, 'RUNNING', ?, NOW()) RETURNING id",
                 Long.class, pipelineId, triggerType, parentInstanceId, useFlink ? "FLINK" : "LOCAL");
 
         if (useFlink) {
-            return submitFlinkAsync(instId, pipelineId, pipelineName, dag, createdBy);
+            return submitFlinkAsync(instId, pipelineId, pipelineName, plan, createdBy);
         }
 
-        RunResult res = engine.execute(dag, false, 100, instId);
+        RunResult res = engine.execute(plan, false, 100, instId);
         long totalIn = sumNodesByPort(dag, res.nodes(), true);
         long totalOut = sumNodesByPort(dag, res.nodes(), false);
 
@@ -166,6 +189,9 @@ public class EtlPipelineService implements ApplicationRunner {
                     "ON CONFLICT (instance_id, node_id) DO UPDATE SET status=EXCLUDED.status, in_rows=EXCLUDED.in_rows, out_rows=EXCLUDED.out_rows, log_text=EXCLUDED.log_text, error_detail=EXCLUDED.error_detail, finished_at=NOW()",
                     instId, n.nodeId(), n.nodeLabel(), n.operatorKey(), n.status(),
                     n.inRows(), n.outRows(), n.log(), n.error());
+            if ("quality_gate".equals(n.operatorKey()) && "SUCCESS".equals(n.status()))
+                jdbc.update("UPDATE task_node_log SET quarantined_rows=? WHERE instance_id=? AND node_id=?",
+                        n.inRows() - n.outRows(),instId,n.nodeId());
         }
 
         Map<String, Object> reconcile = Map.of(
@@ -187,7 +213,8 @@ public class EtlPipelineService implements ApplicationRunner {
     }
 
     private RunResult submitStagedZeroCodeAsync(Long pipelineId, String pipelineName, String triggerType,
-                                                Long parentInstanceId, DagDefinition dag, Long createdBy) {
+                                                Long parentInstanceId, ExecutionPlan plan, Long createdBy) {
+        var dag = plan.resolvedDag();
         long t0 = System.currentTimeMillis();
         Long instId = jdbc.queryForObject(
                 "INSERT INTO task_instance (task_type, task_id, trigger_type, parent_inst_id, status, engine_used, reconcile_json, started_at) " +
@@ -202,7 +229,7 @@ public class EtlPipelineService implements ApplicationRunner {
                     instId, n.id(), n.label(), n.operatorKey());
             initialNodes.add(new NodeExecutionResult(n.id(), n.label(), n.operatorKey(), "RUNNING", 0, 0, 0, "分阶段编排运行中", null, List.of(), List.of()));
         }
-        Thread worker = new Thread(() -> stagedPipelineExecutor.executeForInstance(instId, pipelineId, pipelineName, dag, createdBy, 4),
+        Thread worker = new Thread(() -> stagedPipelineExecutor.executeForInstance(instId, pipelineId, pipelineName, plan, createdBy, 4),
                 "staged-etl-inst-" + instId);
         worker.setDaemon(true);
         worker.start();
@@ -238,11 +265,12 @@ public class EtlPipelineService implements ApplicationRunner {
         return new RunResult(instId, true, System.currentTimeMillis() - t0, null, initialNodes, "RUNNING", null);
     }
 
-    private RunResult submitFlinkAsync(Long instId, Long pipelineId, String pipelineName, DagDefinition dag, Long createdBy) {
+    private RunResult submitFlinkAsync(Long instId, Long pipelineId, String pipelineName, ExecutionPlan plan, Long createdBy) {
+        DagDefinition dag = plan.original();
         long t0 = System.currentTimeMillis();
         List<NodeExecutionResult> initialNodes = new ArrayList<>();
         try {
-            String jobSpec = flinkCompiler.compileJobSpecJson("etl-" + pipelineId + "-inst-" + instId, instId, dag, 4);
+            String jobSpec = flinkCompiler.compileJobSpecJson("etl-" + pipelineId + "-inst-" + instId, instId, plan, 4);
             for (DagNode n : dag.safeNodes()) {
                 jdbc.update(
                         "INSERT INTO task_node_log (instance_id, node_id, node_name, operator_key, status, in_rows, out_rows, quarantined_rows, log_text, started_at) " +
@@ -295,7 +323,9 @@ public class EtlPipelineService implements ApplicationRunner {
                     if (entry.getKey().endsWith(".quarantined")) totalQuarantined += entry.getValue();
                     if (entry.getKey().endsWith(".filtered")) totalFiltered += entry.getValue();
                 }
-                boolean hasSpatialJoinOrFilter = false;
+                boolean changesCardinality = false;
+                String gateError = null;
+                Map<String,String> gateResults = new LinkedHashMap<>();
                 Map<String, Object> perSource = new LinkedHashMap<>();
                 Map<String, Object> perSink = new LinkedHashMap<>();
 
@@ -315,8 +345,18 @@ public class EtlPipelineService implements ApplicationRunner {
                     long inRows = acc.getOrDefault("node." + n.id() + ".in", 0L);
                     long outRows = acc.getOrDefault("node." + n.id() + ".out", 0L);
                     long qRows = acc.getOrDefault("node." + n.id() + ".quarantined", 0L);
+                    String gateLog = "";
                     if ("quality_gate".equals(n.operatorKey())) {
-                        if (qRows == 0L && totalQuarantined > 0L) qRows = totalQuarantined;
+                        if ("FINISHED".equals(js.state()) && !("PLACE_DWD_STANDARDIZE".equals(DagValidator.detectPlaceJobMode(dag)))) {
+                            GateReport report = GateReport.read(n, acc);
+                            gateLog = report.summary() + "\n";
+                            gateResults.put(n.id(),report.summary());
+                            if (report.error() != null) gateError = n.label() + " " + report.error();
+                            if (report.warning()) log.warn("ETL {} 节点 {} {}",instId,n.id(),report.summary());
+                        }
+                        if (js.failureCause() != null && js.failureCause().contains("质量门禁阻断 [" + n.id() + "]"))
+                            gateLog = js.failureCause() + "\n";
+                        if (qRows == 0L && totalQuarantined > 0L && (osmSrcOut + geoSrcOut) > 0L) qRows = totalQuarantined;
                         if (outRows == 0L && (osmStdOut + geoStdOut) > 0L) {
                             inRows = osmSrcOut + geoSrcOut;
                             outRows = osmStdOut + geoStdOut;
@@ -332,7 +372,11 @@ public class EtlPipelineService implements ApplicationRunner {
 
                     var defOpt = operatorRegistry.find(n.operatorKey());
                     if (defOpt.isPresent()) {
-                        if (defOpt.get().inPorts() == 0) {
+                        // TRANSFORM 复用脚本的零输入端口定义，但其结果来自上游，不能重复计入源端。
+                        boolean sqlTransform = "flink_sql".equals(n.operatorKey())
+                                && !"STANDALONE".equalsIgnoreCase(Objects.toString(n.safeParams().get("mode"), "").trim());
+                        if (sqlTransform) changesCardinality = true;
+                        if (defOpt.get().inPorts() == 0 && !sqlTransform) {
                             totalSourceRead += outRows;
                             perSource.put(n.id() + ":" + n.operatorKey(), outRows);
                         }
@@ -341,8 +385,11 @@ public class EtlPipelineService implements ApplicationRunner {
                             perSink.put(n.id() + ":" + n.operatorKey(), outRows);
                         }
                     }
-                    if ("spatial_join".equals(n.operatorKey()) || "filter".equals(n.operatorKey()) || "join".equals(n.operatorKey())) {
-                        hasSpatialJoinOrFilter = true;
+                    if (Set.of("spatial_join", "filter", "clean_filter", "join", "intersect", "except",
+                            "pivot", "unpivot", "clean_sample", "clean_dedup").contains(n.operatorKey())
+                            || n.operatorKey().startsWith("agg_")
+                            || ("union".equals(n.operatorKey()) && "false".equalsIgnoreCase(String.valueOf(n.safeParams().get("all"))))) {
+                        changesCardinality = true;
                     }
 
                     jdbc.update(
@@ -350,16 +397,17 @@ public class EtlPipelineService implements ApplicationRunner {
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), CASE WHEN ? THEN NOW() ELSE NULL END) " +
                             "ON CONFLICT (instance_id, node_id) DO UPDATE SET status=EXCLUDED.status, in_rows=EXCLUDED.in_rows, out_rows=EXCLUDED.out_rows, quarantined_rows=EXCLUDED.quarantined_rows, log_text=EXCLUDED.log_text, error_detail=EXCLUDED.error_detail, finished_at=CASE WHEN ? THEN NOW() ELSE task_node_log.finished_at END",
                             instId, n.id(), n.label(), n.operatorKey(), nodeStatus, inRows, outRows, qRows,
-                            "Flink Job " + flinkJobId + " [" + js.state() + "] in=" + inRows + " out=" + outRows + " quarantined=" + qRows,
+                            gateLog + "Flink Job " + flinkJobId + " [" + js.state() + "] in=" + inRows + " out=" + outRows + " quarantined=" + qRows,
                             js.failureCause(), terminal, terminal);
                 }
 
                 if (terminal) {
-                    boolean conservationApplicable = !hasSpatialJoinOrFilter && !perSource.isEmpty() && !perSink.isEmpty();
+                    boolean conservationApplicable = !changesCardinality && !perSource.isEmpty() && !perSink.isEmpty();
                     boolean conservationPassed = !conservationApplicable || (totalSourceRead == totalSinkWritten + totalQuarantined + totalFiltered);
                     Map<String, Object> reconcile = new LinkedHashMap<>();
                     reconcile.put("flinkJobId", flinkJobId);
                     reconcile.put("flinkState", js.state());
+                    reconcile.put("qualityGates",gateResults);
                     reconcile.put("sources", perSource);
                     reconcile.put("sinks", perSink);
                     reconcile.put("sourceTotalRead", totalSourceRead);
@@ -369,8 +417,8 @@ public class EtlPipelineService implements ApplicationRunner {
                     reconcile.put("conservationApplicable", conservationApplicable);
                     reconcile.put("conservationPassed", conservationPassed);
 
-                    String finalStatus = "FINISHED".equals(js.state()) && conservationPassed ? "SUCCESS" : "FAILED";
-                    String finalErr = js.failureCause();
+                    String finalStatus = "FINISHED".equals(js.state()) && conservationPassed && gateError == null ? "SUCCESS" : "FAILED";
+                    String finalErr = gateError != null ? gateError : js.failureCause();
                     if ("FINISHED".equals(js.state()) && !conservationPassed) {
                         finalErr = String.format("守恒对账失败: sourceTotalRead(%d) != sinkTotalWritten(%d) + quarantinedTotal(%d) + filteredTotal(%d)",
                                 totalSourceRead, totalSinkWritten, totalQuarantined, totalFiltered);
@@ -401,12 +449,6 @@ public class EtlPipelineService implements ApplicationRunner {
             }
         }
         return sum;
-    }
-
-    private static String normalizeEngineMode(String engineMode, DagDefinition dag) {
-        String raw = (engineMode != null && !engineMode.isBlank()) ? engineMode : (dag != null ? dag.safeEngineMode() : "AUTO");
-        String upper = raw.toUpperCase(Locale.ROOT);
-        return Set.of("AUTO", "FLINK", "LOCAL").contains(upper) ? upper : "AUTO";
     }
 
     private String toJson(Object obj) {

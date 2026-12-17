@@ -1,7 +1,9 @@
 package com.datacollect.etl;
 
 import com.datacollect.common.BusinessException;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.util.function.Consumer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import crosby.binary.file.BlockInputStream;
 import crosby.binary.osmosis.OsmosisBinaryParser;
@@ -28,10 +30,7 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/**
- * 通用流式文本/ZIP 与空间矢量文件（OSM PBF / GeoJSON）本地试跑预览读取器。
- * 严格按 maxRows 截断流，避免在预运行阶段将 GB 级文件加载进 JVM 堆内存。
- */
+/** 正式读取逐行交付，只有预览传入正数上限。 */
 public final class SpatialPreviewReader {
     private static final GeometryFactory GEOM_FACTORY = new GeometryFactory(new PrecisionModel(), 4326);
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -44,26 +43,26 @@ public final class SpatialPreviewReader {
         }
     }
 
-    public static List<Map<String, Object>> readCsvStream(
+    public static void readCsvStream(
             InputStream rawStream,
             String fileName,
             String delimiterParam,
             boolean hasHeader,
             String columnNamesParam,
             String zipEntryName,
-            String quoteChar,
-            int maxRows) throws IOException {
+            String quoteChar, boolean includeRecordLocator,
+            int maxRows, Consumer<Map<String, Object>> emit) throws IOException {
         String delim = unescapeDelimiter(delimiterParam);
         boolean noQuote = "NONE".equalsIgnoreCase(quoteChar);
         InputStream targetStream = unwrapArchiveStream(rawStream, fileName, zipEntryName);
 
-        List<Map<String, Object>> rows = new ArrayList<>();
+        int count = 0;
         try (BufferedReader br = new BufferedReader(new InputStreamReader(targetStream, StandardCharsets.UTF_8), 65536)) {
             String[] headers = null;
             if (hasHeader) {
                 String headerLine = br.readLine();
                 if (headerLine == null) {
-                    return rows;
+                    return;
                 }
                 headerLine = stripBom(headerLine);
                 headers = splitLine(headerLine, delim, noQuote);
@@ -79,12 +78,10 @@ public final class SpatialPreviewReader {
             }
 
             String line;
-            boolean firstLine = !hasHeader;
+            long lineNumber = 0;
             while ((line = br.readLine()) != null) {
-                if (firstLine) {
-                    line = stripBom(line);
-                    firstLine = false;
-                }
+                lineNumber++;
+                if (lineNumber == 1 && !hasHeader) line = stripBom(line);
                 if (line.isEmpty()) continue;
                 String[] vals = splitLine(line, delim, noQuote);
                 if (headers == null) {
@@ -99,50 +96,45 @@ public final class SpatialPreviewReader {
                     String colName = i < headers.length ? headers[i] : ("c" + i);
                     row.put(colName, i < vals.length ? vals[i] : null);
                 }
-                rows.add(row);
-                if (maxRows > 0 && rows.size() >= maxRows) {
+                // 与 Flink GenericCsvArchiveSource 一致，空行计入行号，表头不计。
+                if (includeRecordLocator) row.put("_record_locator", fileName + ":" + lineNumber);
+                emit.accept(row);
+                if (maxRows > 0 && ++count >= maxRows) {
                     break;
                 }
             }
         }
-        return rows;
     }
 
-    public static List<Map<String, Object>> readSpatialStream(
+    public static void readSpatialStream(
             InputStream rawStream,
             String fileName,
             String formatParam,
             String layerParam,
             String requiredTagKeysParam,
-            int maxRows) throws Exception {
+            int maxRows, Consumer<Map<String, Object>> emit) throws Exception {
         String fmt = detectFormat(formatParam, fileName);
         Set<String> requiredKeys = parseCsvSet(requiredTagKeysParam);
-        int limit = maxRows > 0 ? maxRows : 500;
-        return switch (fmt) {
-            case "OSM_PBF" -> readOsmPbfPreview(rawStream, layerParam, requiredKeys, limit);
-            case "GEOJSON" -> readGeoJsonPreview(rawStream, requiredKeys, limit);
+        switch (fmt) {
+            case "OSM_PBF" -> readOsmPbf(rawStream, layerParam, requiredKeys, maxRows, emit);
+            case "GEOJSON" -> readGeoJson(rawStream, requiredKeys, maxRows, emit);
             default -> throw new BusinessException("本地预览暂不支持该空间格式: " + fmt + "（正式运行请使用 Flink 引擎）");
         };
     }
 
-    private static List<Map<String, Object>> readOsmPbfPreview(
-            InputStream rawStream, String layerParam, Set<String> requiredKeys, int limit) throws IOException {
-        List<Map<String, Object>> rows = new ArrayList<>(Math.min(limit, 512));
+    private static void readOsmPbf(
+            InputStream rawStream, String layerParam, Set<String> requiredKeys, int limit, Consumer<Map<String, Object>> emit) throws IOException {
         WKBWriter wkbWriter = new WKBWriter(2, false);
         boolean acceptPoints = layerParam == null || layerParam.isBlank()
                 || "ALL".equalsIgnoreCase(layerParam) || "points".equalsIgnoreCase(layerParam);
 
         OsmosisBinaryParser parser = new OsmosisBinaryParser();
         parser.setSink(new Sink() {
+            private int count;
             @Override
             public void process(EntityContainer entityContainer) {
                 Entity entity = entityContainer.getEntity();
-                if (!(entity instanceof Node node)) {
-                    if (!rows.isEmpty()) {
-                        throw new LimitReachedException();
-                    }
-                    return;
-                }
+                if (!(entity instanceof Node node)) return;
                 if (!acceptPoints) return;
                 Collection<Tag> tags = node.getTags();
                 if (tags == null || tags.isEmpty()) return;
@@ -170,8 +162,8 @@ public final class SpatialPreviewReader {
                 } catch (Exception e) {
                     row.put("properties_json", "{}");
                 }
-                rows.add(row);
-                if (rows.size() >= limit) {
+                emit.accept(row);
+                if (limit > 0 && ++count >= limit) {
                     throw new LimitReachedException();
                 }
             }
@@ -186,47 +178,57 @@ public final class SpatialPreviewReader {
         } catch (LimitReachedException ignored) {
             // 达到预览上限立即中断流式读取
         }
-        return rows;
     }
 
-    private static List<Map<String, Object>> readGeoJsonPreview(
-            InputStream rawStream, Set<String> requiredKeys, int limit) throws Exception {
-        List<Map<String, Object>> rows = new ArrayList<>();
-        JsonNode root = MAPPER.readTree(rawStream);
-        JsonNode features = root.path("features");
-        if (!features.isArray()) return rows;
+    private static void readGeoJson(
+            InputStream rawStream, Set<String> requiredKeys, int limit, Consumer<Map<String, Object>> emit) throws Exception {
+        int count = 0;
         GeoJsonReader gjReader = new GeoJsonReader(GEOM_FACTORY);
         WKBWriter wkbWriter = new WKBWriter(2, false);
         int idx = 0;
-        for (JsonNode feat : features) {
-            idx++;
-            JsonNode props = feat.path("properties");
-            if (!requiredKeys.isEmpty()) {
-                boolean ok = false;
-                for (String k : requiredKeys) {
-                    if (props.hasNonNull(k) && !props.get(k).asText().isBlank()) {
-                        ok = true;
-                        break;
-                    }
+        try (var parser = MAPPER.createParser(rawStream)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) throw new BusinessException("GeoJSON 根节点应为对象");
+            while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                String name = parser.currentName();
+                parser.nextToken();
+                if (!"features".equals(name)) {
+                    parser.skipChildren();
+                    continue;
                 }
-                if (!ok) continue;
-            }
-            JsonNode geomNode = feat.path("geometry");
-            if (geomNode.isMissingNode() || geomNode.isNull()) continue;
-            Geometry g = gjReader.read(MAPPER.writeValueAsString(geomNode));
-            byte[] wkb = wkbWriter.write(g);
-            String kind = geometryKind(g);
+                if (!parser.isExpectedStartArrayToken()) throw new BusinessException("GeoJSON features 应为数组");
+                while (parser.nextToken() != JsonToken.END_ARRAY) {
+                    JsonNode feat = MAPPER.readTree(parser);
+                    idx++;
+                    JsonNode props = feat.path("properties");
+                    if (!requiredKeys.isEmpty()) {
+                        boolean ok = false;
+                        for (String k : requiredKeys) {
+                            if (props.hasNonNull(k) && !props.get(k).asText().isBlank()) {
+                                ok = true;
+                                break;
+                            }
+                        }
+                        if (!ok) continue;
+                    }
+                    JsonNode geomNode = feat.path("geometry");
+                    if (geomNode.isMissingNode() || geomNode.isNull()) continue;
+                    Geometry g = gjReader.read(MAPPER.writeValueAsString(geomNode));
+                    byte[] wkb = wkbWriter.write(g);
+                    String kind = geometryKind(g);
 
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("fid", feat.hasNonNull("id") ? feat.get("id").asText() : ("feat:" + idx));
-            row.put("layer", kind);
-            row.put("geom_wkb", bytesToHex(wkb));
-            row.put("geom_wkb_bytes", wkb.length);
-            row.put("properties_json", props.isObject() ? MAPPER.writeValueAsString(props) : "{}");
-            rows.add(row);
-            if (rows.size() >= limit) break;
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("fid", feat.hasNonNull("id") ? feat.get("id").asText() : ("feat:" + idx));
+                    row.put("layer", kind);
+                    row.put("geom_wkb", bytesToHex(wkb));
+                    row.put("geom_wkb_bytes", wkb.length);
+                    row.put("properties_json", props.isObject() ? MAPPER.writeValueAsString(props) : "{}");
+                    emit.accept(row);
+                    if (limit > 0 && ++count >= limit) break;
+                }
+                return;
+            }
+            throw new BusinessException("GeoJSON 缺少 features 数组");
         }
-        return rows;
     }
 
     private static InputStream unwrapArchiveStream(InputStream rawStream, String fileName, String zipEntryName) throws IOException {
@@ -257,7 +259,7 @@ public final class SpatialPreviewReader {
         return new BufferedInputStream(rawStream, 65536);
     }
 
-    private static String detectFormat(String formatParam, String fileName) {
+    static String detectFormat(String formatParam, String fileName) {
         if (formatParam != null && !formatParam.isBlank() && !"AUTO".equalsIgnoreCase(formatParam)) {
             return formatParam.toUpperCase(Locale.ROOT);
         }

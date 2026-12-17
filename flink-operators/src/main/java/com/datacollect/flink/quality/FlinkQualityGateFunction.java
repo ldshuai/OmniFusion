@@ -2,164 +2,174 @@ package com.datacollect.flink.quality;
 
 import com.datacollect.flink.GenericRow;
 import com.datacollect.flink.spatial.JtsSpatialFunctions;
+import com.datacollect.flink.spatial.SpatialMatch;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.flink.api.common.accumulators.LongCounter;
-import org.apache.flink.configuration.Configuration;
-import org.apache.flink.streaming.api.functions.ProcessFunction;
-import org.apache.flink.util.Collector;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.api.common.typeutils.TypeSerializer;
+import org.apache.flink.core.memory.DataInputViewStreamWrapper;
+import org.apache.flink.core.memory.DataOutputViewStreamWrapper;
+import org.apache.flink.streaming.api.operators.AbstractStreamOperator;
+import org.apache.flink.streaming.api.operators.BoundedOneInput;
+import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
+import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.util.OutputTag;
 
+import java.io.*;
+import java.nio.file.*;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/**
- * Flink 质量门禁旁路分流算子：合规记录走主流，违规记录带错误码走 SideOutput 隔离流。
- */
-public class FlinkQualityGateFunction extends ProcessFunction<GenericRow, GenericRow> {
-    private static final long serialVersionUID = 1L;
+/** 单个有界门禁汇总全批规则计数。仅 BLOCK 需暂存原始行，判定通过后才回放。 */
+public final class FlinkQualityGateFunction extends AbstractStreamOperator<GenericRow>
+        implements OneInputStreamOperator<GenericRow,GenericRow>, BoundedOneInput {
     public static final OutputTag<GenericRow> QUARANTINE_TAG = new OutputTag<>("quality-quarantine") {};
+    private final String nodeId, json, action;
+    private final double threshold;
+    private transient List<Rule> rules;
+    private transient Path file;
+    private transient DataOutputViewStreamWrapper spool;
+    private transient TypeSerializer<GenericRow> serializer;
+    private long rows, quarantined;
 
-    private final String nodeId;
-    private final String rulesJson;
-    private final String failAction;
-    private final long runInstanceId;
+    public FlinkQualityGateFunction(String nodeId, JsonNode params) {
+        this.nodeId = nodeId;
+        json = params.path("rules").toString();
+        action = params.path("failAction").asText("BLOCK").toUpperCase(Locale.ROOT);
+        threshold = params.path("scoreThreshold").asDouble(95);
+        if (!Set.of("BLOCK","WARN","QUARANTINE").contains(action)) throw new IllegalArgumentException("未知处置动作 " + action);
+    }
 
-    private transient List<RuleSpec> rules;
-    private transient ObjectMapper mapper;
-    private transient LongCounter inCounter;
-    private transient LongCounter outCounter;
-    private transient LongCounter quarantineCounter;
-
-    private static final class RuleSpec {
-        final String columnName;
-        final String ruleType;
-        final Double min;
-        final Double max;
-        final Pattern regex;
-        final Set<String> enumSet;
-
-        RuleSpec(String columnName, String ruleType, Double min, Double max, Pattern regex, Set<String> enumSet) {
-            this.columnName = columnName;
-            this.ruleType = ruleType;
-            this.min = min;
-            this.max = max;
-            this.regex = regex;
-            this.enumSet = enumSet;
+    @Override public void open() throws Exception {
+        super.open();
+        rules = new ArrayList<>();
+        for (var item : new ObjectMapper().readTree(json)) rules.add(new Rule(item));
+        if (rules.isEmpty()) throw new IllegalArgumentException("质量门禁缺少规则");
+        if ("BLOCK".equals(action)) {
+            serializer = TypeInformation.of(GenericRow.class).createSerializer(getExecutionConfig().getSerializerConfig());
+            file = Files.createTempFile("dc-gate-", ".bin");
+            spool = new DataOutputViewStreamWrapper(new BufferedOutputStream(Files.newOutputStream(file)));
         }
     }
 
-    public FlinkQualityGateFunction(String nodeId, String rulesJson, String failAction, long runInstanceId) {
-        this.nodeId = nodeId;
-        this.rulesJson = rulesJson;
-        this.failAction = failAction != null ? failAction.toUpperCase(Locale.ROOT) : "QUARANTINE";
-        this.runInstanceId = runInstanceId;
-    }
-
-    @Override
-    public void open(Configuration parameters) throws Exception {
-        this.mapper = new ObjectMapper();
-        this.inCounter = getRuntimeContext().getLongCounter("node." + nodeId + ".in");
-        this.outCounter = getRuntimeContext().getLongCounter("node." + nodeId + ".out");
-        this.quarantineCounter = getRuntimeContext().getLongCounter("node." + nodeId + ".quarantined");
-        this.rules = new ArrayList<>();
-        if (rulesJson != null && !rulesJson.isBlank()) {
-            JsonNode arr = mapper.readTree(rulesJson);
-            if (arr.isArray()) {
-                for (JsonNode n : arr) {
-                    String col = n.path("columnName").asText("");
-                    String rt = n.path("ruleType").asText("").toUpperCase(Locale.ROOT);
-                    Double min = n.hasNonNull("min") ? n.get("min").asDouble() : null;
-                    Double max = n.hasNonNull("max") ? n.get("max").asDouble() : null;
-                    Pattern regex = n.hasNonNull("pattern") ? Pattern.compile(n.get("pattern").asText()) : null;
-                    Set<String> enums = new HashSet<>();
-                    if (n.has("values") && n.get("values").isArray()) {
-                        for (JsonNode v : n.get("values")) enums.add(v.asText());
-                    }
-                    if (!col.isBlank() && !rt.isBlank()) {
-                        rules.add(new RuleSpec(col, rt, min, max, regex, enums));
-                    }
-                }
+    @Override public void processElement(StreamRecord<GenericRow> record) throws Exception {
+        rows++;
+        GenericRow row = record.getValue();
+        boolean bad = false;
+        for (var rule : rules) {
+            if (!row.getFields().containsKey(rule.column)) throw new IllegalArgumentException("质量规则缺少字段 " + rule.column);
+            if (!rule.accept(row.get(rule.column))) {
+                rule.errors++;
+                bad = true;
             }
         }
+        if (spool != null) serializer.serialize(row, spool);
+        else if (bad && "QUARANTINE".equals(action)) {
+            quarantined++;
+            output.collect(QUARANTINE_TAG, record);
+        } else output.collect(record);
     }
 
-    @Override
-    public void processElement(GenericRow row, Context ctx, Collector<GenericRow> out) throws Exception {
-        inCounter.add(1L);
-        List<String> errors = new ArrayList<>();
-        for (RuleSpec r : rules) {
-            Object v = row.get(r.columnName);
-            switch (r.ruleType) {
-                case "NOT_NULL" -> {
-                    if (v == null || v.toString().trim().isEmpty()) {
-                        errors.add("NOT_NULL:" + r.columnName);
-                    }
+    private void count(String metric, long value) {
+        getRuntimeContext().getLongCounter("node." + nodeId + "." + metric).add(value);
+    }
+
+    @Override public void endInput() throws Exception {
+        var result = evaluate(rules, rows, threshold);
+        count("in", rows);
+        count("quarantined", quarantined);
+        count("score100", Math.round(result.score * 100));
+        count("failed", result.passed ? 0 : 1);
+        count("critical", result.critical ? 1 : 0);
+        if (spool != null) {
+            spool.close();
+            spool = null;
+            if (!result.passed) {
+                // 抛出异常终止整个图，防止空输入聚合等下游算子继续产生结果。
+                throw new IllegalStateException(String.format(Locale.ROOT,
+                        "质量门禁阻断 [%s] 输入 %d 行，综合评分 %.2f，阈值 %.2f，%s，BLOCK 放行 0 行，隔离 0 行",
+                        nodeId, rows, result.score, threshold, result.critical ? "严重规则未通过" : "评分低于阈值"));
+            }
+            try (var input = new DataInputViewStreamWrapper(new BufferedInputStream(Files.newInputStream(file)))) {
+                for (long i=0; i<rows; i++) output.collect(new StreamRecord<>(serializer.deserialize(input)));
+            }
+        }
+        count("out", rows - quarantined);
+    }
+
+    @Override public void close() throws Exception {
+        try {
+            if (spool != null) spool.close();
+        } finally {
+            try { if (file != null) Files.deleteIfExists(file); }
+            finally { super.close(); }
+        }
+    }
+
+    record Result(double score, boolean passed, boolean critical) {}
+    static Result evaluate(List<Rule> rules, long rows, double threshold) {
+        double weighted = 0, weights = 0;
+        boolean critical = false;
+        for (Rule rule : rules) {
+            double rate = rows == 0 ? 100 : (10000 - Math.round(10000.0 * rule.errors / rows)) / 100.0;
+            weighted += rate * rule.weight;
+            weights += rule.weight;
+            if (rule.critical && rate / 100 < rule.mostly) critical = true;
+        }
+        if (!(weights > 0)) throw new IllegalArgumentException("规则总权重必须大于零");
+        double score = Math.round(weighted / weights * 100) / 100.0;
+        return new Result(score, !critical && score >= threshold, critical);
+    }
+
+    static final class Rule {
+        final String column, type;
+        final double weight, mostly;
+        final boolean critical, ignoreNull, inclusive, allowWhitespace;
+        final double min, max;
+        final Pattern regex;
+        final Set<String> values = new HashSet<>();
+        long errors;
+
+        Rule(JsonNode item) {
+            column = item.path("columnName").asText();
+            type = item.path("ruleType").asText();
+            weight = item.path("weight").asDouble(10);
+            mostly = item.path("mostly").asDouble(1);
+            critical = "CRITICAL".equalsIgnoreCase(item.path("severity").asText());
+            var cfg = item.path("config");
+            ignoreNull = cfg.path("ignoreNull").asBoolean(false);
+            allowWhitespace = cfg.path("allowWhitespace").asBoolean(false);
+            inclusive = cfg.path("inclusive").asBoolean(true);
+            boolean length = "LENGTH_RANGE".equals(type);
+            min = cfg.path(length ? "minLen" : "min").asDouble(Double.NEGATIVE_INFINITY);
+            max = cfg.path(length ? "maxLen" : "max").asDouble(Double.POSITIVE_INFINITY);
+            regex = Set.of("REGEX","EMAIL").contains(type) ? Pattern.compile(cfg.path("pattern").asText(".*")) : null;
+            var options = cfg.path("values");
+            if (options.isArray()) options.forEach(v -> values.add(v.asText().trim()));
+            else for (String s : options.asText().split(",")) values.add(s.trim());
+            values.remove("");
+            if (!Set.of("NOT_NULL","RANGE","LENGTH_RANGE","EMAIL","REGEX","ENUM_SET","GEOM_VALID").contains(type))
+                throw new IllegalArgumentException("门禁不支持规则 " + type);
+        }
+
+        boolean accept(Object raw) {
+            if ("NOT_NULL".equals(type)) return raw != null && (allowWhitespace || !raw.toString().trim().isEmpty());
+            if (raw == null) return ignoreNull;
+            String text = raw.toString();
+            return switch (type) {
+                case "EMAIL", "REGEX" -> text.trim().isEmpty() ? ignoreNull : regex.matcher(text).find();
+                case "GEOM_VALID" -> JtsSpatialFunctions.validateAndFix(SpatialMatch.toWkb(raw),false).valid();
+                case "ENUM_SET" -> values.contains(text.trim());
+                case "LENGTH_RANGE" -> {
+                    int length = text.codePointCount(0,text.length());
+                    yield length >= min && length <= max;
                 }
                 case "RANGE" -> {
-                    Double num = toDouble(v);
-                    if (num == null || (r.min != null && num < r.min) || (r.max != null && num > r.max)) {
-                        errors.add("RANGE:" + r.columnName);
-                    }
+                    double value = Double.parseDouble(text);
+                    yield inclusive ? value >= min && value <= max : value > min && value < max;
                 }
-                case "REGEX" -> {
-                    if (v == null || r.regex == null || !r.regex.matcher(v.toString()).matches()) {
-                        errors.add("REGEX:" + r.columnName);
-                    }
-                }
-                case "ENUM_SET" -> {
-                    if (v == null || !r.enumSet.contains(v.toString())) {
-                        errors.add("ENUM_SET:" + r.columnName);
-                    }
-                }
-                case "GEOM_VALID" -> {
-                    byte[] wkb = v instanceof byte[] b ? b : (v instanceof String s ? JtsSpatialFunctions.hexToBytes(s) : null);
-                    var res = JtsSpatialFunctions.validateAndFix(wkb, false);
-                    if (!res.valid()) {
-                        errors.add("GEOM_VALID:" + r.columnName);
-                    }
-                }
-                default -> {
-                    // ignore unknown rule types
-                }
-            }
+                default -> throw new IllegalArgumentException(type);
+            };
         }
-
-        if (errors.isEmpty() || "WARN".equals(failAction)) {
-            out.collect(row);
-            outCounter.add(1L);
-        } else {
-            quarantineCounter.add(1L);
-            Map<String, Object> rawClean = new LinkedHashMap<>();
-            for (var e : row.getFields().entrySet()) {
-                if (!(e.getValue() instanceof byte[])) rawClean.put(e.getKey(), e.getValue());
-            }
-            GenericRow qRow = new GenericRow()
-                    .put("run_instance_id", runInstanceId > 0 ? runInstanceId : null)
-                    .put("source_type", strOrDefault(row.get("source_type"), "unknown"))
-                    .put("source_id", row.get("source_id") != null ? row.get("source_id").toString()
-                            : (row.get("fid") != null ? row.get("fid").toString() : null))
-                    .put("record_locator", row.get("_record_locator") != null ? row.get("_record_locator").toString()
-                            : (row.get("fid") != null ? row.get("fid").toString() : null))
-                    .put("raw_name", row.get("name") != null ? row.get("name").toString()
-                            : (row.get("primary_name") != null ? row.get("primary_name").toString() : null))
-                    .put("error_codes", String.join(",", errors))
-                    .put("raw_payload", mapper.writeValueAsString(rawClean));
-            ctx.output(QUARANTINE_TAG, qRow);
-        }
-    }
-
-    private static Double toDouble(Object v) {
-        if (v == null) return null;
-        if (v instanceof Number n) return n.doubleValue();
-        try {
-            return Double.parseDouble(v.toString().trim());
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static String strOrDefault(Object v, String def) {
-        return v == null || v.toString().isBlank() ? def : v.toString();
     }
 }

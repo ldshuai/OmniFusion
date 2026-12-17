@@ -31,9 +31,10 @@
             size="small"
             style="width: 138px"
             aria-label="执行引擎"
+            :disabled="running"
             @change="dirty = true"
           >
-            <a-select-option value="AUTO">自动路由 (AUTO)</a-select-option>
+            <a-select-option value="AUTO">自动路由</a-select-option>
             <a-select-option value="FLINK">Flink 批引擎</a-select-option>
             <a-select-option value="LOCAL">本地轻量引擎</a-select-option>
           </a-select>
@@ -54,7 +55,7 @@
 
         <!-- 实时流主动作 -->
         <template v-else-if="mode === 'realtime'">
-          <a-button size="small" @click="rtTestOpen = true">
+          <a-button size="small" @click="openRtTest">
             <template #icon><ExperimentOutlined /></template>
             试跑调试
           </a-button>
@@ -260,6 +261,7 @@
           <div class="palette-body">
             <!-- ETL / Realtime 分组算子 -->
             <template v-if="mode !== 'spider'">
+              <p v-if="opKeyword.trim() && !filteredOperatorGroups.length" class="palette-empty" role="status">未找到匹配的算子，请换个名称搜索。</p>
               <a-collapse v-model:activeKey="activeCats" ghost size="small">
                 <a-collapse-panel
                   v-for="grp in filteredOperatorGroups"
@@ -271,6 +273,10 @@
                       v-for="op in grp.operators"
                       :key="op.operatorKey"
                       class="op-item"
+                      role="button"
+                      tabindex="0"
+                      @keydown.enter.prevent="pickOpFromPalette(op)"
+                      @keydown.space.prevent="pickOpFromPalette(op)"
                       draggable="true"
                       @dragstart="onDragStart($event, op)"
                       @click="pickOpFromPalette(op)"
@@ -362,6 +368,12 @@
                 <div><span class="inspector-category">{{ inspectorCategory }}</span><h2>{{ inspectorTitle }}</h2></div>
               </div>
               <p class="inspector-description">{{ inspectorDescription }}</p>
+              <div v-if="mode === 'etl' && selectedOpDef?.supportedEngines?.length" class="operator-engines">
+                <span>通用引擎</span>
+                <strong>{{ selectedOpDef.supportedEngines.join(' / ') }}</strong>
+                <span v-if="selectedOpDef.operatorKey === 'spatial_join'">本地可采样预览</span>
+                <span v-else-if="!selectedOpDef.supportsPreview" class="formal-only">仅正式运行</span>
+              </div>
               <div v-if="selectedNode" class="inspector-ports">
                 <span><span class="port-dot" aria-hidden="true" />上游 <b>{{ nodeConnections.upstream.length }}</b></span>
                 <span><span class="port-dot output" aria-hidden="true" />下游 <b>{{ nodeConnections.downstream.length }}</b></span>
@@ -369,6 +381,12 @@
               </div>
             </section>
 
+            <div v-if="mode === 'realtime' && selectedStreamStats" class="stream-inspection tabular-num">
+              <b>{{ selectedStreamStats.scope }}</b>
+              <span>输入 {{ selectedStreamStats.inRows }}</span><span>输出 {{ selectedStreamStats.outRows }}</span>
+              <span>异常 {{ selectedStreamStats.errorCount }}</span>
+              <p v-if="selectedStreamStats.error">最近错误 · {{ selectedStreamStats.error }}</p>
+            </div>
             <section v-if="selectedNode" class="parameter-section node-basics">
               <div class="parameter-section-heading"><span>基本信息</span><span class="parameter-optional">画布显示名称</span></div>
               <a-form layout="vertical">
@@ -384,8 +402,10 @@
               :key="selectedNode.id"
               :node="selectedNode"
               :definition="selectedOpDef"
+              :field-errors="validationErrors.filter(e => e.nodeId === selectedNode?.id)"
               :datasources="datasources"
               :files="fileResources"
+              :resources="registeredResources"
               @change="dirty = true"
               @stream-select="onStreamDsSelect"
             />
@@ -463,6 +483,9 @@
                   </a-form-item>
                   <a-form-item label="批量遍历变量(可选)" name="iterateVar"><a-input v-model:value="selectedNode.data.params.iterateVar" placeholder="如 titles，SQL 中可用 {{item}}" @change="dirty = true" /></a-form-item>
                   <a-form-item label="SQL 语句" name="sql"><a-textarea v-model:value="selectedNode.data.params.sql" :auto-size="{ minRows: 7, maxRows: 18 }" class="parameter-code" spellcheck="false" @change="dirty = true" /></a-form-item>
+                  <a-form-item label="查询结果变量" name="resultVar" :extra="sqlResultHint">
+                    <a-input v-model:value="selectedNode.data.params.resultVar" placeholder="例如 rows" allow-clear @change="dirty = true" />
+                  </a-form-item>
                 </template>
 
                 <template v-else-if="selectedNode.data.type === 'OSS_OUTPUT'">
@@ -474,7 +497,20 @@
                   </a-form-item>
                   <a-form-item label="存储桶" name="bucket" extra="填写目标对象存储中已有的存储桶名称。"><a-input v-model:value="selectedNode.data.params.bucket" placeholder="datacollect-files" @change="dirty = true" /></a-form-item>
                   <a-form-item label="对象路径 (Object Key)" name="objectKey"><a-input v-model:value="selectedNode.data.params.objectKey" placeholder="spider/page_{{page}}.html" @change="dirty = true" /></a-form-item>
-                  <a-form-item label="内容模板" v-if="selectedNode.data.params.action !== 'DELETE'" name="content"><a-textarea v-model:value="selectedNode.data.params.content" :rows="3" @change="dirty = true" /></a-form-item>
+                  <template v-if="selectedNode.data.params.action !== 'DELETE'">
+                    <a-form-item label="上传内容" name="contentMode" :extra="rawUpload
+                      ? '原样保存最近一次 HTTP 请求的响应正文，适用于图片、压缩包等附件。'
+                      : '将模板中的变量替换后，以 UTF-8 文本上传。'">
+                      <a-radio-group :value="rawUpload ? 'RAW' : 'TEMPLATE'" aria-label="上传内容" button-style="solid"
+                        @change="selectedNode.data.params.contentMode = $event.target.value; dirty = true">
+                        <a-radio-button value="TEMPLATE">文本模板</a-radio-button>
+                        <a-radio-button value="RAW">原始响应</a-radio-button>
+                      </a-radio-group>
+                    </a-form-item>
+                    <a-form-item v-if="!rawUpload" label="内容模板" name="content">
+                      <a-textarea v-model:value="selectedNode.data.params.content" :rows="3" placeholder="{{last_response}}" @change="dirty = true" />
+                    </a-form-item>
+                  </template>
                 </template>
 
                 <template v-else-if="selectedNode.data.type === 'SUB_FLOW'">
@@ -519,8 +555,8 @@
               <div v-for="direction in (['upstream', 'downstream'] as const)" :key="direction" class="connection-group">
                 <h3>{{ direction === 'upstream' ? '上游输入' : '下游输出' }}</h3>
                 <p v-if="!nodeConnections[direction].length">{{ direction === 'upstream' ? '暂无上游连接' : '暂无下游连接' }}</p>
-                <button v-for="connection in nodeConnections[direction]" :key="connection.edgeId" type="button" class="connection-node" @click="focusNode(connection.id)">
-                  <span>{{ connection.label }}</span><span v-if="connection.branch" class="connection-branch">{{ connection.branch }}</span><RightOutlined aria-hidden="true" />
+                <button v-for="(connection, index) in nodeConnections[direction]" :key="connection.edgeId" type="button" class="connection-node" @click="focusNode(connection.id)">
+                  <span><b v-if="mode === 'etl' && direction === 'upstream' && selectedOpDef?.inPorts === 2 && index < 2" class="input-side">{{ index === 0 ? '左输入' : '右输入' }}</b>{{ connection.label }}</span><span v-if="connection.branch" class="connection-branch">{{ connection.branch }}</span><RightOutlined aria-hidden="true" />
                 </button>
               </div>
             </details>
@@ -542,13 +578,6 @@
                 size="small"
                 :options="drawerTabOptions"
               />
-              <span v-if="drawerTab === 'preview' && activePreviewNode && mode !== 'spider'" class="preview-summary-pill tabular-num">
-                当前节点：<b>{{ activePreviewNode.nodeLabel }}</b>
-                <span class="preview-sep">·</span>
-                入 {{ activePreviewNode.inRows }} / 出 {{ activePreviewNode.outRows }} 行
-                <span class="preview-sep">·</span>
-                {{ activePreviewNode.durationMs }} ms
-              </span>
             </a-space>
             <a-space :size="4">
               <a-tooltip :title="drawerHeight > 260 ? '恢复默认高度' : '展开更高视图'">
@@ -570,15 +599,51 @@
           </div>
 
           <div class="drawer-content">
+            <div v-if="routeReason && drawerTab === 'validate'" class="route-summary" role="status">
+              <strong v-if="effectiveEngine">{{ engineMode === 'AUTO' ? '自动选择' : '指定引擎' }} · {{ effectiveEngine }}</strong>
+              <strong v-else>引擎不兼容</strong>
+              <span>{{ routeReason }}</span>
+              <span v-if="blueGreenContext && Object.keys(blueGreenContext).length">
+                已保留蓝绿配置{{ blueGreenContext.esAlias ? '，发布别名 ' + blueGreenContext.esAlias : '' }}
+              </span>
+              <span v-if="validationPassed" :class="{ 'formal-only': previewErrors.length }">
+                {{ previewErrors.length ? '可正式运行 · 无法预运行' : '可正式运行 · 可本地预运行' }}
+              </span>
+            </div>
             <!-- Tab: 节点数据预览 -->
             <template v-if="drawerTab === 'preview'">
               <template v-if="mode !== 'spider'">
+                <div v-if="etlFeedback" class="run-feedback" :class="etlFeedback.level" role="status">{{ etlFeedback.text }}</div>
                 <div v-if="activePreviewNode">
-                  <div v-if="activePreviewNode.error" class="preview-error-strip">
+                  <div class="node-counts tabular-num" role="status" aria-atomic="true">
+                    <b>{{ activePreviewNode.nodeLabel }}</b>
+                    <template v-if="nodeMetrics.leftRows != null">
+                      <strong>{{ nodeMetrics.joinType }}{{ nodeMetrics.oneToOne ? ' 一对一' : '' }}</strong>
+                      <span>左侧采样 {{ nodeMetrics.leftRows }} 行，右侧采样 {{ nodeMetrics.rightRows }} 行（每侧最多 {{ nodeMetrics.sampleLimit }} 行）</span>
+                      <span>输出 {{ activePreviewNode.outRows }} 行</span>
+                    </template>
+                    <template v-else-if="nodeMetrics.score != null">
+                      <span>评分 <strong :class="{ 'gate-alert': !nodeMetrics.passed }">{{ nodeMetrics.score.toFixed(2) }}</strong> / 阈值 {{ nodeMetrics.threshold }}</span>
+                      <span :class="{ 'gate-alert': !nodeMetrics.passed }">{{ gateOutcome }}</span>
+                      <span v-if="nodeMetrics.critical">严重规则未通过</span>
+                      <span>放行 {{ activePreviewNode.outRows.toLocaleString() }} 行</span>
+                      <span>隔离 {{ nodeMetrics.quarantined.toLocaleString() }} 行</span>
+                    </template>
+                    <template v-else>
+                      <span>输入 {{ activePreviewNode.inRows?.toLocaleString() }} 行</span>
+                      <span>输出 {{ activePreviewNode.outRows?.toLocaleString() }} 行</span>
+                    </template>
+                    <span>{{ activePreviewNode.durationMs }} ms</span>
+                  </div>
+                  <div v-if="activePreviewNode.error && !etlFeedback?.nodeId" class="preview-error-strip">
                     <ExclamationCircleOutlined />
                     <span>错误：{{ activePreviewNode.error }}</span>
                   </div>
+                  <p v-if="mode === 'realtime' && !activePreviewNode.outRows && !activePreviewNode.error" class="stream-empty">
+                    {{ activePreviewNode.status === 'SKIPPED' ? '本次试跑没有记录到达该节点。' : '该节点未输出记录，请核对样例和处理条件。' }}
+                  </p>
                   <a-table
+                    v-else-if="!activePreviewNode.error || activePreviewNode.outRows"
                     :dataSource="activePreviewNode.previewRows"
                     :columns="previewColumns"
                     size="small"
@@ -587,7 +652,7 @@
                   />
                 </div>
                 <a-empty
-                  v-else
+                  v-else-if="!etlFeedback"
                   :description="mode === 'etl' ? '点击顶部「预运行」后，选中画布任意节点查看数据输出' : '点击顶部「试跑调试」执行本地试跑后，选中画布任意节点查看该步数据变化'"
                   :imageStyle="{ height: '38px' }"
                   style="margin-top: 24px"
@@ -601,21 +666,23 @@
 
             <!-- Tab: 参数检查 -->
             <template v-else-if="drawerTab === 'validate'">
-              <a-alert v-if="validationPassed" type="success" show-icon message="参数与 DAG 拓扑检查全部通过！" />
-              <div v-else-if="validationErrors.length" class="validation-list">
+              <a-alert v-if="validationPassed && !routeReason" type="success" show-icon message="参数与 DAG 拓扑检查全部通过！" />
+              <div v-else-if="validationErrors.length || previewErrors.length" class="validation-list">
                 <button
-                  v-for="(item, idx) in validationErrors"
+                  v-for="(item, idx) in validationErrors.length ? validationErrors : previewErrors"
                   :key="idx"
                   type="button"
                   class="validation-item"
+                  :disabled="!item.nodeId"
+                  :class="{ 'preview-only': validationPassed }"
                   @click="focusNode(item.nodeId)"
                 >
-                  <span class="dc-badge tone-rose">{{ item.nodeLabel || '图结构' }}</span>
+                  <span class="dc-badge" :class="validationPassed ? 'tone-amber' : 'tone-rose'">{{ item.nodeLabel || '图结构' }}</span>
                   <span class="validation-msg">{{ item.message }}</span>
-                  <RightOutlined class="validation-arrow" aria-hidden="true" />
+                  <RightOutlined v-if="item.nodeId" class="validation-arrow" aria-hidden="true" />
                 </button>
               </div>
-              <a-empty v-else description="点击左侧校验图标执行参数与环路检查" :imageStyle="{ height: '38px' }" style="margin-top: 24px" />
+              <a-empty v-else-if="!validationPassed" description="点击左侧校验图标执行参数与环路检查" :imageStyle="{ height: '38px' }" style="margin-top: 24px" />
             </template>
 
             <!-- Tab: 运行日志 / 实时监控 -->
@@ -685,16 +752,19 @@
 
     <!-- ==================== 实时流试跑调试弹窗 ==================== -->
     <a-modal v-model:open="rtTestOpen" title="实时流试跑与推流调试" :footer="null" width="600px">
-      <a-form layout="vertical">
-        <a-form-item label="样例 JSON 消息（支持测试过滤、扁平化、脱敏、加密及动态加列）">
-          <a-textarea v-model:value="simJson" :rows="7" style="font-family: var(--font-mono)" />
+      <a-form layout="vertical" @submit.prevent>
+        <a-form-item label="消息入口" html-for="rt-source" :extra="simSource ? '只沿此入口的下游连线试跑，不写入目标端。' : '请先添加或选择一个实时来源。'">
+          <a-select id="rt-source" v-model:value="simSourceId" placeholder="选择本次试跑的来源" :options="sourceOptions" />
+        </a-form-item>
+        <a-form-item label="样例消息（JSON 对象）" html-for="rt-sample" :validate-status="simError ? 'error' : undefined" :help="simError">
+          <a-textarea id="rt-sample" v-model:value="simJson" :rows="7" style="font-family: var(--font-mono)" @change="simError = ''" />
         </a-form-item>
       </a-form>
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px">
-        <a-button @click="sendToRealKafka" :loading="simLoading">推送至真实 Kafka Topic</a-button>
+      <div class="rt-debug-actions">
+        <a-button v-if="simSource?.data.operatorKey === 'rt_kafka_source'" :disabled="simLoading" @click="sendToRealKafka">发送到真实 Kafka 主题</a-button>
         <a-space>
-          <a-button @click="rtTestOpen = false">取消</a-button>
-          <a-button type="primary" @click="runRtLocalTrace" :loading="simLoading">本地逐节点试跑预览</a-button>
+          <a-button :disabled="simLoading" @click="rtTestOpen = false">取消</a-button>
+          <a-button type="primary" :disabled="!simSource" @click="runRtLocalTrace" :loading="simLoading">本地试跑</a-button>
         </a-space>
       </div>
     </a-modal>
@@ -716,13 +786,13 @@
       <a-table :dataSource="instanceLogs" :columns="logCols" rowKey="id" size="small" :pagination="false">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
-            <span class="glow-pill" :class="record.status === 'SUCCESS' ? 'ok' : 'danger'">
+            <span class="glow-pill" :class="record.status === 'SUCCESS' ? 'ok' : record.status === 'RUNNING' ? 'info' : 'danger'">
               <span class="dot" />
               {{ record.status }}
             </span>
           </template>
           <template v-else-if="column.key === 'log_text'">
-            <pre class="node-log-pre">{{ record.log_text || '—' }}</pre>
+            <NodeLogDetail :error="record.error_detail" :log="record.log_text" />
           </template>
         </template>
       </a-table>
@@ -731,6 +801,8 @@
 </template>
 
 <script setup lang="ts">
+import NodeLogDetail from '../components/pipeline/NodeLogDetail.vue'
+import { etlResult } from '../components/pipeline/etlResult'
 import { ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow, MarkerType, Position, type Node, type Edge, type Connection } from '@vue-flow/core'
@@ -810,6 +882,9 @@ const zoomPercent = computed(() => Math.round((viewport.value?.zoom || 1) * 100)
 
 const taskName = ref('加载中...')
 const taskDesc = ref('')
+const etlVersion = ref('1.0')
+const jobMode = ref<string>()
+const blueGreenContext = ref<Record<string, unknown>>()
 const engineMode = ref<'AUTO' | 'FLINK' | 'LOCAL'>('AUTO')
 const dirty = ref(false)
 const saving = ref(false)
@@ -844,6 +919,7 @@ const varJsonStr = ref('{}')
 const operatorGroups = ref<any[]>([])
 const datasources = ref<any[]>([])
 const fileResources = ref<any[]>([])
+const registeredResources = ref<any[]>([])
 const spiderFlowList = ref<any[]>([])
 
 const spiderNodeTypes = [
@@ -879,7 +955,11 @@ const onStreamDsSelect = (type: string, nodeData: any) => {
 }
 
 // Run / preview / validation / logs
+const etlFeedback = ref<ReturnType<typeof etlResult>>()
 const runResultsMap = reactive<Record<string, any>>({})
+const effectiveEngine = ref('')
+const routeReason = ref('')
+const previewErrors = ref<{ nodeId: string, nodeLabel: string, message: string }[]>([])
 const validationPassed = ref(false)
 const validationErrors = ref<any[]>([])
 const instances = ref<any[]>([])
@@ -891,7 +971,30 @@ const rtStatus = ref('STOPPED')
 const rtMetrics = ref<any>({ inCount: 0, outCount: 0, errCount: 0, recentLogs: [] })
 const rtTestOpen = ref(false)
 const simLoading = ref(false)
+const simSourceId = ref<string>()
+const simError = ref('')
+const rtSources = computed(() => vfNodes.value.filter(n => n.data.operatorKey?.endsWith('_source')))
+const sourceOptions = computed(() => rtSources.value.map(n => ({
+  value: n.id, label: n.data.label + ' · ' + (n.data.params.topic || n.data.params.queue || n.id)
+})))
+const simSource = computed(() => rtSources.value.find(n => n.id === simSourceId.value))
+const openRtTest = () => {
+  const selected = rtSources.value.find(n => n.id === selectedNodeId.value)
+  simSourceId.value = selected?.id ?? (rtSources.value.length === 1 ? rtSources.value[0].id : undefined)
+  simError.value = ''
+  rtTestOpen.value = true
+}
+const checkSample = () => {
+  try {
+    const sample = JSON.parse(simJson.value)
+    if (sample && typeof sample === 'object' && !Array.isArray(sample)) return true
+  } catch { /* 留在弹窗内修正 */ }
+  simError.value = '请输入一个 JSON 对象，例如 {"v": 7}。'
+  document.getElementById('rt-sample')?.focus()
+  return false
+}
 const simJson = ref(JSON.stringify({
+  v: 7,
   device: 'sensor-01',
   phone: '13812345678',
   status: 'OK',
@@ -928,7 +1031,7 @@ const drawerTabOptions = computed(() => {
   }
   return [
     { label: '节点数据预览', value: 'preview' },
-    { label: `参数检查 (${validationErrors.value.length})`, value: 'validate' },
+    { label: `参数检查 (${validationErrors.value.length || previewErrors.value.length})`, value: 'validate' },
     { label: mode.value === 'realtime' ? '实时监控与日志' : '运行实例与日志', value: 'logs' }
   ]
 })
@@ -973,7 +1076,46 @@ const filteredSpiderNodes = computed(() => {
 
 const selectedNode = computed(() => (selectedNodeId.value ? vfNodes.value.find((n) => n.id === selectedNodeId.value) || null : null))
 const selectedEdge = computed(() => (selectedEdgeId.value ? vfEdges.value.find((e) => e.id === selectedEdgeId.value) || null : null))
-const selectedOpDef = computed(() => (selectedNode.value && mode.value !== 'spider' ? operatorIndex.value[selectedNode.value.data.operatorKey] : null))
+const selectedOpDef = computed(() => {
+  const op = selectedNode.value && mode.value !== 'spider' ? operatorIndex.value[selectedNode.value.data.operatorKey] : null
+  if (mode.value === 'realtime' && op?.operatorKey === 'clean_add_col') {
+    const expression = selectedNode.value?.data.params.valueMode === 'EXPRESSION'
+    return { ...op, paramSchema: op.paramSchema.map((field: any) =>
+      expression && field.name === 'expr' ? { ...field, label: '数值表达式', placeholder: '例如 metrics.temp * 1.8 + 32' } : field) }
+  }
+  if (op?.operatorKey === 'quality_gate') {
+    const params = selectedNode.value?.data.params || {}
+    const source = params.planId ? '优先执行方案，忽略内联规则。' : '可选择已有方案或填写内联规则。'
+    const hint = params.failAction === 'QUARANTINE' ? '逐行隔离异常数据。留空隔离目标时仅统计，不写库。'
+      : params.failAction === 'WARN' ? '未达标时记录告警，全部放行。' : '未达标时整批阻断，等于阈值可通过。'
+    return { ...op, description: source + hint, paramSchema: op.paramSchema.filter((field: any) =>
+      !field.name.startsWith('quarantine') || params.failAction === 'QUARANTINE') }
+  }
+  if (op?.operatorKey === 'spatial_join') {
+    return { ...op, description: '预运行左右各取最多 500 行。正式运行由 Flink 执行，未匹配的一侧以空值补齐。' }
+  }
+  if (op?.operatorKey === 'pivot' && engineMode.value === 'FLINK') {
+    return { ...op, paramSchema: op.paramSchema.map((field: any) =>
+      field.name === 'pivotValues' ? { ...field, required: true } : field) }
+  }
+  if (op?.operatorKey !== 'es_output') return op
+  const staged = jobMode.value === 'STAGED_ZERO_CODE' || !!Object.keys(blueGreenContext.value || {}).length
+    || vfNodes.value.some(n => n.data.operatorKey === 'pg_sql_script')
+  const hidden = new Set(['aliasName'])
+  if (!staged) {
+    hidden.add('recreateIndex')
+    hidden.add('refreshIntervalAfter')
+    if (engineMode.value === 'LOCAL') hidden.add('indexSettingsJson')
+  }
+  // 旧配置仍可见，便于用户清除不适用的参数。
+  const params = selectedNode.value?.data.params || {}
+  return {
+    ...op,
+    description: staged ? op.description : '按文档 ID 分批写入索引。重建与刷新设置仅适用于分阶段流程。',
+    paramSchema: op.paramSchema.filter((f: any) => !hidden.has(f.name) || params[f.name])
+      .map((f: any) => hidden.has(f.name) ? { ...f, label: f.label + '（当前模式不支持，请清除）' } : f)
+  }
+})
 
 const spiderDescriptions: Record<string, string> = {
   START: '流程的执行入口，从这里连接并组织采集步骤。',
@@ -995,6 +1137,13 @@ const inspectorDescription = computed(() => selectedEdge.value ? '设置循环�
   : selectedOpDef.value?.description || '配置当前节点的执行参数。')
 const inspectorIcon = computed(() => selectedEdge.value ? BranchesOutlined : mode.value === 'spider' ? ApiOutlined
   : selectedOpDef.value?.category === 'IO' || selectedOpDef.value?.category === 'RT_SOURCE' ? DatabaseOutlined : SlidersOutlined)
+const rawUpload = computed(() => selectedNode.value?.data.params?.contentMode === 'RAW')
+const sqlResultHint = computed(() => {
+  const name = selectedNode.value?.data.params?.resultVar?.trim()
+  return name
+    ? `列表循环的“待遍历列表变量”填 ${name}。查询为空时循环 0 次。写入语句仅统计影响行数。`
+    : '留空只统计行数。填写变量名后，列表循环可逐条读取查询结果。'
+})
 const spiderSectionTitle = computed(() => ({ CRAWL: '采集配置', LOOP: '循环规则', SQL: '数据库执行', OSS_OUTPUT: '存储配置', SUB_FLOW: '子流程引用', VARIABLE: '流程变量', OUTPUT: '结果配置' }[selectedNode.value?.data.type] || '执行设置'))
 const nodeConnections = computed(() => {
   const id = selectedNode.value?.id
@@ -1054,6 +1203,29 @@ const activePreviewNode = computed(() => {
   return keys.length > 0 ? runResultsMap[keys[keys.length - 1]] : null
 })
 
+const selectedStreamStats = computed(() => selectedNode.value?.data.streamStats)
+watch([rtMetrics, drawerTab, () => Object.values(runResultsMap), () => vfNodes.value.map(n => n.id)], () => {
+  if (mode.value !== 'realtime') return
+  for (const node of vfNodes.value) {
+    const preview = drawerTab.value === 'preview' && runResultsMap[node.id]
+    node.data.streamStats = preview ? { ...preview, scope: '试跑' }
+      : rtMetrics.value.nodes?.[node.id] ? { ...rtMetrics.value.nodes[node.id], scope: rtStatus.value === 'RUNNING' ? '运行' : '上次' } : null
+  }
+  const stats = new Map(vfNodes.value.map(node => [node.id, node.data.streamStats]))
+  for (const edge of vfEdges.value) {
+    const target = stats.get(edge.target)
+    edge.data.status = stats.get(edge.source)?.outRows && target?.inRows
+      ? target.errorCount ? 'FAILED' : 'SUCCESS'
+      : ''
+  }
+}, { flush: 'post' })
+const nodeMetrics = computed(() => activePreviewNode.value?.metrics || {})
+const gateOutcome = computed(() => {
+  const { action, passed } = nodeMetrics.value
+  if (action === 'QUARANTINE') return passed ? '达标，按行隔离' : '未达标，按行隔离'
+  if (action === 'WARN') return passed ? '告警策略，达标放行' : '告警放行'
+  return passed ? '阻断策略，达标放行' : '整批阻断'
+})
 const previewColumns = computed(() =>
   (activePreviewNode.value?.columns || []).map((c: string) => ({ title: c, dataIndex: c, ellipsis: true, width: 140 }))
 )
@@ -1062,7 +1234,7 @@ const instColumns = [
   { title: '实例ID', dataIndex: 'id', width: 75 },
   { title: '触发', dataIndex: 'trigger_type', width: 95 },
   { title: '状态', key: 'status', width: 85 },
-  { title: '入/出行', customRender: ({ record }: any) => `${record.input_rows ?? 0} / ${record.output_rows ?? 0}`, width: 95 },
+  { title: '输入 / 输出（行）', customRender: ({ record }: any) => `${record.input_rows ?? 0} / ${record.output_rows ?? 0}`, width: 142 },
   { title: '开始时间', dataIndex: 'started_at', width: 185 },
   { title: '错误信息', dataIndex: 'error_message', ellipsis: true },
   { title: '操作', key: 'actions', width: 155 }
@@ -1072,7 +1244,7 @@ const logCols = [
   { title: '节点名', dataIndex: 'node_name', width: 150 },
   { title: '算子', dataIndex: 'operator_key', width: 110 },
   { title: '状态', key: 'status', width: 85 },
-  { title: '入/出行', customRender: ({ record }: any) => `${record.in_rows} / ${record.out_rows}`, width: 90 },
+  { title: '输入 / 输出（行）', customRender: ({ record }: any) => `${record.in_rows ?? "—"} / ${record.out_rows ?? "—"}`, width: 142 },
   { title: '详细日志', key: 'log_text' }
 ]
 
@@ -1108,7 +1280,8 @@ const buildVfNode = (id: string, keyOrType: string, label: string, x: number, y:
         color: meta?.color || '#0f4c81',
         inPorts: keyOrType === 'START' ? 0 : 1,
         outPorts: keyOrType === 'END' ? 0 : 1,
-        params: { ...params },
+        params: mode.value === 'realtime' && keyOrType === 'clean_add_col'
+        ? { valueMode: 'CONSTANT', ...params } : { ...params },
         runResult: null,
         hasValidationError: false
       }
@@ -1126,12 +1299,14 @@ const buildVfNode = (id: string, keyOrType: string, label: string, x: number, y:
       operatorKey: keyOrType,
       category: def?.category || '',
       label,
-      kindLabel: def?.categoryLabel || '',
+      kindLabel: def?.categoryLabel || '未知算子',
+      unavailable: !def,
       description: def?.description || '',
       color: catColor(def?.category),
       inPorts: def ? def.inPorts : 1,
       outPorts: def ? def.outPorts : 1,
-      params: { ...params },
+      params: mode.value === 'realtime' && keyOrType === 'clean_add_col'
+        ? { valueMode: 'CONSTANT', ...params } : { ...params },
       runResult: null,
       hasValidationError: false
     }
@@ -1185,7 +1360,8 @@ const defaultParamsForItem = (item: any): Record<string, any> => {
       }
     }
     if (item.type === 'LOOP') return { mode: 'RANGE', varName: 'page', start: 1, end: 3 }
-    if (item.type === 'OSS_OUTPUT') return { action: 'UPLOAD', bucket: 'datacollect-files', objectKey: 'spider/out.html', content: '{{last_response}}' }
+    if (item.type === 'SQL') return { resultVar: 'rows' }
+    if (item.type === 'OSS_OUTPUT') return { contentMode: 'TEMPLATE', action: 'UPLOAD', bucket: 'datacollect-files', objectKey: 'spider/out.html', content: '{{last_response}}' }
     return {}
   }
   const defaults: Record<string, any> = {}
@@ -1554,6 +1730,7 @@ const applyDagrePositions = (markDirty = true) => {
 
 const autoLayout = () => {
   if (!vfNodes.value.length) return
+  initialLayout.clear()
   applyDagrePositions(true)
   requestAnimationFrame(() => fitView({ duration: 220, padding: 0.24, maxZoom: 0.95, minZoom: 0.45 }))
 }
@@ -1627,6 +1804,15 @@ const applyVarJson = () => {
 }
 
 // ==================== 序列化与后端数据互转 ====================
+// 老流程可能只在打开时自动伸展布局。仅改名时保留原坐标和未指定的端口。
+type CanvasPosition = { x: number; y: number }
+const initialLayout = new Map<string, { saved: CanvasPosition | null; shown: CanvasPosition }>()
+const initialPorts = new Map<string, { sourcePort: string | null; targetPort: string | null }>()
+const positionForSave = (n: Node) => {
+  const initial = initialLayout.get(n.id)
+  if (initial && initial.shown.x === n.position.x && initial.shown.y === n.position.y) return initial.saved
+  return { x: Math.round(n.position.x), y: Math.round(n.position.y) }
+}
 const serializeGraph = () => {
   if (mode.value === 'spider') {
     return {
@@ -1648,25 +1834,26 @@ const serializeGraph = () => {
     }
   }
   return {
-    version: '1.0',
+    version: mode.value === 'etl' ? etlVersion.value : '1.0',
+    ...(mode.value === 'etl' ? { engineMode: engineMode.value, jobMode: jobMode.value, blueGreenContext: blueGreenContext.value } : {}),
     nodes: vfNodes.value.map((n) => ({
       id: n.id,
       operatorKey: n.data.operatorKey,
       label: n.data.label,
-      position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+      position: positionForSave(n),
       params: n.data.params || {}
     })),
     edges: vfEdges.value.map((e) => ({
       id: e.id,
       source: e.source,
       target: e.target,
-      sourcePort: 'out',
-      targetPort: 'in'
+      ...(initialPorts.get(e.id) || { sourcePort: 'out', targetPort: 'in' })
     }))
   }
 }
 
 const renderGraph = (data: any) => {
+  etlFeedback.value = undefined
   Object.keys(runResultsMap).forEach((k) => delete runResultsMap[k])
   clearSelection()
 
@@ -1692,6 +1879,17 @@ const renderGraph = (data: any) => {
   // 若旧数据节点坐标重叠或间距过密（例如旧版小节点示例流程），加载时自动以 Dagre 舒展排布
   if (vfNodes.value.length > 1 && hasOverlappingNodes()) {
     applyDagrePositions(false)
+  }
+
+  initialLayout.clear()
+  initialPorts.clear()
+  if (mode.value === 'etl') {
+    vfNodes.value.forEach((node, index) => {
+      initialLayout.set(node.id, { saved: data.nodes[index].position, shown: { ...node.position } })
+    })
+    for (const edge of data?.edges || []) {
+      initialPorts.set(edge.id, { sourcePort: edge.sourcePort, targetPort: edge.targetPort })
+    }
   }
 
   pendingInitialFit = true
@@ -1723,17 +1921,17 @@ const applyNodeTraces = (res: any) => {
     n.data.runResult = runResultsMap[n.id] || null
     n.data.hasValidationError = false
   })
-  vfEdges.value.forEach((e) => {
+  if (mode.value !== 'realtime') vfEdges.value.forEach((e) => {
     e.data.status = runResultsMap[e.target]?.status || ''
   })
   drawerTab.value = 'preview'
   drawerOpen.value = true
 }
 
-const runValidate = async () => {
-  if (mode.value === 'spider') return
-  const url = mode.value === 'etl' ? '/etl/validate' : '/realtime/validate'
-  const res: any = await http.post(url, serializeGraph())
+const applyValidation = (res: any) => {
+  effectiveEngine.value = res.effectiveEngine || ''
+  routeReason.value = res.routeReason || ''
+  previewErrors.value = res.previewErrors || []
   validationPassed.value = res.valid
   validationErrors.value = [
     ...(res.graphErrors || []).map((m: string) => ({ nodeId: null, nodeLabel: '图结构', message: m })),
@@ -1743,13 +1941,44 @@ const runValidate = async () => {
   vfNodes.value.forEach((n) => {
     n.data.hasValidationError = errSet.has(n.id)
   })
-  drawerTab.value = 'validate'
-  drawerOpen.value = true
-  if (res.valid) message.success('参数与拓扑检查通过')
-  else message.warning(`发现 ${validationErrors.value.length} 处配置错误`)
 }
 
+watch([engineMode, () => vfNodes.value.map(n => [n.id, n.data.params, n.data.label]),
+  () => vfEdges.value.map(e => [e.source, e.target])], () => {
+  if (mode.value === 'realtime') {
+    Object.keys(runResultsMap).forEach(k => delete runResultsMap[k])
+    for (const n of vfNodes.value) n.data.runResult = null
+    for (const e of vfEdges.value) e.data.status = ''
+  }
+  if (mode.value !== 'spider' && (validationPassed.value || validationErrors.value.length)) {
+    applyValidation({ valid: false })
+  }
+}, { deep: true })
+
+const revealChecks = () => {
+  drawerTab.value = 'validate'
+  drawerOpen.value = true
+  const issue = validationErrors.value.find(e => e.nodeId) || previewErrors.value[0]
+  if (issue) focusNode(issue.nodeId)
+}
+
+const runValidate = async () => {
+  if (mode.value === 'spider') return
+  const url = mode.value === 'etl' ? '/etl/validate' : '/realtime/validate'
+  applyValidation(await http.post(url, serializeGraph()))
+  revealChecks()
+}
+
+const unknownNode = computed(() => mode.value === 'etl'
+  ? vfNodes.value.find(n => !operatorIndex.value[n.data.operatorKey]) : undefined)
+
 const saveTask = async () => {
+  if (unknownNode.value) {
+    const node = unknownNode.value
+    focusNode(node.id)
+    message.error(`「${node.data.label}」的算子 ${node.data.operatorKey} 不可用，未覆盖原流程。请替换或移除该节点。`)
+    return false
+  }
   if (!checkVariableDrafts()) return false
   saving.value = true
   try {
@@ -1762,10 +1991,29 @@ const saveTask = async () => {
       await http.put(`/spider/flows/${taskId.value}`, { name: taskName.value, description: taskDesc.value, flow: data })
     }
     dirty.value = false
-    message.success('已保存')
+    if (!running.value) message.success('已保存')
     return true
   } finally {
     saving.value = false
+  }
+}
+
+const showEtlResult = (res: any, preview = false) => {
+  const result = etlResult(res, preview)
+  etlFeedback.value = result
+  const blocked = res.validation && (!res.validation.valid || (preview && res.validation.previewErrors?.length))
+  applyNodeTraces(blocked ? { nodes: [] } : res)
+  if (res.validation) {
+    applyValidation(res.validation)
+    if (blocked) {
+      revealChecks()
+      return
+    }
+  }
+  if (result.nodeId) focusNode(result.nodeId)
+  if (result.level === 'info') {
+    drawerTab.value = 'logs'
+    message.info(result.text)
   }
 }
 
@@ -1773,22 +2021,22 @@ const runEtlPreview = async () => {
   running.value = true
   try {
     const res: any = await http.post('/etl/preview', serializeGraph())
-    applyNodeTraces(res)
-    if (res.success) message.success(`预运行完成（${res.totalDurationMs} ms），点击节点查看输出`)
-    else message.error(res.errorMessage || '预运行失败')
+    showEtlResult(res, true)
   } finally { running.value = false }
 }
 
 const runEtlFull = async () => {
   running.value = true
   try {
+    applyValidation(await http.post('/etl/validate', serializeGraph()))
+    if (!validationPassed.value) {
+      revealChecks()
+      return
+    }
     if (!(await saveTask())) return
-    const res: any = await http.post(`/etl/pipelines/${taskId.value}/run`)
-    applyNodeTraces(res)
+    const res: any = await http.post(`/etl/pipelines/${taskId.value}/run`, null, { timeout: 0 })
+    showEtlResult(res)
     loadInstances()
-    if (res.status === 'RUNNING') message.info(`已异步提交 Flink 集群运行（Job: ${res.flinkJobId || res.instanceId}），可在运行历史查看实时进度`)
-    else if (res.success) message.success(`执行成功（${res.totalDurationMs} ms）`)
-    else message.error(res.errorMessage || '执行失败')
   } finally { running.value = false }
 }
 
@@ -1804,7 +2052,7 @@ const refreshRtMetrics = async () => {
 const startRtJob = async () => {
   running.value = true
   try {
-    if (!(await saveTask())) return
+    if (!(await validateStream()) || !(await saveTask())) return
     await http.post(`/realtime/jobs/${taskId.value}/start`)
     message.success('实时流作业已启动')
     drawerTab.value = 'logs'
@@ -1822,26 +2070,45 @@ const stopRtJob = async () => {
   } finally { running.value = false }
 }
 
+const validateStream = async () => {
+  applyValidation(await http.post('/realtime/validate', serializeGraph()))
+  if (!validationPassed.value) {
+    rtTestOpen.value = false
+    revealChecks()
+    return false
+  }
+  return true
+}
+
 const runRtLocalTrace = async () => {
+  if (!checkSample()) return
   simLoading.value = true
   try {
+    if (!(await validateStream())) return
     const res: any = await http.post('/realtime/preview', {
+      sourceNodeId: simSourceId.value,
       dag: serializeGraph(),
       jsonMessage: simJson.value
     })
     rtTestOpen.value = false
     applyNodeTraces(res)
     if (res.success) message.success(`逐节点试跑完成（${res.totalDurationMs} ms），点击任意节点查看中间数据`)
-    else message.error(res.errorMessage || '试跑失败')
+    else {
+      const failed = res.nodes.find((n: any) => n.status === 'FAILED')
+      if (failed) focusNode(failed.nodeId)
+      message.error(res.errorMessage || '试跑失败')
+    }
   } finally { simLoading.value = false }
 }
 
 const sendToRealKafka = async () => {
+  if (!checkSample()) return
   simLoading.value = true
   try {
-    if (!(await saveTask())) return
+    if (!(await validateStream()) || !(await saveTask())) return
     const res: any = await http.post(`/realtime/jobs/${taskId.value}/simulate`, {
       jsonMessage: simJson.value,
+      sourceNodeId: simSourceId.value,
       sendViaKafka: true
     })
     rtTestOpen.value = false
@@ -1910,14 +2177,14 @@ const viewInstanceLogs = async (instId: number) => {
 const rerunInstance = async (instId: number) => {
   running.value = true
   try {
-    const res: any = await http.post(`/tasks/instances/${instId}/rerun`)
-    if (mode.value === 'etl') applyNodeTraces(res)
+    const res: any = await http.post(`/tasks/instances/${instId}/rerun`, null, { timeout: 0 })
+    if (mode.value === 'etl') showEtlResult(res)
     else {
       spiderLogs.value = res.logs || []
       spiderOutputs.value = res.outputs || []
     }
     loadInstances()
-    message.success('重跑完成')
+    if (mode.value === 'spider') res.success ? message.success('重跑完成') : message.error(res.error || '重跑失败')
   } finally { running.value = false }
 }
 
@@ -2053,16 +2320,27 @@ onMounted(async () => {
   fileResources.value = fls as any
 
   if (mode.value === 'etl') {
-    operatorGroups.value = (await http.get('/etl/operators')) as any
+    const [groups, resources] = await Promise.all([
+      http.get('/etl/operators'), http.get('/service/resources').catch(() => [])
+    ])
+    operatorGroups.value = groups as any
+    registeredResources.value = resources as any
     activeCats.value = []
     const rec: any = await http.get(`/etl/pipelines/${taskId.value}`)
     taskName.value = rec.name
     taskDesc.value = rec.description || ''
-    engineMode.value = (rec.engine_mode || 'AUTO') as 'AUTO' | 'FLINK' | 'LOCAL'
+    engineMode.value = (rec.engine_mode || rec.dag?.engineMode || 'AUTO') as 'AUTO' | 'FLINK' | 'LOCAL'
     scheduleForm.scheduleType = rec.schedule_type || 'MANUAL'
     scheduleForm.scheduleExpr = rec.schedule_expr || ''
     scheduleForm.enabled = Boolean(rec.enabled)
+    etlVersion.value = rec.dag?.version ?? '1.0'
+    jobMode.value = rec.dag?.jobMode
+    blueGreenContext.value = rec.dag?.blueGreenContext
     renderGraph(rec.dag)
+    if (unknownNode.value) {
+      focusNode(unknownNode.value.id)
+      await runValidate()
+    }
     loadInstances()
   } else if (mode.value === 'realtime') {
     const rawRtOps = (await http.get('/realtime/operators')) as any
@@ -2522,6 +2800,8 @@ onUnmounted(() => {
 .connection-group p { margin: 0; color: var(--text-muted); font-size: 12px; }
 .connection-node { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 10px; margin-top: 6px; background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: 6px; text-align: left; font: inherit; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
 .connection-node > span:first-child { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+.input-side { color: var(--color-info); font-weight: 500; margin-right: 10px; }
+.connection-node:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
 .connection-node:hover { border-color: var(--color-secondary); color: var(--text-primary); }
 .connection-branch { font-size: 12px; color: var(--text-muted); }
 .inspector-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--color-border); background: var(--color-surface-2); flex-shrink: 0; }
@@ -2604,6 +2884,8 @@ onUnmounted(() => {
   transition: height 0.18s ease;
 }
 
+.palette-empty { color: var(--text-secondary); padding: 12px; font-size: 13px; }
+.op-item:focus-visible { outline: 2px solid var(--color-ring); outline-offset: -2px; }
 .drawer-bar {
   height: 42px;
   padding: 0 14px;
@@ -2646,23 +2928,14 @@ onUnmounted(() => {
   overflow: auto;
 }
 
-.preview-summary-pill {
-  font-size: 12px;
-  color: var(--text-secondary);
-  padding: 2px 10px;
-  border-radius: 6px;
-  background: rgba(10, 18, 36, 0.65);
-  border: 1px solid rgba(38, 63, 102, 0.8);
-}
-
-.preview-summary-pill b {
-  color: var(--text-primary);
-}
-
-.preview-sep {
-  margin: 0 5px;
-  color: var(--color-faint);
-}
+.run-feedback { font-size: 14px; line-height: 1.6; color: var(--color-info); overflow-wrap: anywhere; white-space: pre-wrap; }
+.run-feedback.error { color: var(--color-destructive); }
+.run-feedback.success { color: var(--color-success); }
+.run-feedback.warning { color: var(--color-warning); }
+.node-counts { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; padding-block: 6px; font-size: 13px; color: var(--text-secondary); }
+.node-counts strong { color: var(--color-info); font-weight: 600; }
+.node-counts .gate-alert { color: var(--color-warning); font-weight: 600; }
+.node-counts b { color: var(--text-primary); overflow-wrap: anywhere; }
 
 .preview-error-strip {
   display: flex;
@@ -2677,6 +2950,20 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
+.operator-engines, .route-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.operator-engines strong, .route-summary strong { color: #91baff; font-weight: 600; }
+.formal-only, .preview-only .dc-badge { color: #fbbf24; }
+.validation-item:focus-visible { outline: 2px solid #91baff; outline-offset: -2px; }
+.validation-item:disabled { cursor: default; }
 .validation-list {
   display: flex;
   flex-direction: column;
@@ -2715,6 +3002,16 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
+.rt-debug-actions, .stream-inspection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.rt-debug-actions > :last-child { margin-inline-start: auto; }
+.stream-inspection, .stream-empty { padding-block: 10px; font-size: 13px; color: var(--text-secondary); }
+.stream-inspection b { color: var(--color-info); }
+.stream-inspection p { flex-basis: 100%; margin: 0; color: var(--color-destructive); overflow-wrap: anywhere; }
 .rt-monitor-layout {
   display: flex;
   gap: 14px;
@@ -2773,21 +3070,7 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-.node-log-pre {
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: #071021;
-  border: 1px solid rgba(38, 63, 102, 0.75);
-  color: #c8d6e5;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 160px;
-  overflow-y: auto;
-}
+
 
 .fade-slide-left-enter-active, .fade-slide-left-leave-active,
 .fade-slide-right-enter-active, .fade-slide-right-leave-active,

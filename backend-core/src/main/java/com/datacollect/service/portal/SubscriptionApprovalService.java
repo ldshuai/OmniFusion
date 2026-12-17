@@ -1,5 +1,6 @@
 package com.datacollect.service.portal;
 
+import com.datacollect.auth.AuthPrincipal;
 import com.datacollect.common.BusinessException;
 import com.datacollect.message.MessageService;
 import com.datacollect.service.gateway.DataServiceAppService;
@@ -113,7 +114,8 @@ public class SubscriptionApprovalService {
     }
 
     @Transactional
-    public Map<String, Object> reviewSubscription(Long subId, Map<String, Object> body, Long reviewerId) {
+    public Map<String, Object> reviewSubscription(Long subId, Map<String, Object> body, AuthPrincipal actor) {
+        Long reviewerId = AuthPrincipal.requireReviewer(actor, null);
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM data_product_subscription WHERE id = ?", subId);
         if (rows.isEmpty()) throw new BusinessException(404, "订阅申请不存在: " + subId);
         Map<String, Object> sub = rows.get(0);

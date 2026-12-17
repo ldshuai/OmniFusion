@@ -24,7 +24,30 @@ public class OperatorRegistry {
         registerSpatialOperators();
     }
 
+    public static final Set<String> BATCH_SQL = Set.of(
+            "filter", "join", "sort", "intersect", "except", "row_number", "clean_filter",
+            "expression", "type_cast", "case_convert", "regex_replace", "cond_expr", "str_length",
+            "regex_count", "json_query", "pivot", "unpivot", "clean_fill", "clean_dedup", "clean_split",
+            "clean_extract", "clean_merge", "clean_replace", "clean_compare", "clean_add_col",
+            "clean_drop_col", "clean_transform", "clean_sample",
+            "agg_group", "agg_sum", "agg_count", "agg_count_distinct", "agg_avg", "agg_max", "agg_min",
+            "agg_median", "agg_stddev", "agg_variance", "agg_arg_max", "agg_arg_min",
+            "dt_calc", "dt_diff", "dt_extract", "dt_stage", "dt_timestamp", "num_normalize", "num_expr",
+            "num_log", "num_pow", "num_sqrt", "num_cbrt", "num_round", "num_ceil", "num_floor",
+            "num_radix_encode", "num_radix_decode", "num_random", "union");
+
     private void add(OperatorDef def) {
+        // 通用批作业的能力上限，资源绑定、参数和专用作业由执行计划进一步判定。
+        List<String> engines = BATCH_SQL.contains(def.operatorKey()) ? List.of("LOCAL", "FLINK") : switch (def.operatorKey()) {
+            case "pg_sql_script", "flink_sql", "spatial_join" -> List.of("FLINK");
+            case "resource_input", "table_input", "sql_input", "csv_input", "spatial_file_input",
+                 "spatial_make_point", "spatial_validate_fix", "spatial_simplify",
+                 "quality_gate", "sec_mask", "sec_md5", "sec_base64", "sec_hex", "sec_sm2", "sec_sm4",
+                 "table_output", "es_output" -> List.of("LOCAL", "FLINK");
+            default -> List.of("LOCAL");
+        };
+        def = new OperatorDef(def.operatorKey(), def.category(), def.categoryLabel(), def.name(),
+                def.inPorts(), def.outPorts(), def.description(), def.paramSchema(), engines, engines.contains("LOCAL") || "spatial_join".equals(def.operatorKey()));
         operators.add(def);
         index.put(def.operatorKey(), def);
     }
@@ -49,7 +72,7 @@ public class OperatorRegistry {
                 str("whereClause", "过滤条件(可选)", false, "例如: amount > 100")
         )));
         add(new OperatorDef("resource_input", cat, cl, "数据资源输入", 0, 1, "从平台统一数据资源读取", List.of(
-                str("resourceId", "数据资源ID", true, "输入资源ID")
+                f("resourceId", "已登记资源", "resource", true, null, null, "按资源名、表名或文件名搜索")
         )));
         add(new OperatorDef("csv_input", cat, cl, "CSV/文本流输入", 0, 1, "从MinIO流式读取CSV/TSV及ZIP压缩文本", List.of(
                 f("fileId", "文本或ZIP文件", "file", true, null, null, "选择CSV/TSV/ZIP文件"),
@@ -159,12 +182,13 @@ public class OperatorRegistry {
                 str("jsonPath", "JSONPath", true, "$.user.name"),
                 str("targetField", "提取结果字段", true, "user_name")
         )));
-        add(new OperatorDef("pivot", cat, cl, "行转列", 1, 1, "DuckDB PIVOT 行转列透视", List.of(
+        add(new OperatorDef("pivot", cat, cl, "行转列", 1, 1, "按分组和透视列的取值展开指标", List.of(
                 str("pivotColumn", "透视列", true, "status"),
+                str("pivotValues", "透视列值", false, "例如 PAID,REFUND"),
                 str("valueExpr", "聚合值表达式", true, "SUM(amount)"),
                 str("groupBy", "分组列", true, "region")
         )));
-        add(new OperatorDef("unpivot", cat, cl, "列转行", 1, 1, "DuckDB UNPIVOT 列转行", List.of(
+        add(new OperatorDef("unpivot", cat, cl, "列转行", 1, 1, "将选定指标列展开为多行", List.of(
                 str("columns", "待转列(逗号分隔)", true, "col1,col2"),
                 f("nameCol", "属性列名", "string", true, "metric_name", null, "metric_name"),
                 f("valueCol", "值列名", "string", true, "metric_value", null, "metric_value")
@@ -256,7 +280,7 @@ public class OperatorRegistry {
         add(new OperatorDef("clean_filter", cat, cl, "数据筛选", 1, 1, "剔除空值或不符合条件的行", List.of(
                 str("condition", "保留条件", true, "phone IS NOT NULL")
         )));
-        add(new OperatorDef("clean_sample", cat, cl, "数据抽样", 1, 1, "按条数或比例随机抽样", List.of(
+        add(new OperatorDef("clean_sample", cat, cl, "数据抽样", 1, 1, "按条数随机抽样", List.of(
                 f("sampleSize", "抽样条数", "number", true, 10, null, "10")
         )));
         add(new OperatorDef("quality_gate", cat, cl, "质量门禁", 1, 1, "按质量方案或内联规则校验上游数据，支持阻断(BLOCK)、告警放行(WARN)或坏数据隔离(QUARANTINE)", List.of(
@@ -383,18 +407,15 @@ public class OperatorRegistry {
                 f("sql", "SQL脚本", "code", true, "SELECT * FROM ${input}", null, "SELECT * FROM ${input}")
         )));
         add(new OperatorDef("script_python", cat, cl, "Python脚本", 1, 1, "在Python沙箱中执行脚本", List.of(
-                f("code", "Python代码", "code", true, "print('hello from python sandbox')", null, "Python script")
+                f("code", "Python代码", "code", true, "import json, sys\nrows = json.load(sys.stdin)\njson.dump(rows, sys.stdout, ensure_ascii=False)", null, "Python script")
         )));
         add(new OperatorDef("script_shell", cat, cl, "Shell脚本", 1, 1, "在受限Shell沙箱中执行命令", List.of(
-                f("code", "Shell命令", "code", true, "echo 'shell step ok'", null, "Shell command")
-        )));
-        add(new OperatorDef("script_java", cat, cl, "Java表达式脚本", 1, 1, "通过Java逻辑脚本处理数据", List.of(
-                f("code", "Java表达式", "code", true, "// 自定义Java逻辑", null, "Java snippet")
+                f("code", "Shell命令", "code", true, "cat", null, "Shell command")
         )));
         add(new OperatorDef("flink_sql", cat, cl, "Flink SQL 脚本", 0, 1, "在 Flink 1.20 Table/SQL 引擎中执行流内 SQL 变换(TRANSFORM)或原生多语句脚本(STANDALONE)", List.of(
                 sel("mode", "执行模式", true, "TRANSFORM", List.of("TRANSFORM", "STANDALONE")),
                 f("sql", "Flink SQL 脚本", "code", true, "SELECT * FROM input", null, "SELECT ... FROM input"),
-                str("inputSchema", "输入列Schema声明(可选,列:类型逗号分隔)", false, "例如: id:STRING,display_name:STRING,population:BIGINT"),
+                str("inputSchema", "输入列 Schema（TRANSFORM 必填，列:类型逗号分隔）", false, "例如: id:STRING,display_name:STRING,population:BIGINT"),
                 str("resultViewName", "STANDALONE输出视图名(可选)", false, "例如: out_view")
         )));
         add(new OperatorDef("pg_sql_script", cat, cl, "PG SQL 脚本", 0, 1, "在 PostgreSQL 执行多语句 DML/DDL/聚簇/建索引/切流，支持蓝绿变量占位符与守恒断言熔断", List.of(

@@ -123,8 +123,8 @@
             <span v-else-if="testResults[record.id]?.success === true" class="glow-pill ok tabular-num">
               <span class="dot" /> 在线 {{ testResults[record.id].latencyMs }}ms
             </span>
-            <span v-else-if="testResults[record.id]?.success === false" class="glow-pill danger">
-              <span class="dot" /> 连接失败
+            <span v-else-if="testResults[record.id]?.success === false" class="glow-pill danger" :title="testResults[record.id].message">
+              <span class="dot" /> {{ failureLabel(testResults[record.id]) }}
             </span>
             <span v-else class="glow-pill muted">未探测</span>
           </template>
@@ -583,6 +583,9 @@ const resetFilters = () => {
 }
 
 const dbNameLabel = computed(() => {
+  if (['TRINO', 'ICEBERG'].includes(form.dsType)) return 'Trino 目录 / 模式'
+  if (form.dsType === 'ORACLE') return '服务名'
+  if (form.dsType === 'DAMENG') return '模式名'
   if (form.dsType === 'KAFKA') return '默认 Topic（可选）'
   if (form.dsType === 'RABBITMQ') return '默认队列名（可选）'
   if (form.dsType === 'WEBSOCKET') return '默认路径（若上方已填完整 URL 可留空）'
@@ -590,6 +593,7 @@ const dbNameLabel = computed(() => {
 })
 
 const dbNamePlaceholder = computed(() => {
+  if (['TRINO', 'ICEBERG'].includes(form.dsType)) return 'iceberg/default'
   if (form.dsType === 'KAFKA') return '例如：dc-sensor-stream'
   if (form.dsType === 'RABBITMQ') return '例如：dc-queue'
   if (form.dsType === 'WEBSOCKET') return '例如：/ws/feed'
@@ -669,6 +673,7 @@ const removeDs = async (id: number) => {
   loadList()
 }
 
+const failureLabel = (res: any) => res.failureType === 'DRIVER_MISSING' ? '缺少驱动' : '连接失败'
 const testConn = async (id: number) => {
   testingId.value = id
   try {
@@ -678,7 +683,7 @@ const testConn = async (id: number) => {
       lastLatency.value = res.latencyMs
       message.success(`连接成功：${res.productName} ${res.productVersion} (${res.latencyMs}ms)`)
     } else {
-      message.error(`连接失败：${res.message}`)
+      message.error(`${failureLabel(res)}：${res.message}`)
     }
   } finally {
     testingId.value = null
@@ -690,7 +695,7 @@ const testAdhoc = async () => {
   try {
     const res: any = await http.post('/datasources/test-adhoc', form)
     if (res.success) message.success(`连接成功：${res.productName} (${res.latencyMs}ms)`)
-    else message.error(`连接失败：${res.message}`)
+    else message.error(`${failureLabel(res)}：${res.message}`)
   } finally { testing.value = false }
 }
 

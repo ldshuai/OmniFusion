@@ -125,7 +125,7 @@ public class FormController {
 
     @PostMapping("/submissions/{id}/audit")
     public Result<Map<String, Object>> audit(@PathVariable Long id, @RequestBody AuditReq req, @AuthenticationPrincipal AuthPrincipal user) {
-        return Result.ok(formService.auditSubmission(id, req.approve(), req.comment(), user != null ? user.userId() : 1L));
+        return Result.ok(formService.auditSubmission(id, req.approve(), req.comment(), user));
     }
 
     @GetMapping("/submissions/{id}/import-progress")

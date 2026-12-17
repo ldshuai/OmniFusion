@@ -64,7 +64,9 @@ public class FlinkRestClient {
                     HttpResponse.BodyHandlers.ofString());
 
             // 若 Flink 重启导致旧 jarId 失效，重新上传一次重试
-            if (resp.statusCode() == 404) {
+            if (resp.statusCode() == 404 || (resp.statusCode() == 500
+                    && resp.body().contains("RestHandlerException: Jar file ")
+                    && resp.body().contains("/" + jarId + " does not exist"))) {
                 cachedJarId = null;
                 jarId = ensureJarUploaded();
                 resp = httpClient.send(
@@ -161,6 +163,8 @@ public class FlinkRestClient {
                 JsonNode root = objectMapper.readTree(resp.body());
                 String ex = root.path("root-exception").asText("");
                 if (!ex.isBlank()) {
+                    int gate = ex.indexOf("质量门禁阻断 [");
+                    if (gate >= 0) return ex.substring(gate).lines().findFirst().orElse(ex);
                     return ex.length() > 800 ? ex.substring(0, 800) : ex;
                 }
             }

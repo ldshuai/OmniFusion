@@ -69,7 +69,10 @@ class StreamTransformProcessorTest {
                 new DagNode("p5", "clean_add_col", "新增标签", new Position(500, 0), Map.of("targetField", "tag", "expr", "RT"))
         );
 
-        Map<String, Object> trace = processor.tracePipeline(input, ordered);
+        var edges = new java.util.ArrayList<DagEdge>();
+        for (int i=1; i<ordered.size(); i++) edges.add(new DagEdge("e"+i,ordered.get(i-1).id(),ordered.get(i).id(),"out","in"));
+        var plan = new StreamTransformProcessor.Plan(ordered,edges,Map.of());
+        Map<String, Object> trace = processor.tracePipeline(input, plan, ordered.get(0));
         assertEquals(Boolean.TRUE, trace.get("success"));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> nodeTraces = (List<Map<String, Object>>) trace.get("nodes");

@@ -1,8 +1,6 @@
 package com.datacollect.auth;
 
 import com.datacollect.common.BusinessException;
-import com.datacollect.common.CryptoService;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
@@ -10,7 +8,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -20,26 +17,17 @@ public class AuthService implements ApplicationRunner {
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
-    private final CryptoService cryptoService;
-    private final String pgUrl;
-    private final String pgUser;
-    private final String pgPassword;
+    private final DefaultDataSource defaultDataSource;
 
     public AuthService(
             JdbcTemplate jdbc,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
-            CryptoService cryptoService,
-            @Value("${spring.datasource.url}") String pgUrl,
-            @Value("${spring.datasource.username}") String pgUser,
-            @Value("${spring.datasource.password}") String pgPassword) {
+            DefaultDataSource defaultDataSource) {
         this.jdbc = jdbc;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
-        this.cryptoService = cryptoService;
-        this.pgUrl = pgUrl;
-        this.pgUser = pgUser;
-        this.pgPassword = pgPassword;
+        this.defaultDataSource = defaultDataSource;
     }
 
     @Override
@@ -60,21 +48,7 @@ public class AuthService implements ApplicationRunner {
             adminId = jdbc.queryForObject("SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
         }
 
-        // 自动注册一个默认 PostgreSQL 数据源（指向平台自身库），方便开箱即用演示查询/过滤/统计
-        Integer dsCount = jdbc.queryForObject("SELECT COUNT(*) FROM ds_datasource", Integer.class);
-        if (dsCount == null || dsCount == 0) {
-            try {
-                URI uri = URI.create(pgUrl.replace("jdbc:", ""));
-                String host = uri.getHost() != null ? uri.getHost() : "postgres";
-                int port = uri.getPort() > 0 ? uri.getPort() : 5432;
-                String db = uri.getPath() != null && uri.getPath().length() > 1 ? uri.getPath().substring(1) : "datacollect";
-                jdbc.update(
-                        "INSERT INTO ds_datasource (name, ds_type, host, port, database_name, username, password_enc, created_by) " +
-                        "VALUES (?, 'POSTGRESQL', ?, ?, ?, ?, ?, ?)",
-                        "平台主库 (PostgreSQL 示例)", host, port, db, pgUser, cryptoService.encryptSm4(pgPassword), adminId);
-            } catch (Exception ignored) {
-            }
-        }
+        defaultDataSource.ensureRegistered(jdbc, adminId);
     }
 
     public Map<String, Object> login(String username, String password) {

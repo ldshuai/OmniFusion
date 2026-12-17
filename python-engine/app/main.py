@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -145,8 +146,13 @@ def exec_sandbox(req: SandboxExecRequest, x_internal_token: Optional[str] = Head
             f.write(req.code)
         cmd = ["python", script_path] if req.language == "python" else ["sh", script_path]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=min(req.timeout_sec, 60), cwd=tmpdir)
-            return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr, "rows": req.input_rows}
+            proc = subprocess.run(
+                cmd, input=json.dumps(req.input_rows, ensure_ascii=False, allow_nan=False),
+                capture_output=True, encoding="utf-8", timeout=min(req.timeout_sec, 60), cwd=tmpdir,
+            )
+            return {"exit_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+        except UnicodeDecodeError:
+            raise HTTPException(status_code=422, detail="脚本输出必须使用 UTF-8 编码")
         except subprocess.TimeoutExpired:
             raise HTTPException(status_code=408, detail="Sandbox execution timed out")
 

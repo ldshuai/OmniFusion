@@ -1106,7 +1106,7 @@
             <template v-else-if="column.key === 'actions'">
               <div class="wb-row-actions">
                 <button type="button" class="row-action" @click="openSubmissionDetail(record)">查看数据</button>
-                <template v-if="record.audit_status === 'PENDING_REVIEW'">
+                <template v-if="record.audit_status === 'PENDING_REVIEW' && canReview(record.reviewer_id)">
                   <button
                     type="button"
                     class="row-action primary"
@@ -1856,7 +1856,10 @@
           </a-collapse>
 
           <!-- 待审核操作区 -->
-          <div v-if="detailSubmission.audit_status === 'PENDING_REVIEW'" class="audit-detail-actions">
+          <div v-if="detailSubmission.audit_status === 'PENDING_REVIEW' && !canReview(detailSubmission.reviewer_id)" class="audit-detail-actions">
+            仅{{ detailSubmission.reviewer_id ? '任务指定审核人、' : '' }}管理员或数据审核员可审核。
+          </div>
+          <div v-else-if="detailSubmission.audit_status === 'PENDING_REVIEW'" class="audit-detail-actions">
             <div class="audit-quick-chips">
               <span class="audit-quick-label">快捷意见</span>
               <button
@@ -1917,6 +1920,7 @@ import {
   CheckOutlined
 } from '@ant-design/icons-vue'
 import http from '../api/http'
+import { canReview } from '../api/session'
 import FormFieldCard from '../components/form/FormFieldCard.vue'
 import {
   FORM_WIDGETS,

@@ -1,6 +1,9 @@
 package com.datacollect.flink.sql;
 
 import com.datacollect.flink.GenericRow;
+import com.datacollect.flink.sql.BatchFunctions.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.flink.api.common.accumulators.LongCounter;
 import org.apache.flink.api.common.functions.RichMapFunction;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
@@ -25,9 +28,58 @@ import java.util.*;
  *    可选将 resultViewName 转为 DataStream<GenericRow> 输出。
  */
 public final class FlinkSqlOperator {
-    private FlinkSqlOperator() {}
+    private final Map<String, String> sortOrders = new HashMap<>();
+    private boolean registered;
+    private final Map<String, List<ColSpec>> schemas = new HashMap<>();
 
-    public static DataStream<GenericRow> executeTransform(
+    public boolean sorted(String id) {
+        return sortOrders.containsKey(id);
+    }
+
+    void schema(String id, List<ColSpec> columns) {
+        schemas.put(id, columns);
+    }
+
+    List<ColSpec> schema(String id) {
+        return schemas.get(id);
+    }
+
+    private DataStream<GenericRow> output(StreamTableEnvironment env, Table result, String id) {
+        schema(id, result.getResolvedSchema().getColumns().stream().map(c ->
+                new ColSpec(c.getName(), c.getDataType().getLogicalType().asSerializableString().replace(" NOT NULL", ""))).toList());
+        return tableToGenericStream(env, result, id, sorted(id));
+    }
+
+    public DataStream<GenericRow> executeNode(StreamTableEnvironment env, String id, String op,
+                                              JsonNode params,
+                                              List<String> upstreams, Map<String, DataStream<GenericRow>> streams) {
+        if (!registered) {
+            env.createTemporarySystemFunction("dc_regex_count", RegexCount.class);
+            env.createTemporarySystemFunction("dc_split", SplitPart.class);
+            env.createTemporarySystemFunction("dc_date_diff", DateDiff.class);
+            env.createTemporarySystemFunction("dc_epoch", Epoch.class);
+            env.createTemporarySystemFunction("dc_encode", RadixEncode.class);
+            env.createTemporarySystemFunction("dc_decode", RadixDecode.class);
+            registered = true;
+        }
+        List<List<String>> columns = new ArrayList<>();
+        for (String source : upstreams) {
+            List<ColSpec> fields = Objects.requireNonNull(schema(source), "缺少上游字段定义 " + source);
+            columns.add(fields.stream().map(ColSpec::name).toList());
+            Table table = genericStreamToTable(env, streams.get(source), fields, id);
+            String view = "dc_input_" + (columns.size() - 1);
+            env.dropTemporaryView(view);
+            env.createTemporaryView(view, table);
+        }
+        if ("sort".equals(op)) sortOrders.put(id, params.path("orderBy").asText());
+        if ("row_number".equals(op) && params.path("orderBy").asText("").isBlank() && sorted(upstreams.get(0))) {
+            params = ((ObjectNode) params).deepCopy().put("orderBy", sortOrders.get(upstreams.get(0)));
+        }
+        String query = new BatchQuery(params, columns).sql(op);
+        return output(env, env.sqlQuery(query), id);
+    }
+
+    public DataStream<GenericRow> executeTransform(
             StreamTableEnvironment tEnv,
             String nodeId,
             List<DataStream<GenericRow>> upstreams,
@@ -51,7 +103,7 @@ public final class FlinkSqlOperator {
                 throw new IllegalArgumentException(
                         "flink_sql TRANSFORM mode requires inputSchema declaration (e.g. 'id:STRING,name:STRING') for upstream #" + i + " (node=" + nodeId + ")");
             }
-            Table tbl = genericStreamToTable(tEnv, upstreams.get(i), cols, nodeId + "_in_" + i);
+            Table tbl = genericStreamToTable(tEnv, upstreams.get(i), cols, nodeId);
             String indexedView = "input_" + i;
             tEnv.dropTemporaryView(indexedView);
             tEnv.createTemporaryView(indexedView, tbl);
@@ -66,10 +118,10 @@ public final class FlinkSqlOperator {
             effectiveSql = effectiveSql.substring(0, effectiveSql.length() - 1).trim();
         }
         Table result = tEnv.sqlQuery(effectiveSql);
-        return tableToGenericStream(tEnv, result, nodeId);
+        return output(tEnv, result, nodeId);
     }
 
-    public static DataStream<GenericRow> executeStandalone(
+    public DataStream<GenericRow> executeStandalone(
             StreamTableEnvironment tEnv,
             String nodeId,
             String sql,
@@ -96,7 +148,7 @@ public final class FlinkSqlOperator {
         }
         if (resultViewName != null && !resultViewName.isBlank()) {
             Table tbl = tEnv.from(resultViewName.trim());
-            return tableToGenericStream(tEnv, tbl, nodeId);
+            return output(tEnv, tbl, nodeId);
         }
         return null;
     }
@@ -122,7 +174,13 @@ public final class FlinkSqlOperator {
 
         DataStream<Row> rowStream = stream.map(new RichMapFunction<GenericRow, Row>() {
             @Override
+            public void open(Configuration config) {
+                input = getRuntimeContext().getLongCounter("node." + opName + ".in");
+            }
+            private transient LongCounter input;
+            @Override
             public Row map(GenericRow gr) {
+                input.add(1L);
                 Row row = new Row(fieldNames.length);
                 for (int i = 0; i < fieldNames.length; i++) {
                     row.setField(i, coerceValue(gr.get(fieldNames[i]), typeNames[i]));
@@ -137,10 +195,13 @@ public final class FlinkSqlOperator {
     private static DataStream<GenericRow> tableToGenericStream(
             StreamTableEnvironment tEnv,
             Table table,
-            String nodeId) {
+            String nodeId, boolean sorted) {
         List<String> colNames = new ArrayList<>(table.getResolvedSchema().getColumnNames());
         String[] colArr = colNames.toArray(new String[0]);
-        return tEnv.toDataStream(table).map(new RichMapFunction<Row, GenericRow>() {
+        DataStream<Row> data = tEnv.toDataStream(table);
+        // Flink otherwise inserts a REBALANCE edge after a global sort.
+        if (sorted) data = data.forward();
+        var mapped = data.map(new RichMapFunction<Row, GenericRow>() {
             private transient LongCounter outCounter;
             @Override
             public void open(Configuration parameters) {
@@ -150,15 +211,19 @@ public final class FlinkSqlOperator {
             public GenericRow map(Row r) {
                 GenericRow gr = new GenericRow();
                 for (int i = 0; i < colArr.length; i++) {
-                    gr.put(colArr[i], r.getField(i));
+                    Object value = r.getField(i);
+                    if (value instanceof java.time.LocalDate date) value = java.sql.Date.valueOf(date);
+                    if (value instanceof java.time.LocalDateTime time) value = java.sql.Timestamp.valueOf(time);
+                    gr.put(colArr[i], value);
                 }
                 outCounter.add(1L);
                 return gr;
             }
         }).name(nodeId + ":flink_sql_out");
+        return sorted ? mapped.setParallelism(1) : mapped;
     }
 
-    private record ColSpec(String name, String type) {}
+    public record ColSpec(String name, String type) {}
 
     private static List<ColSpec> parseSchema(String spec) {
         List<ColSpec> list = new ArrayList<>();
@@ -174,36 +239,53 @@ public final class FlinkSqlOperator {
         return list;
     }
 
+    private static String base(String type) {
+        int i = type.indexOf('(');
+        return i < 0 ? type : type.substring(0, i);
+    }
+
     private static TypeInformation<?> toTypeInfo(String type) {
-        return switch (type) {
+        return switch (base(type)) {
             case "INT", "INTEGER" -> Types.INT;
             case "BIGINT", "LONG" -> Types.LONG;
             case "DOUBLE", "FLOAT" -> Types.DOUBLE;
             case "BOOLEAN", "BOOL" -> Types.BOOLEAN;
-            case "BYTES", "BINARY" -> Types.PRIMITIVE_ARRAY(Types.BYTE);
+            case "BYTES", "BINARY", "VARBINARY" -> Types.PRIMITIVE_ARRAY(Types.BYTE);
+            case "DATE" -> Types.LOCAL_DATE;
+            case "TIMESTAMP" -> Types.LOCAL_DATE_TIME;
+            case "DECIMAL" -> Types.BIG_DEC;
             default -> Types.STRING;
         };
     }
 
     private static org.apache.flink.table.types.DataType toDataType(String type) {
-        return switch (type) {
+        return switch (base(type)) {
             case "INT", "INTEGER" -> DataTypes.INT();
             case "BIGINT", "LONG" -> DataTypes.BIGINT();
             case "DOUBLE", "FLOAT" -> DataTypes.DOUBLE();
             case "BOOLEAN", "BOOL" -> DataTypes.BOOLEAN();
-            case "BYTES", "BINARY" -> DataTypes.BYTES();
+            case "BYTES", "BINARY", "VARBINARY" -> DataTypes.BYTES();
+            case "DATE" -> DataTypes.DATE();
+            case "TIMESTAMP" -> DataTypes.TIMESTAMP(6);
+            case "DECIMAL" -> {
+                String[] ps = type.substring(8, type.length() - 1).split(",");
+                yield DataTypes.DECIMAL(Integer.parseInt(ps[0].trim()), Integer.parseInt(ps[1].trim()));
+            }
             default -> DataTypes.STRING();
         };
     }
 
     private static Object coerceValue(Object val, String type) {
         if (val == null) return null;
-        return switch (type) {
+        return switch (base(type)) {
             case "INT", "INTEGER" -> val instanceof Number n ? n.intValue() : Integer.parseInt(val.toString().trim());
             case "BIGINT", "LONG" -> val instanceof Number n ? n.longValue() : Long.parseLong(val.toString().trim());
             case "DOUBLE", "FLOAT" -> val instanceof Number n ? n.doubleValue() : Double.parseDouble(val.toString().trim());
             case "BOOLEAN", "BOOL" -> val instanceof Boolean b ? b : Boolean.parseBoolean(val.toString().trim());
-            case "BYTES", "BINARY" -> val instanceof byte[] b ? b : val.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            case "BYTES", "BINARY", "VARBINARY" -> val instanceof byte[] b ? b : val.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            case "DATE" -> val instanceof java.sql.Date d ? d.toLocalDate() : val;
+            case "TIMESTAMP" -> val instanceof java.sql.Timestamp t ? t.toLocalDateTime() : val;
+            case "DECIMAL" -> val;
             default -> val.toString();
         };
     }

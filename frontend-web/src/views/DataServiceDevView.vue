@@ -593,7 +593,7 @@
                   </template>
                   <template v-else-if="column.key === 'actions'">
                     <div class="action-group">
-                      <button type="button" class="row-action primary" @click="triggerPushJob(record.id)">立即推送</button>
+                      <button type="button" class="row-action primary" :disabled="pushing.has(record.id)" @click="triggerPushJob(record.id)">{{ pushing.has(record.id) ? '推送中…' : '立即推送' }}</button>
                       <button type="button" class="row-action" @click="openEditPushJob(record)">编辑</button>
                       <button type="button" class="row-action" @click="openPushLogs(record.id)">日志</button>
                       <a-popconfirm title="确认删除该推送任务？" ok-text="删除" cancel-text="取消" @confirm="deletePushJob(record.id)">
@@ -649,7 +649,8 @@
                     </span>
                   </template>
                   <template v-else-if="column.key === 'actions'">
-                    <div v-if="record.status === 'PENDING'" class="action-group">
+                    <span v-if="!canReview()" class="cell-sub-text" title="仅管理员或数据审核员可审批">只读</span>
+                    <div v-else-if="record.status === 'PENDING'" class="action-group">
                       <button type="button" class="row-action primary" @click="openReviewModal(record, 'APPROVE')">通过</button>
                       <button type="button" class="row-action danger" @click="openReviewModal(record, 'REJECT')">驳回</button>
                     </div>
@@ -1369,7 +1370,7 @@
             </a-form-item>
           </a-col>
           <a-col :span="8">
-            <a-form-item label="水位字段">
+            <a-form-item label="水位字段" :extra="pushForm.syncMode === 'INCREMENTAL' ? '来源表须有主键，水位字段不能有空值。更换字段后将重新推送。' : undefined">
               <a-input v-model:value="pushForm.watermarkCol" :disabled="pushForm.syncMode !== 'INCREMENTAL'" placeholder="id / updated_at" class="mono-text" />
             </a-form-item>
           </a-col>
@@ -1438,19 +1439,26 @@
     </a-modal>
 
     <!-- ==================== 推送日志抽屉 ==================== -->
-    <a-drawer v-model:open="pushLogOpen" title="数据推送执行日志" width="760px">
-      <a-table :dataSource="pushLogs" :columns="pushLogCols" rowKey="id" size="small" :pagination="{ pageSize: 10, hideOnSinglePage: true }">
+    <a-drawer v-model:open="pushLogOpen" title="数据推送执行日志" width="min(880px,100vw)">
+      <a-table :dataSource="pushLogs" :loading="loadingPushLogs" :columns="pushLogCols" :scroll="{ x: 720 }" rowKey="id" size="small" :pagination="{ pageSize: 10, hideOnSinglePage: true }">
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'status'">
+          <template v-if="column.key === 'execution'">
+            <div v-if="record.job_name">{{ record.job_name }}</div>
+            <span class="tabular-num">{{ new Date(record.executed_at).toLocaleString('zh-CN', { hour12: false }) }}</span>
+          </template>
+          <template v-else-if="column.key === 'status'">
             <span class="glow-pill" :class="record.status === 'SUCCESS' ? 'ok' : 'danger'">
-              <span class="dot" />{{ record.status }}
+              {{ record.failed_batch ? '第 ' + record.failed_batch + ' 批失败' : record.status === 'SUCCESS' ? '完成' : '失败' }}
             </span>
           </template>
           <template v-else-if="column.key === 'record_count'">
-            <span class="mono-text tabular-num">{{ record.record_count ?? 0 }}</span>
+            <strong class="tabular-num">{{ Number(record.record_count || 0).toLocaleString() }}</strong> 条
           </template>
-          <template v-else-if="column.key === 'duration_ms'">
-            <span class="mono-text tabular-num">{{ record.duration_ms ?? 0 }}</span>
+          <template v-else-if="column.key === 'detail'">
+            <div v-if="record.error_message" class="push-error">{{ record.error_message }}</div>
+            <span v-if="record.new_watermark != null && record.new_watermark === record.prev_watermark">水位 {{ record.new_watermark }}</span>
+            <span v-else-if="record.new_watermark != null">水位从 {{ record.prev_watermark ?? '起点' }} 至 {{ record.new_watermark }}</span>
+            <span v-else-if="!record.error_message">耗时 {{ record.duration_ms }} ms</span>
           </template>
         </template>
       </a-table>
@@ -1501,6 +1509,7 @@ import {
   SendOutlined
 } from '@ant-design/icons-vue'
 import http from '../api/http'
+import { canReview } from '../api/session'
 import { catalogTime, countProductsByTag } from '../components/service/catalogDisplay'
 import LineageGraphPanel from '../components/service/LineageGraphPanel.vue'
 import ServiceMonitorPanel from '../components/service/ServiceMonitorPanel.vue'
@@ -1875,13 +1884,12 @@ const versionCols = [
   { title: '发布时间', key: 'published_at', width: 165 },
   { title: '操作', key: 'actions', width: 110, align: 'right' as const }
 ]
+const loadingPushLogs = ref(false)
 const pushLogCols = [
-  { title: '触发', dataIndex: 'trigger_type', width: 85 },
-  { title: '状态', key: 'status', width: 100 },
-  { title: '条数', key: 'record_count', width: 75 },
-  { title: '水位推进', customRender: ({ record }: any) => `${record.prev_watermark || '-'} -> ${record.new_watermark || '-'}` },
-  { title: '耗时(ms)', key: 'duration_ms', width: 90 },
-  { title: '错误', dataIndex: 'error_message', ellipsis: true }
+  { title: '执行时间', key: 'execution', width: 180 },
+  { title: '状态', key: 'status', width: 138 },
+  { title: '已确认总数', key: 'record_count', width: 118, align: 'right' },
+  { title: '执行详情', key: 'detail' }
 ]
 
 // ==================== Base Loaders ====================
@@ -2855,10 +2863,18 @@ const togglePushJobEnabled = async (rec: any, enabled: boolean) => {
   loadPushJobs()
 }
 
+const pushing = reactive(new Set<number>())
 const triggerPushJob = async (id: number) => {
-  const res: any = await http.post(`/service/push-jobs/${id}/trigger`)
-  message.success(`推送完成：${res.recordCount} 条（水位 -> ${res.newWatermark || '全量'}）`)
-  loadPushJobs()
+  pushing.add(id)
+  try {
+    const res: any = await http.post(`/service/push-jobs/${id}/trigger`, {}, { timeout: 0 })
+    message.success(`推送完成，共 ${res.batchCount} 批，已确认 ${res.recordCount.toLocaleString()} 条`)
+  } catch {
+    await openPushLogs(id)
+  } finally {
+    pushing.delete(id)
+    loadPushJobs()
+  }
 }
 const deletePushJob = async (id: number) => {
   await http.delete(`/service/push-jobs/${id}`)
@@ -2867,7 +2883,11 @@ const deletePushJob = async (id: number) => {
 }
 const openPushLogs = async (jobId?: number) => {
   pushLogOpen.value = true
-  pushLogs.value = (await http.get('/service/push-logs', { params: jobId ? { jobId } : {} })) as any
+  loadingPushLogs.value = true
+  pushLogs.value = []
+  try {
+    pushLogs.value = (await http.get('/service/push-logs', { params: jobId ? { jobId } : {} })) as any
+  } finally { loadingPushLogs.value = false }
 }
 
 // Approvals
@@ -2942,6 +2962,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.push-error { color: var(--color-error, #fca5a5); overflow-wrap: anywhere; }
 .service-dev-shell {
   min-height: calc(100vh - var(--header-height, 60px));
   background: var(--color-surface-1);

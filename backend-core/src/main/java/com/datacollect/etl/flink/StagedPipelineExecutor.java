@@ -19,7 +19,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
@@ -73,18 +72,10 @@ public class StagedPipelineExecutor {
     private record PgSqlStage(int index, DagModels.DagNode node) implements Stage {}
 
     public void executeForInstance(Long instId, Long pipelineId, String pipelineName,
-                                   DagModels.DagDefinition dag, Long createdBy, int parallelism) {
+                                   DagModels.ExecutionPlan plan, Long createdBy, int parallelism) {
+        var dag = plan.resolvedDag();
         long t0 = System.currentTimeMillis();
         try {
-            DagModels.ValidationResult vr = validator.validate(dag);
-            if (!vr.valid()) {
-                String msg = !vr.graphErrors().isEmpty()
-                        ? String.join("; ", vr.graphErrors())
-                        : vr.nodeErrors().stream().map(e -> e.nodeLabel() + ": " + e.message())
-                        .reduce((a, b) -> a + "; " + b).orElse("DAG 校验失败");
-                throw new BusinessException("分阶段编排 DAG 校验未通过: " + msg);
-            }
-
             Map<String, String> ctx = resolveBlueGreenContext(dag);
             List<DagModels.DagNode> ordered = validator.topologicalOrder(dag);
             List<Stage> stages = partitionIntoStages(ordered);
@@ -100,7 +91,7 @@ public class StagedPipelineExecutor {
                     summary.put("durationMs", System.currentTimeMillis() - st0);
                     stageSummaries.add(summary);
                 } else if (stage instanceof FlinkStage flinkStage) {
-                    Map<String, Object> summary = runFlinkStage(instId, pipelineId, flinkStage, dag.safeEdges(), ctx, parallelism);
+                    Map<String, Object> summary = runFlinkStage(instId, pipelineId, flinkStage, plan, ctx, parallelism);
                     totalIn += ((Number) summary.getOrDefault("stageIn", 0L)).longValue();
                     totalOut += ((Number) summary.getOrDefault("stageOut", 0L)).longValue();
                     summary.put("durationMs", System.currentTimeMillis() - st0);
@@ -145,7 +136,7 @@ public class StagedPipelineExecutor {
             if (bg.get("stateDatasourceId") != null && !bg.get("stateDatasourceId").toString().isBlank()) {
                 Long dsId = Long.parseLong(bg.get("stateDatasourceId").toString());
                 DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
-                try (Connection c = openPgConnection(info);
+                try (Connection c = dataSourceService.openJdbcConnection(info);
                      Statement st = c.createStatement();
                      ResultSet rs = st.executeQuery(stateSql)) {
                     if (!rs.next()) throw new BusinessException("蓝绿状态查询无返回行: " + stateSql);
@@ -214,7 +205,7 @@ public class StagedPipelineExecutor {
 
         List<String> statements = splitPgStatements(rawSql);
         long affectedTotal = 0L;
-        try (Connection conn = openPgConnection(info)) {
+        try (Connection conn = dataSourceService.openJdbcConnection(info)) {
             if (transactional) {
                 conn.setAutoCommit(false);
                 try (Statement st = conn.createStatement()) {
@@ -291,7 +282,7 @@ public class StagedPipelineExecutor {
     }
 
     private Map<String, Object> runFlinkStage(Long instId, Long pipelineId, FlinkStage stage,
-                                              List<DagModels.DagEdge> allEdges, Map<String, String> ctx, int parallelism) throws Exception {
+                                              DagModels.ExecutionPlan plan, Map<String, String> ctx, int parallelism) throws Exception {
         List<DagModels.DagNode> resolvedNodes = new ArrayList<>();
         List<DagModels.DagNode> esOutputNodes = new ArrayList<>();
 
@@ -314,7 +305,7 @@ public class StagedPipelineExecutor {
         }
 
         String jobName = "staged-etl-" + pipelineId + "-inst-" + instId + "-s" + stage.index();
-        String specJson = flinkCompiler.compileSubgraphJobSpecJson(jobName, instId, resolvedNodes, allEdges, parallelism);
+        String specJson = flinkCompiler.compileSubgraphJobSpecJson(jobName, instId, resolvedNodes, plan, parallelism);
         String flinkJobId = flinkRestClient.submitJobAsync(specJson, parallelism);
         jdbc.update("UPDATE task_instance SET flink_job_id=? WHERE id=?", flinkJobId, instId);
 
@@ -333,9 +324,12 @@ public class StagedPipelineExecutor {
             if ("table_output".equals(rn.operatorKey()) || "es_output".equals(rn.operatorKey())) {
                 stageOut += outRows;
             }
+            GateReport gate = "quality_gate".equals(rn.operatorKey()) ? GateReport.read(rn,acc) : null;
+            if (gate != null && gate.error() != null) throw new BusinessException(rn.label() + " " + gate.error());
             jdbc.update(
-                    "UPDATE task_node_log SET status='SUCCESS', in_rows=?, out_rows=?, log_text=?, finished_at=NOW() WHERE instance_id=? AND node_id=?",
-                    inRows, outRows, "Stage " + stage.index() + " Flink Job " + flinkJobId + " [FINISHED] in=" + inRows + " out=" + outRows, instId, rn.id());
+                    "UPDATE task_node_log SET status='SUCCESS', in_rows=?, out_rows=?, quarantined_rows=?, log_text=?, finished_at=NOW() WHERE instance_id=? AND node_id=?",
+                    inRows, outRows, acc.getOrDefault("node." + rn.id() + ".quarantined",0L),
+                    (gate == null ? "" : gate.summary() + "\n") + "Stage " + stage.index() + " Flink Job " + flinkJobId + " [FINISHED] in=" + inRows + " out=" + outRows, instId, rn.id());
         }
 
         for (DagModels.DagNode esNode : esOutputNodes) {
@@ -370,17 +364,6 @@ public class StagedPipelineExecutor {
             }
             Thread.sleep(1000L);
         }
-    }
-
-    private static Connection openPgConnection(DataSourceConfigDto.ConnInfo info) throws Exception {
-        String host = info.host();
-        int port = info.port() != null ? info.port() : 5432;
-        if ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)) {
-            host = "postgres";
-            if (port == 15432) port = 5432;
-        }
-        String url = "jdbc:postgresql://" + host + ":" + port + "/" + (info.databaseName() != null ? info.databaseName() : "datacollect");
-        return DriverManager.getConnection(url, info.username(), info.plainPassword());
     }
 
     private HttpRequest.Builder esReq(DataSourceConfigDto.ConnInfo info, String path, Duration timeout) {

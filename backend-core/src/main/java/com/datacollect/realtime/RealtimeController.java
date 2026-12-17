@@ -24,8 +24,8 @@ public class RealtimeController {
     }
 
     public record SaveJobReq(@NotBlank String name, DagDefinition dag) {}
-    public record SimulateReq(@NotBlank String jsonMessage, boolean sendViaKafka) {}
-    public record PreviewReq(DagDefinition dag, @NotBlank String jsonMessage) {}
+    public record SimulateReq(@NotBlank String jsonMessage, boolean sendViaKafka, String sourceNodeId) {}
+    public record PreviewReq(DagDefinition dag, @NotBlank String jsonMessage, String sourceNodeId) {}
 
     @GetMapping("/operators")
     public Result<List<Map<String, Object>>> operators() {
@@ -39,7 +39,7 @@ public class RealtimeController {
 
     @PostMapping("/preview")
     public Result<Map<String, Object>> preview(@Valid @RequestBody PreviewReq req) {
-        return Result.ok(jobManager.previewDag(req.dag(), req.jsonMessage()));
+        return Result.ok(jobManager.previewDag(req.dag(), req.jsonMessage(), req.sourceNodeId()));
     }
 
     @GetMapping("/jobs")
@@ -82,6 +82,6 @@ public class RealtimeController {
 
     @PostMapping("/jobs/{id}/simulate")
     public Result<Map<String, Object>> simulate(@PathVariable Long id, @Valid @RequestBody SimulateReq req) {
-        return Result.ok(jobManager.simulateMessage(id, req.jsonMessage(), req.sendViaKafka()));
+        return Result.ok(jobManager.simulateMessage(id, req.jsonMessage(), req.sendViaKafka(), req.sourceNodeId()));
     }
 }

@@ -126,7 +126,7 @@ public final class JtsSpatialFunctions {
     }
 
     public static byte[] hexToBytes(String hex) {
-        if (hex == null || hex.isBlank()) return null;
+        if (hex == null || hex.isBlank() || hex.length() % 2 != 0) return null;
         int len = hex.length();
         byte[] out = new byte[len / 2];
         for (int i = 0; i < len; i += 2) {

@@ -23,6 +23,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -133,8 +138,11 @@ public class DataPushService implements ApplicationRunner {
 
         jdbc.update(
                 "UPDATE data_push_job SET name=?, target_type=?, target_cfg_json=CAST(? AS JSONB), schedule_type=?, cron_expr=?, " +
+                "watermark_val=CASE WHEN watermark_col IS DISTINCT FROM ? OR sync_mode<>? THEN NULL ELSE watermark_val END, " +
+                "watermark_keys=CASE WHEN watermark_col IS DISTINCT FROM ? OR sync_mode<>? THEN NULL ELSE watermark_keys END, " +
                 "sync_mode=?, watermark_col=?, batch_size=?, max_retries=?, enabled=?, updated_at=NOW() WHERE id=?",
                 name, targetType, targetCfg, scheduleType, cronExpr.isBlank() ? null : cronExpr,
+                watermarkCol.isBlank() ? null : watermarkCol, syncMode, watermarkCol.isBlank() ? null : watermarkCol, syncMode,
                 syncMode, watermarkCol.isBlank() ? null : watermarkCol, batchSize, maxRetries, enabled, id);
 
         unscheduleQuartz(id);
@@ -168,85 +176,162 @@ public class DataPushService implements ApplicationRunner {
         int maxRetries = Math.min(Math.max(intOrDefault(job.get("max_retries"), 1), 1), 5);
         Map<String, Object> cfg = parseMap(job.get("target_cfg_json"));
 
-        String newWatermark = prevWatermark;
-        Integer httpStatus = null;
-        int count = 0;
-        Exception lastErr = null;
-
-        for (int attempt = 1; attempt <= maxRetries; attempt++) {
-            try {
-                Map<String, Object> svc = resolvePrimaryService(productId);
-                List<Map<String, Object>> records = pullRecords(svc, syncMode, watermarkCol, prevWatermark, batchSize);
-                count = records.size();
-
-                if ("INCREMENTAL".equals(syncMode) && !watermarkCol.isBlank() && !records.isEmpty()) {
-                    Object lastVal = records.get(records.size() - 1).get(watermarkCol);
-                    if (lastVal != null) newWatermark = lastVal.toString();
+        boolean incremental = "INCREMENTAL".equals(syncMode);
+        Progress progress = new Progress(prevWatermark);
+        String error = null;
+        try {
+            var svc = resolvePrimaryService(productId);
+            var rules = maskingEngine.mergeRules(loadResourceMaskDefaults(((Number) svc.get("resource_id")).longValue()),
+                    maskingEngine.parseRules(svc.get("masking_json")));
+            BatchReceiver receiver = (records, cursor) -> {
+                var masked = maskingEngine.maskRecords(records, rules);
+                progress.httpStatus = null;
+                for (int attempt = 1; ; attempt++) {
+                    try {
+                        progress.httpStatus = deliver(targetType, cfg, productId, masked);
+                        break;
+                    } catch (Exception ex) {
+                        if (attempt >= maxRetries) throw ex;
+                    }
                 }
-
-                // 全链路脱敏
-                Long resId = svc.get("resource_id") != null ? ((Number) svc.get("resource_id")).longValue() : null;
-                Map<String, DataMaskingEngine.MaskRule> rules = maskingEngine.mergeRules(
-                        loadResourceMaskDefaults(resId), maskingEngine.parseRules(svc.get("masking_json")));
-                List<Map<String, Object>> masked = maskingEngine.maskRecords(records, rules);
-
-                if (count > 0 || "FULL".equals(syncMode)) {
-                    httpStatus = deliver(targetType, cfg, productId, masked);
+                progress.count += records.size();
+                if (cursor != null) {
+                    jdbc.update("UPDATE data_push_job SET watermark_val=?, watermark_keys=?, updated_at=NOW() WHERE id=?",
+                            cursor.get(0), objectMapper.writeValueAsString(cursor.subList(1, cursor.size())), jobId);
+                    progress.watermark = cursor.get(0);
                 }
-
-                long duration = System.currentTimeMillis() - t0;
-                jdbc.update("UPDATE data_push_job SET watermark_val=?, last_run_at=NOW(), updated_at=NOW() WHERE id=?",
-                        newWatermark, jobId);
-                jdbc.update(
-                        "INSERT INTO data_push_log (push_job_id, trigger_type, status, record_count, prev_watermark, new_watermark, http_status, duration_ms) " +
-                        "VALUES (?, ?, 'SUCCESS', ?, ?, ?, ?, ?)",
-                        jobId, triggerType, count, prevWatermark, newWatermark, httpStatus, duration);
-
-                Map<String, Object> out = new LinkedHashMap<>();
-                out.put("status", "SUCCESS");
-                out.put("targetType", targetType);
-                out.put("recordCount", count);
-                out.put("prevWatermark", prevWatermark);
-                out.put("newWatermark", newWatermark);
-                out.put("durationMs", duration);
-                return out;
-            } catch (Exception e) {
-                lastErr = e;
-                log.warn("推送任务 [id={}] 第 {}/{} 次尝试失败: {}", jobId, attempt, maxRetries, e.getMessage());
+                progress.batch++;
+            };
+            long dsId = ((Number) svc.get("datasource_id")).longValue();
+            var info = dataSourceService.getConnInfo(dsId);
+            if ("ES_TEMPLATE".equals(svc.get("api_mode")) || Set.of("ES", "ELASTICSEARCH").contains(info.dsType())) {
+                if (incremental) throw new BusinessException("增量推送需要有主键的关系表");
+                svc.put("max_page_size", batchSize);
+                for (int page = 1; ; page++) {
+                    var result = queryEngine.execute(svc, Map.of("page", String.valueOf(page), "pageSize", String.valueOf(batchSize)));
+                    if (result.records().isEmpty() && result.hasMore()) throw new BusinessException("未读取到下一批数据");
+                    if (!result.records().isEmpty()) receiver.accept(result.records(), null);
+                    if (!result.hasMore()) break;
+                }
+            } else {
+                try (Connection conn = dataSourceService.openJdbcConnection(info)) {
+                    if ("POSTGRESQL".equals(info.dsType())) conn.setAutoCommit(false);
+                    var dialect = DqSqlDialect.fromDsType(info.dsType());
+                    List<String> order = new ArrayList<>();
+                    try (PreparedStatement ps = incremental
+                            ? incrementalQuery(conn, dsId, str(svc.get("table_name")), dialect, watermarkCol, job, order)
+                            : fullQuery(conn, svc, dialect)) {
+                        ps.setFetchSize("MYSQL".equals(info.dsType()) ? Integer.MIN_VALUE : batchSize);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            readBatches(rs, order, batchSize, receiver);
+                        }
+                    }
+                }
             }
+            jdbc.update("UPDATE data_push_job SET last_run_at=NOW(), updated_at=NOW() WHERE id=?", jobId);
+        } catch (Exception ex) {
+            error = Objects.toString(ex.getMessage(), ex.getClass().getSimpleName());
         }
-
         long duration = System.currentTimeMillis() - t0;
-        String errMsg = lastErr != null ? lastErr.getMessage() : "推送失败";
-        jdbc.update(
-                "INSERT INTO data_push_log (push_job_id, trigger_type, status, record_count, prev_watermark, new_watermark, duration_ms, error_message) " +
-                "VALUES (?, ?, 'FAILED', ?, ?, ?, ?, ?)",
-                jobId, triggerType, count, prevWatermark, prevWatermark, duration, errMsg);
-        throw new BusinessException("推送任务执行失败: " + errMsg);
+        jdbc.update("INSERT INTO data_push_log (push_job_id,trigger_type,status,record_count,prev_watermark,new_watermark,http_status,duration_ms,failed_batch,error_message) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                jobId, triggerType, error == null ? "SUCCESS" : "FAILED", progress.count, prevWatermark,
+                progress.watermark, progress.httpStatus, duration, error == null ? null : progress.batch, error);
+        if (error != null) throw new BusinessException("第 " + progress.batch + " 批失败，已确认 " + progress.count + " 条。" + error);
+        Map<String,Object> out = new LinkedHashMap<>();
+        out.put("status", "SUCCESS");
+        out.put("targetType", targetType);
+        out.put("recordCount", progress.count);
+        out.put("batchCount", progress.batch - 1);
+        out.put("prevWatermark", prevWatermark);
+        out.put("newWatermark", progress.watermark);
+        out.put("durationMs", duration);
+        return out;
     }
 
-    @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> pullRecords(Map<String, Object> svc, String syncMode, String watermarkCol, String prevWatermark, int batchSize) {
-        if ("INCREMENTAL".equals(syncMode) && !watermarkCol.isBlank()) {
-            Long dsId = ((Number) svc.get("datasource_id")).longValue();
-            String table = String.valueOf(svc.get("table_name"));
-            DqSqlDialect dialect = DqSqlDialect.POSTGRESQL;
-            try { dialect = DqSqlDialect.fromDsType(dataSourceService.getConnInfo(dsId).dsType()); } catch (Exception ignored) {}
-            String qTable = dialect.quoteTable(table);
-            String qCol = dialect.quoteIdent(watermarkCol);
-            List<Object> params = new ArrayList<>();
-            StringBuilder sql = new StringBuilder("SELECT * FROM ").append(qTable);
-            if (prevWatermark != null && !prevWatermark.isBlank()) {
-                sql.append(" WHERE ").append(dialect.castToVarchar(qCol)).append(" > ?");
-                params.add(prevWatermark);
-            }
-            sql.append(" ORDER BY ").append(qCol).append(" ASC LIMIT ").append(batchSize);
-            Map<String, Object> res = dataSourceService.executeParameterizedQuery(dsId, sql.toString(), params, 30);
-            return new ArrayList<>((List<Map<String, Object>>) res.getOrDefault("rows", List.of()));
+    private static class Progress {
+        int count;
+        int batch = 1;
+        Integer httpStatus;
+        String watermark;
+        Progress(String watermark) { this.watermark = watermark; }
+    }
+
+    @FunctionalInterface
+    private interface BatchReceiver {
+        void accept(List<Map<String,Object>> rows, List<String> cursor) throws Exception;
+    }
+
+    private PreparedStatement fullQuery(Connection conn, Map<String,Object> svc, DqSqlDialect dialect) throws SQLException {
+        var query = queryEngine.compileForPush(svc, dialect);
+        PreparedStatement ps = conn.prepareStatement(query.dataSql());
+        int index = 1;
+        for (Object value : query.dataParams()) ps.setObject(index++, value);
+        return ps;
+    }
+
+    private PreparedStatement incrementalQuery(Connection conn, long dsId, String table, DqSqlDialect dialect,
+                                                String column, Map<String,Object> job, List<String> order) throws Exception {
+        if (column.isBlank()) throw new BusinessException("增量推送请指定水位字段");
+        var keys = dataSourceService.getPrimaryKeyColumns(dsId, table);
+        if (keys.isEmpty()) throw new BusinessException("增量推送需要可识别的表主键，请配置主键或使用全量推送");
+        order.add(column);
+        for (String key : keys) if (!column.equals(key)) order.add(key);
+        String source = dialect.quoteTable(table);
+        List<String> fields = order.stream().map(dialect::quoteIdent).toList();
+        try (Statement st = conn.createStatement();
+             ResultSet nulls = st.executeQuery("SELECT COUNT(*) FROM " + source + " WHERE " + fields.get(0) + " IS NULL")) {
+            nulls.next();
+            if (nulls.getLong(1) > 0) throw new BusinessException("水位字段 " + column + " 存在空值，请补齐后推送");
         }
-        Map<String, Object> copySvc = new LinkedHashMap<>(svc);
-        copySvc.put("max_page_size", Math.max(batchSize, 1000));
-        return queryEngine.execute(copySvc, Map.of("page", "1", "pageSize", String.valueOf(batchSize))).records();
+        List<String> values = new ArrayList<>();
+        if (job.get("watermark_val") != null) {
+            values.add(job.get("watermark_val").toString());
+            if (job.get("watermark_keys") != null) {
+                values.addAll(objectMapper.readValue(job.get("watermark_keys").toString(), new TypeReference<List<String>>() {}));
+                if (values.size() != order.size()) throw new BusinessException("表主键已变化，请重新创建推送任务");
+            }
+        }
+        // (水位, 主键...) 的字典序条件。旧任务只有单列水位。
+        String condition = "";
+        for (int i = values.size() - 1; i >= 0; i--) {
+            String f = fields.get(i);
+            condition = f + " > ?" + (condition.isEmpty() ? "" : " OR (" + f + " = ? AND (" + condition + "))");
+        }
+        String sql = "SELECT * FROM " + source + (condition.isEmpty() ? "" : " WHERE " + condition)
+                + " ORDER BY " + String.join(", ", fields);
+        PreparedStatement ps = conn.prepareStatement(sql);
+        if (!values.isEmpty()) {
+            try (Statement st = conn.createStatement();
+                 ResultSet meta = st.executeQuery("SELECT " + String.join(", ", fields) + " FROM " + source + " WHERE 1=0")) {
+                int index = 1;
+                for (int i = 0; i < values.size(); i++) {
+                    int type = meta.getMetaData().getColumnType(i + 1);
+                    ps.setObject(index++, values.get(i), type);
+                    if (i + 1 < values.size()) ps.setObject(index++, values.get(i), type);
+                }
+            }
+        }
+        return ps;
+    }
+
+    private void readBatches(ResultSet rs, List<String> order, int size, BatchReceiver receiver) throws Exception {
+        var md = rs.getMetaData();
+        while (true) {
+            List<Map<String,Object>> rows = new ArrayList<>(size);
+            List<String> cursor = order.isEmpty() ? null : new ArrayList<>();
+            while (rows.size() < size && rs.next()) {
+                Map<String,Object> row = new LinkedHashMap<>();
+                for (int i = 1; i <= md.getColumnCount(); i++) row.put(md.getColumnLabel(i), rs.getObject(i));
+                rows.add(row);
+                if (cursor != null) {
+                    cursor.clear();
+                    for (String field : order) cursor.add(rs.getString(field));
+                }
+            }
+            if (rows.isEmpty()) break;
+            receiver.accept(rows, cursor);
+            if (rows.size() < size) break;
+        }
     }
 
     private Integer deliver(String targetType, Map<String, Object> cfg, Long productId, List<Map<String, Object>> records) throws Exception {
@@ -269,23 +354,25 @@ public class DataPushService implements ApplicationRunner {
                 req.header("X-Hub-Signature-256", "sha256=" + HmacSignVerifier.hmacSha256Hex(secret, payload));
             }
             HttpResponse<String> resp = httpClient.send(req.build(), HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() >= 400) {
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
                 throw new BusinessException("Webhook 返回错误状态码: " + resp.statusCode());
             }
             return resp.statusCode();
         } else if ("DB_TABLE".equals(targetType)) {
             Long targetDsId = Long.parseLong(cfg.get("datasourceId").toString());
             String targetTable = DqSqlDialect.requireIdent(str(cfg.get("tableName")));
-            for (Map<String, Object> row : records) {
-                List<String> cols = new ArrayList<>(row.keySet());
-                String colSql = cols.stream().map(DqSqlDialect::requireIdent).collect(Collectors.joining(", "));
-                String placeholders = String.join(", ", Collections.nCopies(cols.size(), "?"));
-                List<Object> vals = cols.stream().map(row::get).toList();
-                dataSourceService.executeParameterizedUpdate(targetDsId,
-                        "INSERT INTO " + targetTable + " (" + colSql + ") VALUES (" + placeholders + ")", vals);
+            try (Connection target = dataSourceService.openJdbcConnection(dataSourceService.getConnInfo(targetDsId))) {
+                target.setAutoCommit(false);
+                try {
+                    insertRows(target, targetTable, records);
+                    target.commit();
+                } catch (Exception ex) {
+                    target.rollback();
+                    throw ex;
+                }
             }
             return 200;
-        } else {
+        } else if ("KAFKA".equals(targetType)) {
             String topic = str(cfg.getOrDefault("topic", "dc-product-push"));
             Properties props = new Properties();
             props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafkaBootstrap);
@@ -295,6 +382,25 @@ public class DataPushService implements ApplicationRunner {
                 producer.send(new ProducerRecord<>(topic, String.valueOf(productId), payload)).get(5, TimeUnit.SECONDS);
             }
             return 200;
+        }
+        throw new BusinessException("不支持的推送目标 " + targetType);
+    }
+
+    private void insertRows(Connection target, String table, List<Map<String,Object>> rows) throws SQLException {
+        List<String> cols = new ArrayList<>(rows.get(0).keySet());
+        String names = cols.stream().map(DqSqlDialect::requireIdent).collect(Collectors.joining(", "));
+        String placeholders = String.join(", ", Collections.nCopies(cols.size(), "?"));
+        try (PreparedStatement ps = target.prepareStatement("INSERT INTO " + table + " (" + names + ") VALUES (" + placeholders + ")")) {
+            for (var row : rows) {
+                if (!row.keySet().equals(rows.get(0).keySet())) throw new BusinessException("同一批次目标表字段不一致");
+                for (int i = 0; i < cols.size(); i++) ps.setObject(i + 1, row.get(cols.get(i)));
+                ps.addBatch();
+            }
+            int[] results = ps.executeBatch();
+            if (results.length != rows.size()) throw new BusinessException("目标表未确认整批写入");
+            for (int result : results) {
+                if (result != 1 && result != Statement.SUCCESS_NO_INFO) throw new BusinessException("目标表未确认写入");
+            }
         }
     }
 

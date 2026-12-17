@@ -80,7 +80,7 @@ public final class PlaceDwsBlueGreenPublishJob {
                 .flatMap(new PostgresTableSource("geo_dwd_src", jdbcUrl, dbUser, dbPass, geoSql, 5000))
                 .name("geo_dwd_src:table_input").setParallelism(1);
 
-        var joinSpec = new DistributedSpatialJoinExecutor.JoinSpec(
+        var joinSpec = new com.datacollect.flink.spatial.SpatialMatch.JoinSpec(
                 "place_spatial_join",
                 "std_id", "std_id",
                 "geom_simplified", "geom_simplified",
@@ -265,7 +265,7 @@ public final class PlaceDwsBlueGreenPublishJob {
                     .flatMap(new PostgresTableSource("geo_dwd_src", jdbcUrl, dbUser, dbPass, geoSql, 5000))
                     .name("geo_dwd_src:table_input").setParallelism(1);
 
-            var joinSpec = new DistributedSpatialJoinExecutor.JoinSpec(
+            var joinSpec = new com.datacollect.flink.spatial.SpatialMatch.JoinSpec(
                     "place_spatial_join",
                     "std_id", "std_id",
                     "geom_simplified", "geom_simplified",

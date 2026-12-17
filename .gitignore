@@ -25,3 +25,4 @@ venv/
 #deploy/runtime/
 
 deploy/
+flink-operators/target/

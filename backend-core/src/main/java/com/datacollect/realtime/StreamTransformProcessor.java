@@ -1,6 +1,8 @@
 package com.datacollect.realtime;
 
 import com.datacollect.common.CryptoService;
+import com.datacollect.common.BusinessException;
+import com.datacollect.etl.DagModels.DagEdge;
 import com.datacollect.etl.DagModels.DagNode;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,7 +26,7 @@ public class StreamTransformProcessor {
         for (DagNode node : processNodes) {
             List<Map<String, Object>> next = new ArrayList<>();
             for (Map<String, Object> rec : current) {
-                next.addAll(applySingle(rec, node));
+                next.addAll(applySingle(rec, node, null));
             }
             current = next;
             if (current.isEmpty()) break;
@@ -32,48 +34,89 @@ public class StreamTransformProcessor {
         return current;
     }
 
-    /**
-     * 逐节点追踪实时流试跑结果，返回与离线预运行一致的节点预览结构，供画布按节点查看中间数据变化。
-     */
-    public Map<String, Object> tracePipeline(Map<String, Object> initialRecord, List<DagNode> orderedNodes) {
-        List<Map<String, Object>> current = List.of(new LinkedHashMap<>(initialRecord));
-        List<Map<String, Object>> nodeTraces = new ArrayList<>();
-        boolean success = true;
-        String errorMessage = null;
-        long totalStart = System.currentTimeMillis();
+    /** 图按作业编译一次。每条消息独立收集各节点的到达记录，保留相同记录的多次到达。 */
+    static final class Plan {
+        final List<DagNode> ordered;
+        final List<DagNode> sources;
+        final Map<String,List<String>> targets = new HashMap<>();
+        final Map<String,StreamExpression.Formula> formulas;
 
-        for (DagNode node : orderedNodes) {
-            long start = System.currentTimeMillis();
-            int inRows = current.size();
-            String key = node.operatorKey();
-            try {
-                if (key.endsWith("_source")) {
-                    nodeTraces.add(buildTrace(node, "SUCCESS", 1, current.size(), System.currentTimeMillis() - start, current, null));
-                } else if (key.endsWith("_sink")) {
-                    nodeTraces.add(buildTrace(node, "SUCCESS", inRows, current.size(), System.currentTimeMillis() - start, current, null));
-                } else {
-                    List<Map<String, Object>> next = new ArrayList<>();
-                    for (Map<String, Object> rec : current) {
-                        next.addAll(applySingle(new LinkedHashMap<>(rec), node));
-                    }
-                    current = next;
-                    nodeTraces.add(buildTrace(node, "SUCCESS", inRows, current.size(), System.currentTimeMillis() - start, current, null));
-                }
-            } catch (Exception e) {
-                success = false;
-                errorMessage = "节点 [" + node.label() + "] 处理失败: " + e.getMessage();
-                nodeTraces.add(buildTrace(node, "FAILED", inRows, 0, System.currentTimeMillis() - start, List.of(), e.getMessage()));
-                break;
-            }
+        Plan(List<DagNode> ordered, List<DagEdge> edges, Map<String,StreamExpression.Formula> formulas) {
+            this.ordered = List.copyOf(ordered);
+            sources = ordered.stream().filter(n -> n.operatorKey().endsWith("_source")).toList();
+            for (var edge : edges) targets.computeIfAbsent(edge.source(), k -> new ArrayList<>()).add(edge.target());
+            this.formulas = Map.copyOf(formulas);
         }
 
-        Map<String, Object> res = new LinkedHashMap<>();
-        res.put("success", success);
-        res.put("errorMessage", errorMessage);
-        res.put("totalDurationMs", System.currentTimeMillis() - totalStart);
-        res.put("nodes", nodeTraces);
-        res.put("outputRecords", current);
-        return res;
+        DagNode source(String id) {
+            if (id == null || id.isBlank()) {
+                if (sources.size() == 1) return sources.get(0);
+                throw new BusinessException("请指定测试消息的来源节点 sourceNodeId");
+            }
+            return sources.stream().filter(n -> n.id().equals(id)).findFirst()
+                    .orElseThrow(() -> new BusinessException("找不到实时来源节点 " + id));
+        }
+    }
+
+    @FunctionalInterface
+    interface Sink {
+        void write(DagNode node, Map<String,Object> record) throws Exception;
+    }
+
+    record Step(DagNode node, int inRows, List<Map<String,Object>> output, int errors, String error, long millis) {}
+
+    void route(Plan plan, DagNode source, Map<String,Object> record, Sink sink, java.util.function.Consumer<Step> observer) {
+        Map<String,List<Map<String,Object>>> pending = new HashMap<>();
+        pending.put(source.id(),List.of(record));
+        for (DagNode node : plan.ordered) {
+            var input = pending.remove(node.id());
+            if (input == null) input = List.of();
+            long start = System.nanoTime();
+            List<Map<String,Object>> output = new ArrayList<>();
+            int errors = 0;
+            String error = null;
+            for (var row : input) {
+                try {
+                    if (node.id().equals(source.id())) output.add(row);
+                    else if (node.operatorKey().endsWith("_sink")) {
+                        sink.write(node,new LinkedHashMap<>(row));
+                        output.add(row);
+                    } else {
+                        output.addAll(applySingle(new LinkedHashMap<>(row),node,plan.formulas.get(node.id())));
+                    }
+                } catch (Exception e) {
+                    errors++;
+                    error = Objects.toString(e.getMessage(),e.getClass().getSimpleName());
+                }
+            }
+            observer.accept(new Step(node,input.size(),output,errors,error,(System.nanoTime()-start)/1_000_000));
+            if (!output.isEmpty()) for (String target : plan.targets.getOrDefault(node.id(),List.of()))
+                pending.computeIfAbsent(target,k -> new ArrayList<>()).addAll(output);
+        }
+    }
+
+    Map<String,Object> tracePipeline(Map<String,Object> input, Plan plan, DagNode source) {
+        long start = System.currentTimeMillis();
+        List<Map<String,Object>> traces = new ArrayList<>();
+        List<Map<String,Object>> finalRows = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        route(plan,source,input,(n,row) -> {}, step -> {
+            var n = step.node();
+            if (step.error() != null) errors.add("节点 [" + n.label() + "] 处理失败: " + step.error());
+            var trace = buildTrace(n, step.errors() > 0 ? "FAILED" : step.inRows() == 0 ? "SKIPPED" : "SUCCESS",
+                    step.inRows(),step.output().size(),step.millis(),step.output(),step.error());
+            trace.put("errorCount",step.errors());
+            traces.add(trace);
+            if (!plan.targets.containsKey(n.id())) finalRows.addAll(step.output());
+        });
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("sourceNodeId",source.id());
+        result.put("success",errors.isEmpty());
+        result.put("errorMessage",errors.isEmpty() ? null : String.join("；",errors));
+        result.put("totalDurationMs",System.currentTimeMillis()-start);
+        result.put("nodes",traces);
+        result.put("outputRecords",finalRows);
+        return result;
     }
 
     private Map<String, Object> buildTrace(
@@ -110,7 +153,7 @@ public class StreamTransformProcessor {
         return m;
     }
 
-    private List<Map<String, Object>> applySingle(Map<String, Object> rec, DagNode node) throws Exception {
+    private List<Map<String, Object>> applySingle(Map<String, Object> rec, DagNode node, StreamExpression.Formula formula) throws Exception {
         Map<String, Object> p = node.safeParams();
         return switch (node.operatorKey()) {
             // 原生实时算子
@@ -209,12 +252,14 @@ public class StreamTransformProcessor {
             case "clean_add_col" -> {
                 String target = str(p.get("targetField"), "");
                 String expr = str(p.get("expr"), "");
-                if (expr.startsWith("'") && expr.endsWith("'") && expr.length() >= 2) {
-                    expr = expr.substring(1, expr.length() - 1);
-                }
-                if (!target.isEmpty()) {
-                    rec.put(target, expr);
-                }
+                String mode = str(p.get("valueMode"),"CONSTANT");
+                if ("EXPRESSION".equals(mode)) {
+                    rec.put(target,(formula == null ? StreamExpression.compile(expr) : formula).apply(rec));
+                } else if ("CONSTANT".equals(mode)) {
+                    if (expr.startsWith("'") && expr.endsWith("'") && expr.length() >= 2)
+                        expr = expr.substring(1,expr.length()-1);
+                    rec.put(target,expr);
+                } else throw new BusinessException("未知新增列模式 " + mode);
                 yield List.of(rec);
             }
             case "clean_drop_col" -> {
@@ -225,7 +270,7 @@ public class StreamTransformProcessor {
                 }
                 yield List.of(rec);
             }
-            default -> List.of(rec);
+            default -> throw new BusinessException("未知实时处理算子 " + node.operatorKey());
         };
     }
 
@@ -242,7 +287,7 @@ public class StreamTransformProcessor {
             case "CONTAINS" -> actual != null && actual.toString().contains(expected);
             case "GT" -> actual != null && toDouble(actual) > toDouble(expected);
             case "LT" -> actual != null && toDouble(actual) < toDouble(expected);
-            default -> true;
+            default -> throw new BusinessException("未知过滤条件 " + op);
         };
     }
 
@@ -313,7 +358,7 @@ public class StreamTransformProcessor {
     }
 
     @SuppressWarnings("unchecked")
-    private Object resolvePath(Map<String, Object> map, String path) {
+    static Object resolvePath(Map<String, Object> map, String path) {
         if (path == null || path.isBlank()) return null;
         if (map.containsKey(path)) return map.get(path);
         Object cur = map;

@@ -1,5 +1,9 @@
 server:
   port: 8080
+  # Hive standalone 包附带旧版 javax JSP，API 服务不注册该 Servlet。
+  servlet:
+    jsp:
+      registered: false
 
 spring:
   application:

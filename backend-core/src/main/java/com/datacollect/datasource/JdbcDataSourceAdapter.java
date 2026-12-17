@@ -58,16 +58,24 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         };
     }
 
-    private Connection openConnection(DataSourceConfigDto.ConnInfo info) throws SQLException {
+    private static class MissingDriver extends BusinessException {
+        MissingDriver(String message) { super(message); }
+    }
+
+    Connection openConnection(DataSourceConfigDto.ConnInfo info) throws SQLException {
         String type = info.dsType().toUpperCase();
         String driver = driverClassName(type);
         try {
             Class.forName(driver);
-        } catch (ClassNotFoundException e) {
-            throw new BusinessException("当前运行环境未加载 " + type + " 驱动 (" + driver + ")，请将对应 JDBC 驱动放入 lib 目录后重试");
+        } catch (ClassNotFoundException | LinkageError e) {
+            throw new MissingDriver("未加载 " + type + " 驱动或其依赖，请核对后端打包内容 (" + driver + ")");
         }
         DriverManager.setLoginTimeout(8);
-        return DriverManager.getConnection(buildJdbcUrl(info), info.username(), info.plainPassword());
+        try {
+            return DriverManager.getConnection(buildJdbcUrl(info), info.username(), info.plainPassword());
+        } catch (LinkageError e) {
+            throw new MissingDriver(type + " 驱动依赖加载失败 " + e.getMessage());
+        }
     }
 
     private void validateIdent(String ident, String label) {
@@ -81,6 +89,11 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         long start = System.currentTimeMillis();
         try (Connection conn = openConnection(info)) {
             DatabaseMetaData meta = conn.getMetaData();
+            if (Set.of("TRINO","ICEBERG","HIVE").contains(info.dsType().toUpperCase())) {
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT 1")) {
+                    if (!rs.next()) throw new SQLException("连接探测未返回结果");
+                }
+            }
             long elapsed = System.currentTimeMillis() - start;
             return Map.of(
                     "success", true,
@@ -92,6 +105,7 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         } catch (Exception e) {
             return Map.of(
                     "success", false,
+                    "failureType", e instanceof MissingDriver ? "DRIVER_MISSING" : "CONNECTION_FAILED",
                     "latencyMs", System.currentTimeMillis() - start,
                     "message", e.getMessage() != null ? e.getMessage() : "连接失败",
                     "jdbcUrl", buildJdbcUrl(info)
@@ -99,12 +113,21 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         }
     }
 
+    private String metadataSchema(Connection conn, DataSourceConfigDto.ConnInfo info) throws SQLException {
+        return switch (info.dsType().toUpperCase()) {
+            case "POSTGRESQL" -> "public";
+            case "MYSQL" -> null;
+            case "HIVE" -> info.databaseName();
+            default -> conn.getSchema();
+        };
+    }
+
     @Override
     public List<String> listTables(DataSourceConfigDto.ConnInfo info) {
         List<String> tables = new ArrayList<>();
         try (Connection conn = openConnection(info)) {
             DatabaseMetaData meta = conn.getMetaData();
-            String schema = "POSTGRESQL".equalsIgnoreCase(info.dsType()) ? "public" : null;
+            String schema = metadataSchema(conn, info);
             try (ResultSet rs = meta.getTables(conn.getCatalog(), schema, "%", new String[]{"TABLE", "VIEW"})) {
                 while (rs.next()) {
                     tables.add(rs.getString("TABLE_NAME"));
@@ -125,7 +148,7 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         List<Map<String, Object>> cols = new ArrayList<>();
         try (Connection conn = openConnection(info)) {
             DatabaseMetaData meta = conn.getMetaData();
-            String schema = "POSTGRESQL".equalsIgnoreCase(info.dsType()) ? "public" : null;
+            String schema = metadataSchema(conn, info);
             try (ResultSet rs = meta.getColumns(conn.getCatalog(), schema, tableName, "%")) {
                 while (rs.next()) {
                     Map<String, Object> col = new LinkedHashMap<>();
@@ -145,6 +168,15 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         }
     }
 
+    static String pageClause(String type, long offset, int size) {
+        return switch (type.toUpperCase()) {
+            case "ORACLE" -> " OFFSET " + offset + " ROWS FETCH NEXT " + size + " ROWS ONLY";
+            case "HIVE" -> " LIMIT " + offset + ", " + size;
+            case "TRINO", "ICEBERG" -> " OFFSET " + offset + " LIMIT " + size;
+            default -> " LIMIT " + size + " OFFSET " + offset;
+        };
+    }
+
     @Override
     public PageResult<Map<String, Object>> queryTable(DataSourceConfigDto.ConnInfo info, DataSourceConfigDto.QueryRequest req) {
         validateIdent(req.tableName(), "表");
@@ -153,18 +185,26 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         if (req.filterColumn() != null && !req.filterColumn().isBlank() && req.filterValue() != null && !req.filterValue().isBlank()) {
             validateIdent(req.filterColumn(), "过滤字段");
             String op = req.filterOp() == null ? "LIKE" : req.filterOp().toUpperCase();
+            String textType = switch (info.dsType().toUpperCase()) {
+                case "MYSQL" -> "CHAR";
+                case "HIVE" -> "STRING";
+                case "ORACLE", "DAMENG" -> "VARCHAR2(4000)";
+                case "TRINO", "ICEBERG" -> "VARCHAR";
+                default -> "TEXT";
+            };
+            String text = "CAST(" + req.filterColumn() + " AS " + textType + ")";
             switch (op) {
-                case "EQ", "=" -> { where.append(" WHERE CAST(").append(req.filterColumn()).append(" AS TEXT) = ?"); args.add(req.filterValue()); }
-                case "NE", "!=" -> { where.append(" WHERE CAST(").append(req.filterColumn()).append(" AS TEXT) <> ?"); args.add(req.filterValue()); }
+                case "EQ", "=" -> { where.append(" WHERE ").append(text).append(" = ?"); args.add(req.filterValue()); }
+                case "NE", "!=" -> { where.append(" WHERE ").append(text).append(" <> ?"); args.add(req.filterValue()); }
                 case "GT", ">" -> { where.append(" WHERE ").append(req.filterColumn()).append(" > ?"); args.add(parseNumberOrString(req.filterValue())); }
                 case "LT", "<" -> { where.append(" WHERE ").append(req.filterColumn()).append(" < ?"); args.add(parseNumberOrString(req.filterValue())); }
-                default -> { where.append(" WHERE CAST(").append(req.filterColumn()).append(" AS TEXT) LIKE ?"); args.add("%" + req.filterValue() + "%"); }
+                default -> { where.append(" WHERE ").append(text).append(" LIKE ?"); args.add("%" + req.filterValue() + "%"); }
             }
         }
 
         String countSql = "SELECT COUNT(*) FROM " + req.tableName() + where;
-        int offset = (req.safePage() - 1) * req.safeSize();
-        String dataSql = "SELECT * FROM " + req.tableName() + where + " LIMIT " + req.safeSize() + " OFFSET " + offset;
+        long offset = (req.safePage() - 1L) * req.safeSize();
+        String dataSql = "SELECT * FROM " + req.tableName() + where + pageClause(info.dsType(), offset, req.safeSize());
 
         try (Connection conn = openConnection(info)) {
             long total = 0;
@@ -316,8 +356,10 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         List<String> pks = new ArrayList<>();
         try (Connection conn = openConnection(info)) {
             DatabaseMetaData meta = conn.getMetaData();
-            String schema = "POSTGRESQL".equalsIgnoreCase(info.dsType()) ? "public" : null;
-            try (ResultSet rs = meta.getPrimaryKeys(conn.getCatalog(), schema, tableName)) {
+            String schema = metadataSchema(conn, info);
+            String[] parts = tableName.split("\\.");
+            if (parts.length == 2) schema = parts[0];
+            try (ResultSet rs = meta.getPrimaryKeys(conn.getCatalog(), schema, parts[parts.length - 1])) {
                 while (rs.next()) {
                     pks.add(rs.getString("COLUMN_NAME"));
                 }

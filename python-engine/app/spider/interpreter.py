@@ -74,6 +74,11 @@ def extract_values(content: str, mode: str, expr: str, multiple: bool) -> Any:
     raise ValueError(f"Unsupported extractor mode: {mode}")
 
 
+class FlowContext(dict):
+    # 字节只属于本次流程，不进入变量、日志和 JSON 输出。
+    response_bytes: Optional[bytes] = None
+
+
 class SpiderInterpreter:
     def __init__(self, core_url: str, internal_token: str, minio_endpoint: str, minio_ak: str, minio_sk: str):
         self.core_url = core_url.rstrip("/")
@@ -154,7 +159,7 @@ class SpiderInterpreter:
         if not start_node:
             return {"success": False, "error": "爬虫流程为空", "logs": [], "outputs": []}
 
-        ctx: Dict[str, Any] = {}
+        ctx = FlowContext()
         try:
             await self._exec_chain(start_node["id"], nodes, out_edges, ctx, dry_run, depth)
             return {
@@ -178,7 +183,7 @@ class SpiderInterpreter:
         node_id: str,
         nodes: Dict[str, Dict[str, Any]],
         out_edges: Dict[str, List[Dict[str, Any]]],
-        ctx: Dict[str, Any],
+        ctx: FlowContext,
         dry_run: bool,
         depth: int,
     ) -> None:
@@ -256,7 +261,7 @@ class SpiderInterpreter:
         node: Dict[str, Any],
         nodes: Dict[str, Dict[str, Any]],
         out_edges: Dict[str, List[Dict[str, Any]]],
-        ctx: Dict[str, Any],
+        ctx: FlowContext,
         dry_run: bool,
         depth: int,
     ) -> None:
@@ -287,7 +292,8 @@ class SpiderInterpreter:
             ctx[var_name] = val
             await self._exec_chain(body_start, nodes, out_edges, ctx, dry_run, depth)
 
-    async def _exec_crawl(self, params: Dict[str, Any], ctx: Dict[str, Any]) -> tuple[int, str]:
+    async def _exec_crawl(self, params: Dict[str, Any], ctx: FlowContext) -> tuple[int, str]:
+        ctx.response_bytes = None
         method = (params.get("method") or "GET").upper()
         url = render_template(params.get("url") or "", ctx)
         if not url:
@@ -385,6 +391,7 @@ class SpiderInterpreter:
         ctx["status_code"] = resp.status_code
         ctx["response_headers"] = dict(resp.headers)
         ctx["cookies"] = dict(self.cookie_jar)
+        ctx.response_bytes = resp.content
         ctx["last_response"] = resp.text
 
         extractors = params.get("extractors") or []
@@ -434,6 +441,9 @@ class SpiderInterpreter:
         else:
             sqls.append(render_template(sql_tpl, ctx))
 
+        result_var = (params.get("resultVar") or "").strip()
+        rows = []
+        queried = False
         affected = 0
         async with httpx.AsyncClient(timeout=20) as client:
             for sql in sqls:
@@ -448,15 +458,29 @@ class SpiderInterpreter:
                 if body.get("code", 0) != 0:
                     raise RuntimeError(body.get("message", "SQL 执行失败"))
                 data = body.get("data") or {}
-                affected += int(data.get("affectedRows") or data.get("count") or 1)
-        return affected, f"在数据源 #{ds_id} 执行 {len(sqls)} 条 SQL，影响/返回 {affected} 行"
+                if data.get("type") == "QUERY":
+                    queried = True
+                    if result_var:
+                        rows.extend(data["rows"])
+                    affected += len(data["rows"])
+                else:
+                    affected += int(data["affectedRows"])
+        message = f"在数据源 #{ds_id} 执行 {len(sqls)} 条 SQL，影响/返回 {affected} 行"
+        if result_var and (queried or not sqls):
+            ctx[result_var] = rows
+            message += f"，结果变量 {result_var} 共 {len(rows)} 条"
+        return affected, message
 
-    def _exec_oss(self, params: Dict[str, Any], ctx: Dict[str, Any], dry_run: bool) -> tuple[int, str]:
+    def _exec_oss(self, params: Dict[str, Any], ctx: FlowContext, dry_run: bool) -> tuple[int, str]:
         action = (params.get("action") or "UPLOAD").upper()
         bucket = params.get("bucket") or "datacollect-files"
         object_key = render_template(params.get("objectKey") or "spider/output.json", ctx)
         if dry_run:
             return 0, f"[调试模式] 跳过 OSS {action}: {bucket}/{object_key}"
+
+        mode = (params.get("contentMode") or "TEMPLATE").upper()
+        if action != "DELETE" and mode == "RAW" and ctx.response_bytes is None:
+            raise ValueError("没有可上传的原始响应，请先执行 HTTP 请求并检查 URL 去重设置")
 
         client = self._get_minio()
         if not client.bucket_exists(bucket):
@@ -464,8 +488,15 @@ class SpiderInterpreter:
         if action == "DELETE":
             client.remove_object(bucket, object_key)
             return 1, f"已从 OSS 删除: {bucket}/{object_key}"
-        content = render_template(params.get("content") or "{{last_response}}", ctx)
-        raw = content.encode("utf-8") if isinstance(content, str) else json.dumps(content, ensure_ascii=False).encode("utf-8")
+
+        if mode == "RAW":
+            raw = ctx.response_bytes
+        elif mode == "TEMPLATE":
+            content = render_template(params.get("content") or "{{last_response}}", ctx)
+            raw = content.encode("utf-8") if isinstance(content, str) else json.dumps(content, ensure_ascii=False).encode("utf-8")
+        else:
+            raise ValueError(f"不支持的 OSS 内容来源: {mode}")
+
         client.put_object(bucket, object_key, BytesIO(raw), length=len(raw), content_type="application/octet-stream")
         return 1, f"已上传至 OSS: {bucket}/{object_key} ({len(raw)} bytes)"
 

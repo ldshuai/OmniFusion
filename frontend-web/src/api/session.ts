@@ -40,3 +40,8 @@ window.addEventListener('storage', ({ key }) => {
   if (account.value?.roles.includes('WORKSPACE')) return
   if (key === 'dc_token' || key === 'dc_user' || key === null) account.value = storedAccount()
 })
+
+export function canReview(assignedId?: number | null) {
+  const user = account.value
+  return !!user && (user.id === assignedId || user.roles.some(role => ['ADMIN', 'AUDITOR', 'WORKSPACE'].includes(role)))
+}

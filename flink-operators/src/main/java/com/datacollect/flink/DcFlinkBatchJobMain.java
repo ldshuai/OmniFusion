@@ -11,6 +11,7 @@ import com.datacollect.flink.quality.FlinkQualityGateFunction;
 import com.datacollect.flink.spatial.DistributedSpatialJoinExecutor;
 import com.datacollect.flink.spatial.JtsSpatialFunctions;
 import com.datacollect.flink.sql.FlinkSqlOperator;
+import com.datacollect.flink.sql.BatchSchemas;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.flink.api.common.RuntimeExecutionMode;
@@ -69,6 +70,8 @@ public class DcFlinkBatchJobMain {
 
         Map<String, DataStream<GenericRow>> streams = new LinkedHashMap<>();
         StreamTableEnvironment tableEnv = null;
+        FlinkSqlOperator sqlOperator = new FlinkSqlOperator();
+        BatchSchemas schemas = new BatchSchemas(spec.path("nodes"), sqlOperator);
         boolean hasStreamSink = false;
         for (JsonNode node : spec.path("nodes")) {
             String id = node.path("id").asText();
@@ -79,9 +82,7 @@ public class DcFlinkBatchJobMain {
 
             switch (op) {
                 case "table_input", "sql_input" -> {
-                    String querySql = "sql_input".equals(op)
-                            ? p.path("sql").asText()
-                            : "SELECT * FROM " + p.path("tableName").asText();
+                    String querySql = BatchSchemas.query(op, p);
                     DataStream<GenericRow> s = env.fromData(1).setParallelism(1)
                             .flatMap(new PostgresTableSource(
                                     id,
@@ -100,7 +101,7 @@ public class DcFlinkBatchJobMain {
                     String mode = p.path("mode").asText("TRANSFORM").trim().toUpperCase(Locale.ROOT);
                     String sql = p.path("sql").asText("");
                     if ("STANDALONE".equals(mode)) {
-                        DataStream<GenericRow> out = FlinkSqlOperator.executeStandalone(
+                        DataStream<GenericRow> out = sqlOperator.executeStandalone(
                                 tableEnv, id, sql, p.path("resultViewName").asText(""));
                         if (out != null) streams.put(id, out);
                     } else {
@@ -108,14 +109,13 @@ public class DcFlinkBatchJobMain {
                         for (String u : upstreams) {
                             if (streams.containsKey(u)) inStreams.add(streams.get(u));
                         }
-                        DataStream<GenericRow> out = FlinkSqlOperator.executeTransform(
+                        DataStream<GenericRow> out = sqlOperator.executeTransform(
                                 tableEnv, id, inStreams, sql, p.path("inputSchema").asText(""));
                         streams.put(id, out);
                     }
                 }
                 case "csv_input" -> {
-                    DataStream<GenericRow> s = env.fromData(1).setParallelism(1)
-                            .flatMap(new GenericCsvArchiveSource(
+                    GenericCsvArchiveSource source = new GenericCsvArchiveSource(
                                     id,
                                     p.path("uri").asText(),
                                     p.path("fileName").asText(""),
@@ -125,7 +125,10 @@ public class DcFlinkBatchJobMain {
                                     p.path("zipEntry").asText(""),
                                     p.path("quoteChar").asText("\""),
                                     p.path("maxRows").asLong(0L)
-                            )).name(id + ":csv_input").setParallelism(1);
+                            );
+                    schemas.register(id, source);
+                    DataStream<GenericRow> s = env.fromData(1).setParallelism(1)
+                            .flatMap(source).name(id + ":csv_input").setParallelism(1);
                     streams.put(id, s);
                 }
                 case "spatial_file_input" -> {
@@ -210,7 +213,7 @@ public class DcFlinkBatchJobMain {
                 case "spatial_join" -> {
                     DataStream<GenericRow> left = streams.get(upstreams.get(0));
                     DataStream<GenericRow> right = streams.get(upstreams.get(1));
-                    var jSpec = new DistributedSpatialJoinExecutor.JoinSpec(
+                    var jSpec = new com.datacollect.flink.spatial.SpatialMatch.JoinSpec(
                             id,
                             p.path("leftIdField").asText("id"),
                             p.path("rightIdField").asText("id"),
@@ -220,15 +223,14 @@ public class DcFlinkBatchJobMain {
                             p.path("gridPrecision").asInt(5),
                             p.path("equalKeys").asText(""),
                             p.path("extraMatchMode").asText("NONE"),
-                            p.path("oneToOne").asBoolean(true));
+                            p.path("oneToOne").asBoolean(true), p.path("joinType").asText("INNER"));
+                    for (var col : schemas.resolve(id)) jSpec.columns.add(col.name());
                     streams.put(id, DistributedSpatialJoinExecutor.execute(left, right, jSpec));
                 }
                 case "quality_gate" -> {
-                    String rulesJson = p.path("inlineRulesJson").asText("[]");
-                    String failAction = p.path("failAction").asText("QUARANTINE");
                     SingleOutputStreamOperator<GenericRow> gated = streams.get(upstreams.get(0))
-                            .process(new FlinkQualityGateFunction(id, rulesJson, failAction, runInstanceId))
-                            .name(id + ":quality_gate");
+                            .transform(id + ":quality_gate", org.apache.flink.api.common.typeinfo.TypeInformation.of(GenericRow.class),
+                                    new FlinkQualityGateFunction(id,p)).setParallelism(1);
                     streams.put(id, gated);
                     String qJdbc = p.path("quarantineJdbcUrl").asText("");
                     String qTable = p.path("quarantineTable").asText("");
@@ -243,21 +245,32 @@ public class DcFlinkBatchJobMain {
                                         "APPEND",
                                         "",
                                         "",
-                                        "raw_payload",
+                                        "",
                                         2000
                                 )).name(id + ":quarantine_sink");
                     }
                 }
-                case "union" -> {
-                    DataStream<GenericRow> merged = streams.get(upstreams.get(0));
-                    for (int i = 1; i < upstreams.size(); i++) {
-                        merged = merged.union(streams.get(upstreams.get(i)));
-                    }
-                    streams.put(id, merged);
+                case "sec_mask", "sec_md5", "sec_base64", "sec_hex", "sec_sm2", "sec_sm4" ->
+                        streams.put(id, streams.get(upstreams.get(0)).map(new SecurityFieldMap(id, op, p)).name(id + ":" + op));
+                case "filter", "join", "sort", "union", "intersect", "except", "row_number", "clean_filter",
+                     "expression", "type_cast", "case_convert", "regex_replace", "cond_expr", "str_length",
+                     "regex_count", "json_query", "pivot", "unpivot", "clean_fill", "clean_dedup", "clean_split",
+                     "clean_extract", "clean_merge", "clean_replace", "clean_compare", "clean_add_col",
+                     "clean_drop_col", "clean_transform", "clean_sample",
+                     "agg_group", "agg_sum", "agg_count", "agg_count_distinct", "agg_avg", "agg_max", "agg_min",
+                     "agg_median", "agg_stddev", "agg_variance", "agg_arg_max", "agg_arg_min",
+                     "dt_calc", "dt_diff", "dt_extract", "dt_stage", "dt_timestamp", "num_normalize", "num_expr",
+                     "num_log", "num_pow", "num_sqrt", "num_cbrt", "num_round", "num_ceil", "num_floor",
+                     "num_radix_encode", "num_radix_decode", "num_random" -> {
+                    if (tableEnv == null) tableEnv = StreamTableEnvironment.create(env);
+                    for (String source : upstreams) schemas.resolve(source);
+                    streams.put(id, sqlOperator.executeNode(tableEnv, id, op, p, upstreams, streams));
                 }
                 case "table_output" -> {
                     DataStream<GenericRow> in = streams.get(upstreams.get(0));
-                    in.addSink(new PostgresCopyUpsertSink(
+                    boolean sorted = sqlOperator.sorted(upstreams.get(0));
+                    if (sorted) in = in.forward();
+                    var sink = in.addSink(new PostgresCopyUpsertSink(
                             id,
                             p.path("jdbcUrl").asText(),
                             p.path("username").asText(),
@@ -269,6 +282,7 @@ public class DcFlinkBatchJobMain {
                             p.path("jsonbColumns").asText(""),
                             p.path("batchSize").asInt(5000)
                     )).name(id + ":table_output");
+                    if (sorted || "OVERWRITE".equals(p.path("writeMode").asText())) sink.setParallelism(1);
                     hasStreamSink = true;
                 }
                 case "es_output" -> {

@@ -66,6 +66,40 @@ public class GenericCsvArchiveSource extends RichFlatMapFunction<Integer, Generi
         this.readCounter = getRuntimeContext().getLongCounter("node." + nodeId + ".out");
     }
 
+    private String[] headers(BufferedReader br, String delim, boolean noQuote) throws IOException {
+        String[] names;
+        if (hasHeader) {
+            String line = br.readLine();
+            if (line == null) return null;
+            names = splitLine(stripBom(line), delim, noQuote);
+        } else if (columnNames != null && !columnNames.isBlank()) {
+            names = columnNames.split(",");
+        } else return null;
+        for (int i = 0; i < names.length; i++) {
+            names[i] = names[i].trim().isEmpty() ? "c" + i : names[i].trim();
+        }
+        return names;
+    }
+
+    public List<String> columns() throws IOException {
+        Path path = new Path(uri);
+        String delim = unescapeDelimiter(delimiter);
+        boolean noQuote = "NONE".equalsIgnoreCase(quoteChar);
+        try (InputStream raw = path.getFileSystem().open(path);
+             InputStream target = unwrapArchive(raw, fileName, zipEntry);
+             BufferedReader br = new BufferedReader(new InputStreamReader(target, StandardCharsets.UTF_8))) {
+            String[] names = headers(br, delim, noQuote);
+            if (names != null) return List.of(names);
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.isEmpty()) continue;
+                int width = splitLine(stripBom(line), delim, noQuote).length;
+                return java.util.stream.IntStream.range(0, width).mapToObj(i -> "c" + i).toList();
+            }
+            throw new IOException("空 CSV 缺少列名，请指定自定义列名");
+        }
+    }
+
     @Override
     public void flatMap(Integer trigger, Collector<GenericRow> ctx) throws Exception {
         String delim = unescapeDelimiter(delimiter);
@@ -76,21 +110,8 @@ public class GenericCsvArchiveSource extends RichFlatMapFunction<Integer, Generi
         try (InputStream raw = fs.open(fsPath);
              InputStream target = unwrapArchive(raw, fileName, zipEntry);
              BufferedReader br = new BufferedReader(new InputStreamReader(target, StandardCharsets.UTF_8), 131072)) {
-            String[] headers = null;
-            if (hasHeader) {
-                String headerLine = br.readLine();
-                if (headerLine == null) return;
-                headers = splitLine(stripBom(headerLine), delim, noQuote);
-                for (int i = 0; i < headers.length; i++) {
-                    headers[i] = headers[i].trim().isEmpty() ? ("c" + i) : headers[i].trim();
-                }
-            } else if (columnNames != null && !columnNames.isBlank()) {
-                String[] parts = columnNames.split(",");
-                headers = new String[parts.length];
-                for (int i = 0; i < parts.length; i++) {
-                    headers[i] = parts[i].trim().isEmpty() ? ("c" + i) : parts[i].trim();
-                }
-            }
+            String[] headers = headers(br, delim, noQuote);
+            if (hasHeader && headers == null) return;
 
             long lineNo = 0;
             long emitted = 0;

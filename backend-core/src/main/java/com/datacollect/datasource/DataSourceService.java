@@ -131,6 +131,20 @@ public class DataSourceService {
         return resolveAdapter(info.dsType()).statsTable(info, tableName);
     }
 
+    public java.sql.Connection openJdbcConnection(DataSourceConfigDto.ConnInfo info) throws java.sql.SQLException {
+        if (resolveAdapter(info.dsType()) instanceof JdbcDataSourceAdapter adapter) {
+            return adapter.openConnection(info);
+        }
+        throw new BusinessException("本地表读写需要 JDBC 数据源，当前为 " + info.dsType());
+    }
+
+    public java.net.http.HttpRequest.Builder bulkRequest(DataSourceConfigDto.ConnInfo info) {
+        if (resolveAdapter(info.dsType()) instanceof ElasticsearchAdapter adapter) {
+            return adapter.reqBuilder(info, "/_bulk").header("Content-Type", "application/x-ndjson");
+        }
+        throw new BusinessException("ES 输出需要 Elasticsearch 数据源");
+    }
+
     public Map<String, Object> executeSql(Long id, String sql) {
         DataSourceConfigDto.ConnInfo info = getConnInfo(id);
         return resolveAdapter(info.dsType()).executeSql(info, sql);

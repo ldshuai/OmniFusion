@@ -179,7 +179,7 @@ public class PlaceGovernanceService implements ApplicationRunner {
                         {"id": "geo_src", "operatorKey": "csv_input", "label": "GeoNames allCountries.zip", "position": {"x": 80, "y": 60}, "params": {"fileId": 70, "delimiter": "\\\\t", "hasHeader": false, "zipEntry": "allCountries.txt", "quoteChar": "NONE"}},
                         {"id": "osm_src", "operatorKey": "spatial_file_input", "label": "OSM china.osm.pbf", "position": {"x": 80, "y": 220}, "params": {"fileId": 73, "format": "OSM_PBF", "layer": "ALL", "requiredTagKeys": "name,name:zh"}},
                         {"id": "geo_pt", "operatorKey": "spatial_make_point", "label": "构建点几何", "position": {"x": 360, "y": 60}, "params": {"lonField": "longitude", "latField": "latitude", "targetGeomField": "geom"}},
-                        {"id": "osm_fix", "operatorKey": "spatial_validate_fix", "label": "几何拓扑修复", "position": {"x": 360, "y": 220}, "params": {"geomField": "geom_wkb", "autoFix": true}},
+                        {"id": "osm_fix", "operatorKey": "spatial_validate_fix", "label": "几何拓扑修复", "position": {"x": 360, "y": 220}, "params": {"geomField": "geom_wkb", "autoFix": true, "validFlagField": "is_geom_valid"}},
                         {"id": "osm_simp", "operatorKey": "spatial_simplify", "label": "保拓扑抽稀(0.0008)", "position": {"x": 620, "y": 220}, "params": {"geomField": "geom_wkb", "targetGeomField": "geom_simplified", "tolerance": 0.0008}},
                         {"id": "dwd_gate", "operatorKey": "quality_gate", "label": "质量门禁(旁路隔离)", "position": {"x": 880, "y": 140}, "params": {"scoreThreshold": 60, "failAction": "QUARANTINE", "quarantineTable": "dq_place_quarantine"}},
                         {"id": "dwd_sink", "operatorKey": "table_output", "label": "写入 dwd_place_standard", "position": {"x": 1140, "y": 140}, "params": {"datasourceId": %d, "tableName": "dwd_place_standard", "writeMode": "UPSERT", "upsertKeys": "source_type,source_id", "geomColumns": "geom,geom_simplified"}}
@@ -263,12 +263,7 @@ public class PlaceGovernanceService implements ApplicationRunner {
         String dag = buildRegionalOsmDag(srcLabel, fileId, defaultCountryCode, dsId);
 
         Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM etl_pipeline WHERE name = ?", Integer.class, name);
-        if (cnt != null && cnt > 0) {
-            jdbc.update(
-                    "UPDATE etl_pipeline SET dag_json = CAST(? AS JSONB), updated_at = NOW() WHERE name = ? AND dag_json::text NOT LIKE '%scoreThreshold%'",
-                    dag, name);
-            return;
-        }
+        if (cnt != null && cnt > 0) return;
         jdbc.update(
                 "INSERT INTO etl_pipeline (name, description, dag_json, engine_mode, schedule_type, enabled, created_by) VALUES (?, ?, CAST(? AS JSONB), 'FLINK', 'MANUAL', FALSE, 1)",
                 name, description, dag);

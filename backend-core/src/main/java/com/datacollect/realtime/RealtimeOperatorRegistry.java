@@ -90,8 +90,9 @@ public class RealtimeOperatorRegistry {
                 f("field", "字段名", "string", true, "status", null, "status"),
                 f("mode", "模式", "select", true, "UPPER", List.of("UPPER", "LOWER"), "")
         )));
-        add(new OperatorDef("clean_add_col", "RT_SHARED", "清洗与安全 (批流共享)", "新增常量列", 1, 1, "为每条实时记录附加常量或标签字段", List.of(
+        add(new OperatorDef("clean_add_col", "RT_SHARED", "清洗与安全 (批流共享)", "新增列", 1, 1, "写入固定值或按当前记录的数值字段计算", List.of(
                 f("targetField", "新增字段名", "string", true, "source_tag", null, "source_tag"),
+                f("valueMode", "取值方式", "select", false, "CONSTANT", List.of("CONSTANT","EXPRESSION"), ""),
                 f("expr", "常量值", "string", true, "REALTIME_STREAM", null, "常量值")
         )));
         add(new OperatorDef("clean_drop_col", "RT_SHARED", "清洗与安全 (批流共享)", "删除字段", 1, 1, "移除不需要输出的字段", List.of(

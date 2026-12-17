@@ -34,7 +34,7 @@ public class ElasticsearchAdapter implements DataSourceAdapter {
         return String.format("http://%s:%d", info.host(), port);
     }
 
-    private HttpRequest.Builder reqBuilder(DataSourceConfigDto.ConnInfo info, String path) {
+    HttpRequest.Builder reqBuilder(DataSourceConfigDto.ConnInfo info, String path) {
         HttpRequest.Builder b = HttpRequest.newBuilder()
                 .uri(URI.create(buildJdbcUrl(info) + path))
                 .timeout(Duration.ofSeconds(10));

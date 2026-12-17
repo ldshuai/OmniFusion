@@ -154,7 +154,11 @@ public class SpiderService implements ApplicationRunner {
         for (Map<String, Object> lg : logs) {
             jdbc.update(
                     "INSERT INTO task_node_log (instance_id, node_id, node_name, operator_key, status, in_rows, out_rows, log_text, error_detail, started_at, finished_at) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) " +
+                    "ON CONFLICT (instance_id, node_id) DO UPDATE SET " +
+                    "in_rows=task_node_log.in_rows + EXCLUDED.in_rows, out_rows=task_node_log.out_rows + EXCLUDED.out_rows, " +
+                    "log_text=concat_ws(chr(10), task_node_log.log_text, EXCLUDED.log_text), " +
+                    "status=EXCLUDED.status, error_detail=EXCLUDED.error_detail, finished_at=NOW()",
                     instId, lg.get("nodeId"), lg.get("nodeName"), lg.get("operatorKey"), lg.get("status"),
                     lg.getOrDefault("inRows", 0), lg.getOrDefault("outRows", 0), lg.get("log"), lg.get("error"));
         }

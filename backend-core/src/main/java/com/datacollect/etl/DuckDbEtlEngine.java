@@ -19,14 +19,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.io.BufferedReader;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.Duration;
 import java.util.*;
@@ -76,15 +73,16 @@ public class DuckDbEtlEngine {
     }
 
     public RunResult execute(DagDefinition dag, boolean dryRun, int previewLimit, Long instanceId) {
-        long totalStart = System.currentTimeMillis();
-        ValidationResult vr = validator.validate(dag);
-        if (!vr.valid()) {
-            String msg = !vr.graphErrors().isEmpty()
-                    ? String.join("; ", vr.graphErrors())
-                    : vr.nodeErrors().stream().map(e -> e.nodeLabel() + ": " + e.message()).collect(Collectors.joining("; "));
-            return new RunResult(instanceId, false, System.currentTimeMillis() - totalStart, "参数检查未通过: " + msg, List.of());
-        }
+        return execute(validator.plan(dag, null), dryRun, previewLimit, instanceId);
+    }
 
+    RunResult execute(ExecutionPlan plan, boolean dryRun, int previewLimit, Long instanceId) {
+        long totalStart = System.currentTimeMillis();
+        var vr = plan.validation();
+        if (!vr.valid() || (dryRun && !vr.previewErrors().isEmpty())) return plan.rejected(instanceId);
+        boolean flink = "FLINK".equals(vr.effectiveEngine());
+        if (flink && !dryRun) return new RunResult(instanceId, false, 0, "Flink 流程需通过任务服务提交", List.of());
+        DagDefinition dag = plan.original();
         List<DagNode> order = validator.topologicalOrder(dag);
         Map<String, List<String>> incomingMap = new HashMap<>();
         for (DagEdge e : dag.safeEdges()) {
@@ -98,29 +96,30 @@ public class DuckDbEtlEngine {
                 String outTable = safeTable(node.id());
                 List<String> upstreamIds = incomingMap.getOrDefault(node.id(), List.of());
                 List<String> inTables = upstreamIds.stream().map(this::safeTable).toList();
-                long inRows = inTables.isEmpty() ? 0 : countRows(duck, inTables.get(0));
+                long inRows = 0;
+                WriteProgress progress = new WriteProgress();
                 StringBuilder logBuf = new StringBuilder();
                 logBuf.append("[").append(node.operatorKey()).append("] 开始执行节点: ").append(node.label()).append("\n");
 
                 try {
-                    executeOperator(duck, node, inTables, outTable, dryRun, logBuf);
-                    long outRows = tableExists(duck, outTable) ? countRows(duck, outTable) : inRows;
-                    List<String> cols = tableExists(duck, outTable) ? listColumns(duck, outTable) : List.of();
-                    List<Map<String, Object>> preview = tableExists(duck, outTable)
-                            ? readRows(duck, outTable, previewLimit) : List.of();
+                    for (String table : inTables) inRows += countRows(duck, table);
+                    executeOperator(duck, plan.inputs().getOrDefault(node.id(), node), inTables, outTable, dryRun, flink, logBuf, progress, plan.gateRules().get(node.id()));
+                    long outRows = progress.sink ? progress.written : countRows(duck, outTable);
+                    List<String> cols = listColumns(duck, outTable);
+                    List<Map<String, Object>> preview = readRows(duck, outTable, previewLimit);
                     long dur = System.currentTimeMillis() - nStart;
                     logBuf.append("执行完成，输入 ").append(inRows).append(" 行，输出 ").append(outRows)
                             .append(" 行，耗时 ").append(dur).append(" ms");
                     results.add(new NodeExecutionResult(
                             node.id(), node.label(), node.operatorKey(), "SUCCESS",
-                            inRows, outRows, dur, logBuf.toString(), null, cols, preview));
+                            inRows, outRows, dur, logBuf.toString(), null, cols, preview, progress.metrics));
                 } catch (Exception ex) {
                     long dur = System.currentTimeMillis() - nStart;
                     String err = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
                     logBuf.append("执行失败: ").append(err);
                     results.add(new NodeExecutionResult(
                             node.id(), node.label(), node.operatorKey(), "FAILED",
-                            inRows, 0, dur, logBuf.toString(), err, List.of(), List.of()));
+                            inRows, progress.written, dur, logBuf.toString(), err, List.of(), List.of(), progress.metrics));
                     return new RunResult(instanceId, false, System.currentTimeMillis() - totalStart,
                             "节点 [" + node.label() + "] 执行失败: " + err, results);
                 }
@@ -133,7 +132,8 @@ public class DuckDbEtlEngine {
     }
 
     private void executeOperator(Connection duck, DagNode node, List<String> inTables, String outTable,
-                                 boolean dryRun, StringBuilder log) throws Exception {
+                                 boolean dryRun, boolean flinkPreview, StringBuilder log, WriteProgress progress,
+                                 List<SqlPushdownEngine.CheckItemSpec> rules) throws Exception {
         String key = node.operatorKey();
         Map<String, Object> p = node.safeParams();
         String in0 = inTables.isEmpty() ? null : inTables.get(0);
@@ -141,25 +141,32 @@ public class DuckDbEtlEngine {
 
         switch (key) {
             // ==================== 1. 输入输出 ====================
-            case "table_input" -> {
+            case "table_input", "sql_input" -> {
                 Long dsId = asLong(p.get("datasourceId"));
-                String tbl = asStr(p.get("tableName"));
                 String where = asStr(p.get("whereClause"));
-                String sql = "SELECT * FROM " + tbl + (where.isBlank() ? "" : " WHERE " + where) + (dryRun ? " LIMIT 500" : "");
-                Map<String, Object> res = dataSourceService.executeSql(dsId, sql);
-                @SuppressWarnings("unchecked")
-                List<Map<String, Object>> rows = (List<Map<String, Object>>) res.getOrDefault("rows", List.of());
-                loadRowsToDuckDb(duck, outTable, rows);
-                log.append("从数据源 #").append(dsId).append(" 表 ").append(tbl).append(" 读取 ").append(rows.size()).append(" 行\n");
-            }
-            case "sql_input" -> {
-                Long dsId = asLong(p.get("datasourceId"));
-                String sql = asStr(p.get("sql"));
-                Map<String, Object> res = dataSourceService.executeSql(dsId, sql);
-                @SuppressWarnings("unchecked")
-                List<Map<String, Object>> rows = (List<Map<String, Object>>) res.getOrDefault("rows", List.of());
-                loadRowsToDuckDb(duck, outTable, rows);
-                log.append("SQL 输入读取 ").append(rows.size()).append(" 行\n");
+                String sql = key.equals("sql_input") ? asStr(p.get("sql"))
+                        : "SELECT * FROM " + asStr(p.get("tableName")) + (where.isBlank() ? "" : " WHERE " + where);
+                if (dryRun && key.equals("table_input")) {
+                    var res = dataSourceService.executeSql(dsId, sql + " LIMIT 500");
+                    @SuppressWarnings("unchecked")
+                    var rows = (List<Map<String, Object>>) res.get("rows");
+                    loadRowsToDuckDb(duck, outTable, rows);
+                } else {
+                    var info = dataSourceService.getConnInfo(dsId);
+                    try (Connection source = dataSourceService.openJdbcConnection(info)) {
+                        if ("POSTGRESQL".equalsIgnoreCase(info.dsType())) source.setAutoCommit(false);
+                        try (Statement st = source.createStatement()) {
+                            st.setFetchSize("MYSQL".equalsIgnoreCase(info.dsType()) ? Integer.MIN_VALUE : 1000);
+                            st.setQueryTimeout(120);
+                            if (dryRun) st.setMaxRows(500);
+                            try (ResultSet rs = st.executeQuery(sql); DuckRows dest = new DuckRows(duck, outTable)) {
+                                var md = rs.getMetaData();
+                                dest.create(DuckRows.schema(md));
+                                while (rs.next()) dest.accept(DuckRows.row(rs, md));
+                            }
+                        }
+                    }
+                }
             }
             case "csv_input" -> {
                 Long fileId = asLong(p.get("fileId"));
@@ -170,14 +177,9 @@ public class DuckDbEtlEngine {
                 String quoteChar = asStr(p.get("quoteChar"), "\"");
                 Map<String, Object> rec = fileResourceService.getById(fileId);
                 String fileName = String.valueOf(rec.getOrDefault("name", ""));
-                int maxRows = dryRun ? 500 : 100000;
-                List<Map<String, Object>> rows;
-                try (InputStream is = fileResourceService.openStream(rec)) {
-                    rows = SpatialPreviewReader.readCsvStream(is, fileName, delim, hasHeader, columnNames, zipEntry, quoteChar, maxRows);
+                try (InputStream is = fileResourceService.openStream(rec); DuckRows dest = new DuckRows(duck, outTable)) {
+                    SpatialPreviewReader.readCsvStream(is, fileName, delim, hasHeader, columnNames, zipEntry, quoteChar, flinkPreview, dryRun ? 500 : 0, dest);
                 }
-                loadRowsToDuckDb(duck, outTable, rows);
-                log.append("从文件 #").append(fileId).append(" (").append(fileName).append(") 流式读取 ").append(rows.size()).append(" 行")
-                        .append(dryRun ? " [预运行采样上限 500]" : "").append("\n");
             }
             case "spatial_file_input" -> {
                 Long fileId = asLong(p.get("fileId"));
@@ -186,14 +188,9 @@ public class DuckDbEtlEngine {
                 String requiredTagKeys = asStr(p.get("requiredTagKeys"));
                 Map<String, Object> rec = fileResourceService.getById(fileId);
                 String fileName = String.valueOf(rec.getOrDefault("name", ""));
-                int maxRows = dryRun ? 500 : 50000;
-                List<Map<String, Object>> rows;
-                try (InputStream is = fileResourceService.openStream(rec)) {
-                    rows = SpatialPreviewReader.readSpatialStream(is, fileName, format, layer, requiredTagKeys, maxRows);
+                try (InputStream is = fileResourceService.openStream(rec); DuckRows dest = new DuckRows(duck, outTable)) {
+                    SpatialPreviewReader.readSpatialStream(is, fileName, format, layer, requiredTagKeys, dryRun ? 500 : 0, dest);
                 }
-                loadRowsToDuckDb(duck, outTable, rows);
-                log.append("从空间矢量文件 #").append(fileId).append(" (").append(fileName).append(") 流式读取 ").append(rows.size()).append(" 条要素")
-                        .append(dryRun ? " [预运行采样上限 500]" : "").append("\n");
             }
             case "excel_input" -> {
                 Long fileId = asLong(p.get("fileId"));
@@ -204,7 +201,7 @@ public class DuckDbEtlEngine {
                     List<Map<Integer, String>> raw = EasyExcel.read(is).sheet(sheetIdx).headRowNumber(0).doReadSync();
                     if (raw.size() > 1) {
                         Map<Integer, String> header = raw.get(0);
-                        for (int r = 1; r < raw.size(); r++) {
+                        for (int r = 1; r < raw.size() && (!dryRun || r <= 500); r++) {
                             Map<String, Object> row = new LinkedHashMap<>();
                             for (var entry : header.entrySet()) {
                                 row.put(entry.getValue(), raw.get(r).get(entry.getKey()));
@@ -216,66 +213,60 @@ public class DuckDbEtlEngine {
                 loadRowsToDuckDb(duck, outTable, rows);
                 log.append("从 Excel 文件 #").append(fileId).append(" 读取 ").append(rows.size()).append(" 行\n");
             }
+            case "json_file_input" -> {
+                var file = fileResourceService.getById(asLong(p.get("fileId")));
+                try (InputStream stream = fileResourceService.openStream(file);
+                     var records = objectMapper.readerFor(new TypeReference<Map<String,Object>>() {}).<Map<String,Object>>readValues(stream);
+                     DuckRows dest = new DuckRows(duck, outTable)) {
+                    List<Map<String,Object>> batch = new ArrayList<>();
+                    while (records.hasNextValue()) {
+                        var row = records.nextValue();
+                        if (row == null) throw new BusinessException("JSON 文件必须包含对象记录");
+                        batch.add(row);
+                        if (dryRun && batch.size() == 500) break;
+                        if (batch.size() == 1000) {
+                            dest.appendBatch(batch);
+                            batch.clear();
+                        }
+                    }
+                    dest.appendBatch(batch);
+                }
+            }
             case "api_input" -> {
                 String url = asStr(p.get("url"));
                 HttpResponse<String> resp = httpClient.send(
-                        HttpRequest.newBuilder().uri(URI.create(url)).GET().timeout(Duration.ofSeconds(15)).build(),
+                        HttpRequest.newBuilder(URI.create(url)).method((String) p.get("method"), HttpRequest.BodyPublishers.noBody())
+                                .timeout(Duration.ofSeconds(15)).build(),
                         HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() / 100 != 2) throw new BusinessException("API 请求失败：HTTP " + resp.statusCode());
                 JsonNode root = objectMapper.readTree(resp.body());
                 String dataPath = asStr(p.get("dataPath"));
                 if (!dataPath.isBlank()) {
-                    for (String seg : dataPath.split("\\.")) root = root.path(seg);
-                }
-                List<Map<String, Object>> rows = new ArrayList<>();
-                if (root.isArray()) {
-                    for (JsonNode n : root) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> m = objectMapper.convertValue(n, Map.class);
-                        rows.add(m);
+                    for (String seg : dataPath.split("\\.", -1)) {
+                        if (seg.isBlank()) throw new BusinessException("无效数据路径：" + dataPath);
+                        root = root.path(seg);
                     }
+                }
+                if (!root.isArray()) throw new BusinessException("数据路径 " + (dataPath.isBlank() ? "$" : dataPath) + " 未指向数组");
+                List<Map<String, Object>> rows = new ArrayList<>();
+                for (JsonNode n : root) {
+                    if (!n.isObject()) throw new BusinessException("API 数组第 " + (rows.size() + 1) + " 条不是对象");
+                    rows.add(objectMapper.convertValue(n, new TypeReference<>() {}));
+                    if (dryRun && rows.size() == 500) break;
                 }
                 loadRowsToDuckDb(duck, outTable, rows);
-                log.append("从 API 读取 ").append(rows.size()).append(" 行\n");
             }
-            case "table_output" -> {
-                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
-                Long dsId = asLong(p.get("datasourceId"));
-                String targetTable = asStr(p.get("tableName"));
-                String writeMode = asStr(p.get("writeMode"), "APPEND");
-                if (dryRun) {
-                    log.append("[预运行模式] 跳过真实写库，目标数据源 #").append(dsId).append(" 表 ").append(targetTable).append("\n");
-                } else {
-                    List<Map<String, Object>> rows = readRows(duck, in0, 10000);
-                    writeToTargetDataSource(dsId, targetTable, writeMode, rows);
-                    log.append("已写入数据源 #").append(dsId).append(" 表 ").append(targetTable)
-                            .append("（模式: ").append(writeMode).append("），共 ").append(rows.size()).append(" 行\n");
-                }
-            }
-            case "es_output" -> {
-                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
-                Long dsId = asLong(p.get("datasourceId"));
-                String indexName = asStr(p.get("indexName"));
-                if (dryRun) {
-                    log.append("[预运行模式] 跳过真实写入 ES 索引 ").append(indexName).append("\n");
-                } else {
-                    DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
-                    List<Map<String, Object>> rows = readRows(duck, in0, 5000);
-                    StringBuilder ndjson = new StringBuilder();
-                    for (Map<String, Object> r : rows) {
-                        ndjson.append("{\"index\":{\"_index\":\"").append(indexName).append("\"}}\n");
-                        ndjson.append(objectMapper.writeValueAsString(r)).append("\n");
-                    }
-                    int port = info.port() != null ? info.port() : 9200;
-                    String url = "http://" + info.host() + ":" + port + "/_bulk";
-                    HttpResponse<String> resp = httpClient.send(
-                            HttpRequest.newBuilder().uri(URI.create(url))
-                                    .header("Content-Type", "application/x-ndjson")
-                                    .POST(HttpRequest.BodyPublishers.ofString(ndjson.toString())).build(),
-                            HttpResponse.BodyHandlers.ofString());
-                    if (resp.statusCode() >= 300) {
-                        throw new BusinessException("ES 写入失败: HTTP " + resp.statusCode());
-                    }
-                    log.append("已批量写入 ES 索引 ").append(indexName).append("，共 ").append(rows.size()).append(" 条\n");
+            case "table_output", "es_output" -> {
+                execSql(duck, "CREATE VIEW " + outTable + " AS SELECT * FROM " + in0);
+                int batch = batchSize(p);
+                progress.sink = true;
+                if (dryRun) log.append("预运行仅展示待写样本，未写入目标端\n");
+                long dsId = asLong(p.get("datasourceId"));
+                if (key.equals("table_output")) {
+                    var writer = new LocalTableWriter(asStr(p.get("tableName")), p, batch);
+                    if (!dryRun) progress.written = writer.write(dataSourceService, dsId, duck, in0);
+                } else if (!dryRun) {
+                    writeBulk(duck, in0, dataSourceService.getConnInfo(dsId), p, batch, progress);
                 }
             }
 
@@ -290,7 +281,7 @@ public class DuckDbEtlEngine {
             case "sort" -> execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + " ORDER BY " + asStr(p.get("orderBy")));
             case "expression", "clean_add_col", "num_expr" -> execSql(duck, "CREATE TABLE " + outTable + " AS SELECT *, (" + asStr(p.get("expr")) + ") AS " + asStr(p.get("targetField")) + " FROM " + in0);
             case "union" -> {
-                boolean all = Boolean.TRUE.equals(p.get("all")) || "true".equalsIgnoreCase(String.valueOf(p.get("all")));
+                boolean all = Boolean.parseBoolean(Objects.toString(p.get("all"), "true"));
                 execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + (all ? " UNION ALL " : " UNION ") + "SELECT * FROM " + in1);
             }
             case "intersect" -> execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + " INTERSECT SELECT * FROM " + in1);
@@ -318,7 +309,13 @@ public class DuckDbEtlEngine {
             case "str_length" -> execSql(duck, "CREATE TABLE " + outTable + " AS SELECT *, LENGTH(CAST(" + asStr(p.get("field")) + " AS VARCHAR)) AS " + asStr(p.get("targetField")) + " FROM " + in0);
             case "regex_count" -> execSql(duck, "CREATE TABLE " + outTable + " AS SELECT *, LENGTH(REGEXP_EXTRACT_ALL(CAST(" + asStr(p.get("field")) + " AS VARCHAR), '" + esc(asStr(p.get("pattern"))) + "')) AS " + asStr(p.get("targetField")) + " FROM " + in0);
             case "json_query" -> execSql(duck, "CREATE TABLE " + outTable + " AS SELECT *, json_extract_string(CAST(" + asStr(p.get("field")) + " AS VARCHAR), '" + esc(asStr(p.get("jsonPath"))) + "') AS " + asStr(p.get("targetField")) + " FROM " + in0);
-            case "pivot" -> execSql(duck, "CREATE TABLE " + outTable + " AS PIVOT " + in0 + " ON " + asStr(p.get("pivotColumn")) + " USING " + asStr(p.get("valueExpr")) + " GROUP BY " + asStr(p.get("groupBy")));
+            case "pivot" -> {
+                String values = asStr(p.get("pivotValues"));
+                String domain = values.isBlank() ? "" : Arrays.stream(values.split(","))
+                        .map(v -> "'" + esc(v.trim()) + "'").collect(Collectors.joining(", ", " IN (", ")"));
+                execSql(duck, "CREATE TABLE " + outTable + " AS PIVOT " + in0 + " ON " + asStr(p.get("pivotColumn"))
+                        + domain + " USING " + asStr(p.get("valueExpr")) + " GROUP BY " + asStr(p.get("groupBy")));
+            }
             case "unpivot" -> execSql(duck, "CREATE TABLE " + outTable + " AS UNPIVOT " + in0 + " ON " + asStr(p.get("columns")) + " INTO NAME " + asStr(p.get("nameCol"), "metric_name") + " VALUE " + asStr(p.get("valueCol"), "metric_value"));
 
             // ==================== 3. 数据聚合 ====================
@@ -408,24 +405,22 @@ public class DuckDbEtlEngine {
                 String field = asStr(p.get("field"));
                 String mode = asStr(p.get("mode"), "ENCODE");
                 String strategy = asStr(p.get("strategy"), "PHONE");
-                List<Map<String, Object>> rows = readRows(duck, in0, 100000);
                 SM2 sm2 = "sec_sm2".equals(key) ? cryptoService.createSm2() : null;
-                for (Map<String, Object> row : rows) {
+                transform(duck, in0, outTable, dryRun, field, "VARCHAR", row -> {
                     Object raw = row.get(field);
-                    if (raw == null) continue;
+                    if (raw == null) return;
                     String s = raw.toString();
                     String out = switch (key) {
                         case "sec_mask" -> cryptoService.mask(s, strategy);
                         case "sec_md5" -> cryptoService.md5(s);
                         case "sec_base64" -> "DECODE".equalsIgnoreCase(mode) ? cryptoService.base64Decode(s) : cryptoService.base64Encode(s);
                         case "sec_hex" -> "DECODE".equalsIgnoreCase(mode) ? cryptoService.hexDecode(s) : cryptoService.hexEncode(s);
-                        case "sec_sm2" -> cryptoService.encryptSm2(sm2, s);
+                        case "sec_sm2" -> s.isEmpty() ? s : cryptoService.encryptSm2(sm2, s);
                         case "sec_sm4" -> "DECRYPT".equalsIgnoreCase(mode) ? cryptoService.decryptSm4(s) : cryptoService.encryptSm4(s);
                         default -> s;
                     };
                     row.put(field, out);
-                }
-                loadRowsToDuckDb(duck, outTable, rows);
+                });
                 log.append("对字段 ").append(field).append(" 执行安全算子 ").append(key).append(" 完成\n");
             }
 
@@ -458,18 +453,16 @@ public class DuckDbEtlEngine {
                 String f = asStr(p.get("field"));
                 String tf = asStr(p.get("targetField"));
                 int radix = asInt(p.get("radix"), 16);
-                List<Map<String, Object>> rows = readRows(duck, in0, 100000);
-                for (Map<String, Object> r : rows) {
+                transform(duck, in0, outTable, dryRun, tf, "num_radix_encode".equals(key) ? "VARCHAR" : "BIGINT", r -> {
                     Object v = r.get(f);
-                    if (v == null) { r.put(tf, null); continue; }
+                    if (v == null) { r.put(tf, null); return; }
                     if ("num_radix_encode".equals(key)) {
                         long num = Long.parseLong(v.toString().split("\\.")[0]);
                         r.put(tf, Long.toString(num, radix).toUpperCase());
                     } else {
                         r.put(tf, Long.parseLong(v.toString().trim(), radix));
                     }
-                }
-                loadRowsToDuckDb(duck, outTable, rows);
+                });
             }
             case "num_random" -> execSql(duck, "CREATE TABLE " + outTable + " AS SELECT *, RANDOM() AS " + asStr(p.get("targetField"), "rand_val") + " FROM " + in0);
 
@@ -480,38 +473,26 @@ public class DuckDbEtlEngine {
             }
             case "script_python", "script_shell" -> {
                 String lang = "script_python".equals(key) ? "python" : "shell";
-                List<Map<String, Object>> rows = readRows(duck, in0, 1000);
-                Map<String, Object> body = Map.of("language", lang, "code", asStr(p.get("code")), "input_rows", rows, "timeout_sec", 15);
-                HttpResponse<String> resp = httpClient.send(
-                        HttpRequest.newBuilder()
-                                .uri(URI.create(pythonServiceUrl + "/internal/sandbox/exec"))
-                                .header("Content-Type", "application/json")
-                                .header("X-Internal-Token", internalToken)
-                                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                                .build(),
-                        HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() >= 300) {
-                    throw new BusinessException("沙箱脚本执行失败: " + resp.body());
+                String code = asStr(p.get("code"));
+                try (DuckRows dest = new DuckRows(duck, outTable)) {
+                    forBatches(duck, in0, 1000, true, rows -> dest.appendBatch(runScript(lang, code, rows, log)));
+                    dest.useInputSchemaIfEmpty(in0);
                 }
-                JsonNode resNode = objectMapper.readTree(resp.body());
-                log.append("Sandbox stdout: ").append(resNode.path("stdout").asText("")).append("\n");
-                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
             }
-            case "script_java" -> {
-                log.append("Java 脚本节点透传执行完成\n");
-                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
-            }
-            case "quality_gate" -> executeQualityGate(duck, in0, outTable, p, dryRun, log);
+            case "quality_gate" -> executeQualityGate(duck, in0, outTable, p, dryRun, log, progress, rules);
 
-            // ==================== 9. 空间计算 (本地 500 行试跑预览) ====================
+            // ==================== 9. 空间计算（预运行采样 500 行） ====================
+            case "spatial_join" -> {
+                if (!dryRun) throw new BusinessException("空间关联正式运行需要 Flink");
+                SpatialJoinPreview.run(duck, in0, in1, outTable, p, log, progress.metrics);
+            }
             case "spatial_make_point" -> {
                 String lonF = asStr(p.get("lonField"), "longitude");
                 String latF = asStr(p.get("latField"), "latitude");
                 String targetF = asStr(p.get("targetGeomField"), "geom");
-                List<Map<String, Object>> rows = readRows(duck, in0, dryRun ? 500 : 10000);
                 var gf = new org.locationtech.jts.geom.GeometryFactory(new org.locationtech.jts.geom.PrecisionModel(), 4326);
                 var writer = new org.locationtech.jts.io.WKBWriter(2, false);
-                for (Map<String, Object> r : rows) {
+                transform(duck, in0, outTable, dryRun, targetF, "VARCHAR", r -> {
                     Double lon = tryParseDouble(r.get(lonF));
                     Double lat = tryParseDouble(r.get(latF));
                     if (lon != null && lat != null && lon >= -180 && lon <= 180 && lat >= -90 && lat <= 90) {
@@ -520,18 +501,16 @@ public class DuckDbEtlEngine {
                     } else {
                         r.put(targetF, null);
                     }
-                }
-                loadRowsToDuckDb(duck, outTable, rows);
-                log.append("本地构建点几何完成，共 ").append(rows.size()).append(" 行\n");
+                });
+                log.append("本地构建点几何完成\n");
             }
             case "spatial_validate_fix" -> {
                 String geomF = asStr(p.get("geomField"), "geom_wkb");
                 boolean autoFix = p.get("autoFix") == null || Boolean.TRUE.equals(p.get("autoFix")) || "true".equalsIgnoreCase(String.valueOf(p.get("autoFix")));
                 String flagF = asStr(p.get("validFlagField"), "is_geom_valid");
-                List<Map<String, Object>> rows = readRows(duck, in0, dryRun ? 500 : 10000);
                 var reader = new org.locationtech.jts.io.WKBReader();
                 var writer = new org.locationtech.jts.io.WKBWriter(2, false);
-                for (Map<String, Object> r : rows) {
+                transform(duck, in0, outTable, dryRun, flagF, "BOOLEAN", r -> {
                     byte[] wkb = fromHex(r.get(geomF));
                     boolean valid = false;
                     if (wkb != null) {
@@ -548,18 +527,16 @@ public class DuckDbEtlEngine {
                         }
                     }
                     r.put(flagF, valid);
-                }
-                loadRowsToDuckDb(duck, outTable, rows);
-                log.append("本地空间几何校验/修复完成，共 ").append(rows.size()).append(" 行\n");
+                });
+                log.append("本地空间几何校验/修复完成\n");
             }
             case "spatial_simplify" -> {
                 String geomF = asStr(p.get("geomField"), "geom_wkb");
                 String targetF = asStr(p.get("targetGeomField"), "geom_simplified");
                 double tol = asDouble(p.get("tolerance"), 0.0008);
-                List<Map<String, Object>> rows = readRows(duck, in0, dryRun ? 500 : 10000);
                 var reader = new org.locationtech.jts.io.WKBReader();
                 var writer = new org.locationtech.jts.io.WKBWriter(2, false);
-                for (Map<String, Object> r : rows) {
+                transform(duck, in0, outTable, dryRun, targetF, "VARCHAR", r -> {
                     byte[] wkb = fromHex(r.get(geomF));
                     if (wkb != null) {
                         try {
@@ -574,13 +551,8 @@ public class DuckDbEtlEngine {
                         }
                     }
                     r.put(targetF, wkb != null ? toHex(wkb) : null);
-                }
-                loadRowsToDuckDb(duck, outTable, rows);
-                log.append("本地保拓扑抽稀完成，共 ").append(rows.size()).append(" 行\n");
-            }
-            case "spatial_join" -> {
-                log.append("[预运行模式] 空间关联算子正式运行时将由 Flink 分布式 GeoHash 分桶引擎执行\n");
-                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + " LIMIT 50");
+                });
+                log.append("本地保拓扑抽稀完成\n");
             }
             default -> throw new BusinessException("未实现的算子执行器: " + key);
         }
@@ -588,57 +560,12 @@ public class DuckDbEtlEngine {
 
     @SuppressWarnings("unchecked")
     private void executeQualityGate(Connection duck, String in0, String outTable,
-                                    Map<String, Object> p, boolean dryRun, StringBuilder log) throws Exception {
+                                    Map<String, Object> p, boolean dryRun, StringBuilder log, WriteProgress progress,
+                                    List<SqlPushdownEngine.CheckItemSpec> specs) throws Exception {
         long t0 = System.currentTimeMillis();
         Long planId = p.get("planId") != null && !p.get("planId").toString().isBlank() ? asLong(p.get("planId")) : null;
         double scoreThreshold = asDouble(p.get("scoreThreshold"), 95.0);
         String failAction = asStr(p.get("failAction"), "BLOCK").toUpperCase(Locale.ROOT);
-        String inlineJson = asStr(p.get("inlineRulesJson"), "");
-
-        List<SqlPushdownEngine.CheckItemSpec> specs = new ArrayList<>();
-        if (planId != null && jdbc != null) {
-            List<Map<String, Object>> planRows = jdbc.queryForList("SELECT * FROM dq_plan WHERE id = ?", planId);
-            if (planRows.isEmpty()) throw new BusinessException("质量门禁引用的方案不存在: " + planId);
-            Map<String, Object> plan = planRows.get(0);
-            List<Map<String, Object>> items = objectMapper.readValue(plan.get("items_json").toString(), new TypeReference<>() {});
-            int idx = 0;
-            for (Map<String, Object> item : items) {
-                Long ruleId = asLong(item.get("ruleId"));
-                List<Map<String, Object>> rRows = jdbc.queryForList("SELECT * FROM dq_rule WHERE id = ?", ruleId);
-                if (rRows.isEmpty()) continue;
-                Map<String, Object> rule = rRows.get(0);
-                Map<String, Object> cfg = rule.get("config_json") == null ? Map.of()
-                        : objectMapper.readValue(rule.get("config_json").toString(), new TypeReference<>() {});
-                double mostly = rule.get("mostly") != null ? ((Number) rule.get("mostly")).doubleValue() : 1.0;
-                double alertTh = rule.get("alert_threshold") != null ? ((Number) rule.get("alert_threshold")).doubleValue() : 5.0;
-                String sev = rule.get("severity") != null ? rule.get("severity").toString() : "WARN";
-                String level = rule.get("rule_level") != null ? rule.get("rule_level").toString() : "COLUMN";
-                specs.add(new SqlPushdownEngine.CheckItemSpec(
-                        idx++, 0L, in0, asStr(item.get("pkColumn"), "id"), asStr(item.get("columnName")),
-                        ruleId, asStr(rule.get("name")), asStr(rule.get("rule_type")).toUpperCase(Locale.ROOT),
-                        level, sev, mostly, alertTh, asDouble(item.get("weight"), 10.0), cfg));
-            }
-        } else if (!inlineJson.isBlank() && !"[]".equals(inlineJson.trim())) {
-            List<Map<String, Object>> inlineItems = objectMapper.readValue(inlineJson, new TypeReference<>() {});
-            int idx = 0;
-            for (Map<String, Object> it : inlineItems) {
-                Map<String, Object> cfg = it.get("config") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
-                String rt = asStr(it.get("ruleType"), "NOT_NULL").toUpperCase(Locale.ROOT);
-                specs.add(new SqlPushdownEngine.CheckItemSpec(
-                        idx++, 0L, in0, asStr(it.get("pkColumn"), "id"), asStr(it.get("columnName")),
-                        0L, asStr(it.get("ruleName"), rt), rt, "COLUMN",
-                        asStr(it.get("severity"), "WARN"),
-                        asDouble(it.get("mostly"), 1.0),
-                        asDouble(it.get("alertThreshold"), 5.0),
-                        asDouble(it.get("weight"), 10.0), cfg));
-            }
-        }
-
-        if (specs.isEmpty()) {
-            log.append("质量门禁未配置任何规则，直接放行数据\n");
-            execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
-            return;
-        }
 
         SqlPushdownEngine engine = this.sqlPushdownEngine != null ? this.sqlPushdownEngine : new SqlPushdownEngine(dataSourceService);
         List<SqlPushdownEngine.CheckItemOutcome> outcomes = engine.executeInDuckDb(duck, in0, specs, 200);
@@ -648,6 +575,8 @@ public class DuckDbEtlEngine {
         boolean hasCriticalFail = false;
         List<Map<String, Object>> details = new ArrayList<>();
         for (SqlPushdownEngine.CheckItemOutcome o : outcomes) {
+            if (o.message().startsWith("执行异常") || o.message().startsWith("未识别"))
+                throw new BusinessException(o.message());
             totalRows = Math.max(totalRows, o.totalRows());
             totalErrors += o.errorRows();
             weightedPass += o.passRate() * o.spec().weight();
@@ -670,7 +599,13 @@ public class DuckDbEtlEngine {
 
         double totalScore = totalWeight == 0 ? 100.0 : Math.round((weightedPass / totalWeight) * 100.0) / 100.0;
         boolean gatePassed = totalScore >= scoreThreshold && !hasCriticalFail;
-        log.append(String.format("质量门禁综合评分: %.2f（阈值 %.2f，策略 %s，结果: %s）\n",
+        progress.metrics.put("score", totalScore);
+        progress.metrics.put("threshold", scoreThreshold);
+        progress.metrics.put("action", failAction);
+        progress.metrics.put("passed", gatePassed);
+        progress.metrics.put("critical", hasCriticalFail);
+        progress.metrics.put("quarantined", 0L);
+        log.append(String.format(Locale.ROOT, "质量门禁综合评分: %.2f（阈值 %.2f，策略 %s，结果: %s）\n",
                 totalScore, scoreThreshold, failAction, gatePassed ? "通过" : "未通过"));
 
         if (planId != null && jdbc != null && !dryRun) {
@@ -695,95 +630,179 @@ public class DuckDbEtlEngine {
                 execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
             } else {
                 String anyBad = String.join(" OR ", badPreds);
-                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + " WHERE NOT (" + anyBad + ")");
+                execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0 + " WHERE NOT COALESCE((" + anyBad + "), FALSE)");
                 String qTable = outTable + "_quarantine";
                 execSql(duck, "CREATE TABLE " + qTable + " AS SELECT * FROM " + in0 + " WHERE " + anyBad);
                 long badCount = countRows(duck, qTable);
                 long goodCount = countRows(duck, outTable);
-                log.append(String.format("隔离模式分流完成：合规放行 %d 行，隔离异常 %d 行\n", goodCount, badCount));
+                progress.metrics.put("quarantined", badCount);
+                log.append(gateSummary(totalScore, scoreThreshold, failAction, gatePassed, goodCount,badCount));
                 Long qDsId = p.get("quarantineDatasourceId") != null && !p.get("quarantineDatasourceId").toString().isBlank()
                         ? asLong(p.get("quarantineDatasourceId")) : null;
                 String qTarget = asStr(p.get("quarantineTable"));
+                if (badCount + goodCount != totalRows) throw new BusinessException("质量隔离行数对账失败");
                 if (!dryRun && badCount > 0 && qDsId != null && !qTarget.isBlank()) {
-                    List<Map<String, Object>> badRows = readRows(duck, qTable, 5000);
-                    writeToTargetDataSource(qDsId, qTarget, "APPEND", badRows);
-                    log.append("已将 ").append(badRows.size()).append(" 行异常数据写入隔离表 ").append(qTarget).append("\n");
+                    long written = new LocalTableWriter(qTarget, Map.of(), 5000).write(dataSourceService, qDsId, duck, qTable);
+                    if (written != badCount) throw new BusinessException("隔离写入行数不符");
+                    log.append("已将 ").append(written).append(" 行异常数据写入隔离表 ").append(qTarget).append("\n");
                 }
             }
             return;
         }
 
+        log.append(gateSummary(totalScore, scoreThreshold, failAction, gatePassed,
+                !gatePassed && "BLOCK".equals(failAction) ? 0 : totalRows, 0));
         if (!gatePassed) {
+            String reason = String.format(Locale.ROOT, "综合评分 %.2f，阈值 %.2f，%s", totalScore, scoreThreshold,
+                    hasCriticalFail ? "严重规则未通过" : "评分低于阈值");
             if (messageService != null && !dryRun) {
                 messageService.send(1L, "QUALITY_ALERT", "WARN",
                         "ETL 质量门禁触发 (" + failAction + "): 评分 " + totalScore,
-                        "综合评分 " + totalScore + " 低于阈值 " + scoreThreshold + "，共检出 " + totalErrors + " 条异常",
+                        reason + "，共检出 " + totalErrors + " 条异常",
                         "ETL_GATE", planId != null ? planId : 0L);
             }
             if ("BLOCK".equals(failAction)) {
-                throw new BusinessException(String.format("质量门禁阻断：综合评分 %.2f 低于阈值 %.2f（或存在严重规则违规）", totalScore, scoreThreshold));
+                throw new BusinessException("质量门禁阻断：" + reason);
             }
         }
         execSql(duck, "CREATE TABLE " + outTable + " AS SELECT * FROM " + in0);
     }
 
-    private void writeToTargetDataSource(Long dsId, String targetTable, String writeMode, List<Map<String, Object>> rows) {
-        if (rows.isEmpty()) return;
-        List<String> cols = new ArrayList<>(rows.get(0).keySet());
-        String colDefs = cols.stream().map(c -> c + " TEXT").collect(Collectors.joining(", "));
-        if ("OVERWRITE".equalsIgnoreCase(writeMode)) {
-            dataSourceService.executeSql(dsId, "DROP TABLE IF EXISTS " + targetTable);
-        }
-        dataSourceService.executeSql(dsId, "CREATE TABLE IF NOT EXISTS " + targetTable + " (" + colDefs + ")");
-        String colNames = String.join(", ", cols);
-        for (Map<String, Object> row : rows) {
-            String vals = cols.stream().map(c -> {
-                Object v = row.get(c);
-                return v == null ? "NULL" : "'" + esc(v.toString()) + "'";
-            }).collect(Collectors.joining(", "));
-            dataSourceService.executeSql(dsId, "INSERT INTO " + targetTable + " (" + colNames + ") VALUES (" + vals + ")");
-        }
+    private String gateSummary(double score, double threshold, String action, boolean passed, long out, long bad) {
+        return String.format(Locale.ROOT, "门禁评分 %.2f / 阈值 %.2f，%s %s，放行 %d 行，隔离 %d 行%n",
+                score,threshold,action,passed ? "通过" : "WARN".equals(action) ? "告警" :
+                        "BLOCK".equals(action) ? "阻断" : "未达标",out,bad);
     }
 
-    private void loadRowsToDuckDb(Connection duck, String tableName, List<Map<String, Object>> rows) throws SQLException {
-        if (rows.isEmpty()) {
-            execSql(duck, "CREATE TABLE " + tableName + " (empty_col VARCHAR)");
-            return;
-        }
-        List<String> cols = new ArrayList<>(rows.get(0).keySet());
-        StringBuilder ddl = new StringBuilder("CREATE TABLE ").append(tableName).append(" (");
-        for (int i = 0; i < cols.size(); i++) {
-            String col = cols.get(i);
-            Object sample = rows.stream().map(r -> r.get(col)).filter(Objects::nonNull).findFirst().orElse(null);
-            String type = inferDuckType(sample);
-            if (i > 0) ddl.append(", ");
-            ddl.append("\"").append(col).append("\" ").append(type);
-        }
-        ddl.append(")");
-        execSql(duck, ddl.toString());
+    private static final class WriteProgress {
+        final Map<String,Object> metrics = new LinkedHashMap<>();
+        boolean sink;
+        long written;
+    }
 
-        String placeholders = cols.stream().map(c -> "?").collect(Collectors.joining(", "));
-        String colList = cols.stream().map(c -> "\"" + c + "\"").collect(Collectors.joining(", "));
-        try (PreparedStatement ps = duck.prepareStatement("INSERT INTO " + tableName + " (" + colList + ") VALUES (" + placeholders + ")")) {
-            for (Map<String, Object> r : rows) {
-                for (int i = 0; i < cols.size(); i++) {
-                    Object v = r.get(cols.get(i));
-                    if (v instanceof java.math.BigDecimal bd) ps.setDouble(i + 1, bd.doubleValue());
-                    else if (v instanceof Number n) ps.setObject(i + 1, n);
-                    else if (v instanceof Boolean b) ps.setBoolean(i + 1, b);
-                    else ps.setObject(i + 1, v == null ? null : v.toString());
-                }
-                ps.addBatch();
+    private int batchSize(Map<String, Object> params) {
+        try {
+            int size = Integer.parseInt(asStr(params.get("batchSize"), "5000"));
+            if (size > 0) return size;
+        } catch (NumberFormatException ignored) {
+        }
+        throw new BusinessException("批次大小必须为正整数");
+    }
+
+    private void transform(Connection duck, String input, String output, boolean preview,
+                           String field, String type, java.util.function.Consumer<Map<String,Object>> change) throws SQLException {
+        try (Statement st = duck.createStatement();
+             ResultSet rs = st.executeQuery("SELECT * FROM " + input + (preview ? " LIMIT 500" : ""));
+             DuckRows dest = new DuckRows(duck, output)) {
+            var md = rs.getMetaData();
+            var types = DuckRows.schema(md);
+            types.put(field, type);
+            dest.create(types);
+            while (rs.next()) {
+                var row = DuckRows.row(rs, md);
+                change.accept(row);
+                dest.accept(row);
             }
-            ps.executeBatch();
         }
     }
 
-    private String inferDuckType(Object sample) {
-        if (sample instanceof Integer || sample instanceof Long) return "BIGINT";
-        if (sample instanceof Double || sample instanceof Float || sample instanceof java.math.BigDecimal) return "DOUBLE";
-        if (sample instanceof Boolean) return "BOOLEAN";
-        return "VARCHAR";
+    private interface BatchConsumer {
+        void accept(List<Map<String,Object>> rows) throws Exception;
+    }
+
+    private void forBatches(Connection duck, String input, int size, boolean runOnEmpty, BatchConsumer consumer) throws Exception {
+        try (Statement st = duck.createStatement(); ResultSet rs = st.executeQuery("SELECT * FROM " + input)) {
+            var md = rs.getMetaData();
+            List<Map<String,Object>> rows = new ArrayList<>();
+            while (rs.next()) {
+                rows.add(DuckRows.row(rs, md));
+                if (rows.size() == size) {
+                    consumer.accept(rows);
+                    runOnEmpty = false;
+                    rows.clear();
+                }
+            }
+            if (runOnEmpty || !rows.isEmpty()) consumer.accept(rows);
+        }
+    }
+
+    private List<Map<String,Object>> runScript(String lang, String code, List<Map<String,Object>> rows, StringBuilder log) throws Exception {
+        var body = Map.of("language", lang, "code", code, "input_rows", rows, "timeout_sec", 15);
+        var request = HttpRequest.newBuilder(URI.create(pythonServiceUrl + "/internal/sandbox/exec"))
+                .timeout(Duration.ofSeconds(20))
+                .header("Content-Type", "application/json")
+                .header("X-Internal-Token", internalToken)
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body))).build();
+        var resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() == 408) throw new BusinessException(lang + " 脚本执行超时");
+        if (resp.statusCode() / 100 != 2) throw new BusinessException("沙箱 HTTP " + resp.statusCode() + " " + resp.body());
+        JsonNode result = objectMapper.readTree(resp.body());
+        if (!result.path("exit_code").isIntegralNumber()) throw new BusinessException("沙箱响应缺少有效退出码");
+        long exit = result.get("exit_code").longValue();
+        String error = result.path("stderr").asText("").strip();
+        if (exit != 0) throw new BusinessException(lang + " 退出码 " + exit + (error.isEmpty() ? "" : "，" + error));
+        if (!error.isEmpty()) log.append(error).append("\n");
+
+        String hint = lang + " 标准输出必须是 JSON 对象数组，请改写脚本，将日志写入标准错误，全部过滤时输出 []";
+        JsonNode output;
+        try {
+            output = objectMapper.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(result.path("stdout").asText(""));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            throw new BusinessException(hint + (error.isEmpty() ? "" : "，" + error));
+        }
+        if (output == null || !output.isArray()) throw new BusinessException(hint + (error.isEmpty() ? "" : "，" + error));
+        List<Map<String,Object>> records = new ArrayList<>();
+        for (JsonNode record : output) {
+            if (!record.isObject()) throw new BusinessException(hint + "，第 " + (records.size() + 1) + " 条不是对象");
+            records.add(objectMapper.convertValue(record, new TypeReference<>() {}));
+        }
+        log.append(lang).append(" 本批输入 ").append(rows.size()).append(" 行，输出 ").append(records.size()).append(" 行\n");
+        return records;
+    }
+
+    private void writeBulk(Connection duck, String input, DataSourceConfigDto.ConnInfo info, Map<String,Object> params,
+                           int batch, WriteProgress progress) throws Exception {
+        String index = asStr(params.get("indexName"));
+        String idField = asStr(params.get("docIdField"));
+        if (!idField.isEmpty() && !listColumns(duck, input).contains(idField))
+            throw new BusinessException("缺少文档 ID 字段：" + idField);
+        var builder = dataSourceService.bulkRequest(info);
+        forBatches(duck, input, batch, false, rows -> {
+            StringBuilder bulk = new StringBuilder();
+            for (var row : rows) {
+                Map<String,String> action = new LinkedHashMap<>();
+                action.put("_index", index);
+                if (!idField.isEmpty()) {
+                    String id = asStr(row.get(idField));
+                    if (id.isEmpty()) throw new BusinessException("文档 ID 不能为空：" + idField);
+                    action.put("_id", id);
+                }
+                bulk.append(objectMapper.writeValueAsString(Map.of("index", action))).append("\n");
+                bulk.append(objectMapper.writeValueAsString(row)).append("\n");
+            }
+            var resp = httpClient.send(builder.POST(HttpRequest.BodyPublishers.ofString(bulk.toString())).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() / 100 != 2) throw new BusinessException("ES Bulk HTTP " + resp.statusCode() + " " + resp.body());
+            var result = objectMapper.readTree(resp.body());
+            var items = result.path("items");
+            if (!items.isArray() || items.size() != rows.size()) throw new BusinessException("ES Bulk 返回条数与请求不符");
+            int failed = 0;
+            String reason = "";
+            for (var item : items) {
+                var entry = item.path("index");
+                if (entry.path("status").asInt() / 100 == 2 && !entry.hasNonNull("error")) progress.written++;
+                else if (++failed == 1) reason = entry.path("error").path("reason").asText(entry.toString());
+            }
+            if (failed > 0) throw new BusinessException("ES 本批失败 " + failed + " 条，累计写入 " + progress.written + " 条：" + reason);
+            if (result.path("errors").asBoolean()) throw new BusinessException("ES Bulk 返回错误，未提供单条失败原因");
+        });
+    }
+
+    private void loadRowsToDuckDb(Connection duck, String table, List<Map<String,Object>> rows) throws SQLException {
+        try (DuckRows dest = new DuckRows(duck, table)) {
+            dest.appendBatch(rows);
+        }
     }
 
     private void execSql(Connection conn, String sql) throws SQLException {
@@ -792,19 +811,11 @@ public class DuckDbEtlEngine {
         }
     }
 
-    private boolean tableExists(Connection conn, String tbl) {
-        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT 1 FROM " + tbl + " LIMIT 0")) {
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     private long countRows(Connection conn, String tbl) {
         try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + tbl)) {
             return rs.next() ? rs.getLong(1) : 0;
-        } catch (Exception e) {
-            return 0;
+        } catch (SQLException e) {
+            throw new BusinessException("统计行数失败：" + e.getMessage());
         }
     }
 
@@ -821,12 +832,7 @@ public class DuckDbEtlEngine {
         List<Map<String, Object>> rows = new ArrayList<>();
         try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT * FROM " + tbl + " LIMIT " + limit)) {
             ResultSetMetaData md = rs.getMetaData();
-            int c = md.getColumnCount();
-            while (rs.next()) {
-                Map<String, Object> r = new LinkedHashMap<>();
-                for (int i = 1; i <= c; i++) r.put(md.getColumnLabel(i), rs.getObject(i));
-                rows.add(r);
-            }
+            while (rs.next()) rows.add(DuckRows.row(rs, md));
         }
         return rows;
     }

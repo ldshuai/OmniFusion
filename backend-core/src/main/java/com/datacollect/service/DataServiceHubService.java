@@ -371,8 +371,11 @@ public class DataServiceHubService implements ApplicationRunner {
         return res;
     }
 
-    private Map<String, Object> getResource(Long id) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM data_resource WHERE id = ?", id);
+    public Map<String, Object> getResource(Long id) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT r.*, ds.id AS bound_datasource, f.name AS file_name, f.file_type " +
+                "FROM data_resource r LEFT JOIN ds_datasource ds ON ds.id=r.datasource_id " +
+                "LEFT JOIN ds_file_resource f ON f.id=r.file_id WHERE r.id=?", id);
         if (rows.isEmpty()) throw new BusinessException(404, "数据资源不存在: " + id);
         return rows.get(0);
     }

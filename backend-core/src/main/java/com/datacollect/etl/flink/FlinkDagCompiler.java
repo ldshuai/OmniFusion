@@ -6,17 +6,19 @@ import com.datacollect.datasource.DataSourceService;
 import com.datacollect.datasource.FileResourceService;
 import com.datacollect.etl.DagModels;
 import com.datacollect.etl.DagValidator;
+import com.datacollect.etl.DuckRows;
+import com.datacollect.etl.OperatorRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
+import java.sql.SQLException;
 import java.util.*;
 
 /**
- * 通用 X6 DAG 到 Flink Batch JobSpec JSON 编译器与自动路由决策器。
+ * 通用 X6 DAG 到 Flink Batch JobSpec JSON 编译器。
  */
 @Component
 public class FlinkDagCompiler {
-    private static final long AUTO_FLINK_FILE_BYTES_THRESHOLD = 50L * 1024 * 1024;
 
     private final DagValidator validator;
     private final FileResourceService fileResourceService;
@@ -34,108 +36,23 @@ public class FlinkDagCompiler {
         this.objectMapper = objectMapper;
     }
 
-    public boolean shouldUseFlink(DagModels.DagDefinition dag, String pipelineEngineMode) {
-        String mode = (pipelineEngineMode != null && !pipelineEngineMode.isBlank())
-                ? pipelineEngineMode.toUpperCase(Locale.ROOT)
-                : dag.safeEngineMode();
-        if ("FLINK".equals(mode)) return true;
-        if ("LOCAL".equals(mode)) return false;
-
-        // AUTO 模式：包含任意 spatial_* / flink_sql 算子或输入文件 > 50MB 时自动路由至 Flink 批引擎
-        for (DagModels.DagNode node : dag.safeNodes()) {
-            String key = node.operatorKey();
-            if (key != null && (key.startsWith("spatial_") || "flink_sql".equals(key))) {
-                return true;
-            }
-            if ("csv_input".equals(key) || "spatial_file_input".equals(key)) {
-                Object fileIdObj = node.safeParams().get("fileId");
-                if (fileIdObj != null && !fileIdObj.toString().isBlank()) {
-                    try {
-                        Map<String, Object> fileRec = fileResourceService.getById(Long.parseLong(fileIdObj.toString()));
-                        Object sz = fileRec.get("size_bytes");
-                        if (sz instanceof Number n && n.longValue() > AUTO_FLINK_FILE_BYTES_THRESHOLD) {
-                            return true;
-                        }
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
+    public String compileJobSpecJson(String jobName, Long instanceId, DagModels.ExecutionPlan plan, int parallelism) {
+        if (!plan.validation().valid() || !"FLINK".equals(plan.validation().effectiveEngine())) {
+            throw new BusinessException("需要通过校验的 Flink 执行计划");
         }
-        return false;
-    }
-
-    public String detectPlaceJobMode(DagModels.DagDefinition dag) {
-        if (dag == null) return null;
-        String explicit = dag.safeJobMode();
-        if ("STAGED_ZERO_CODE".equals(explicit)) {
-            return "STAGED_ZERO_CODE";
-        }
-        if ("PLACE_DWD_STANDARDIZE".equals(explicit) || "PLACE_DWS_FUSE_AND_PUBLISH".equals(explicit)) {
-            return explicit;
-        }
-        // 若画布包含 pg_sql_script 或声明了 blueGreenContext，则进入通用分阶段编排引擎
-        if (!dag.safeBlueGreenContext().isEmpty()) {
-            return "STAGED_ZERO_CODE";
-        }
-        for (DagModels.DagNode n : dag.safeNodes()) {
-            if ("pg_sql_script".equals(n.operatorKey())) {
-                return "STAGED_ZERO_CODE";
-            }
-        }
-        boolean hasDwdSink = false;
-        boolean hasSpatialOrCsv = false;
-        boolean hasSpatialJoin = false;
-        boolean hasPlaceEsSink = false;
-        for (DagModels.DagNode n : dag.safeNodes()) {
-            String op = n.operatorKey();
-            Map<String, Object> p = n.safeParams();
-            if ("spatial_file_input".equals(op) || "csv_input".equals(op)) {
-                hasSpatialOrCsv = true;
-            }
-            if ("table_output".equals(op) && "dwd_place_standard".equalsIgnoreCase(String.valueOf(p.getOrDefault("tableName", "")))) {
-                hasDwdSink = true;
-            }
-            if ("spatial_join".equals(op)) {
-                hasSpatialJoin = true;
-            }
-            if ("es_output".equals(op) && String.valueOf(p.getOrDefault("indexName", "")).startsWith("place-fused-search")) {
-                hasPlaceEsSink = true;
-            }
-        }
-        if (hasDwdSink && hasSpatialOrCsv) return "PLACE_DWD_STANDARDIZE";
-        if (hasSpatialJoin && hasPlaceEsSink) return "PLACE_DWS_FUSE_AND_PUBLISH";
-        return null;
-    }
-
-    public String compileJobSpecJson(String jobName, Long instanceId, DagModels.DagDefinition dag, int parallelism) {
-        String placeJobMode = detectPlaceJobMode(dag);
-        if ("PLACE_DWD_STANDARDIZE".equals(placeJobMode)) {
+        var dag = plan.resolvedDag();
+        if ("PLACE_DWD_STANDARDIZE".equals(plan.jobMode())) {
             return compilePlaceDwdJobSpecJson(jobName, instanceId, dag, parallelism);
         }
 
-        DagModels.ValidationResult vr = validator.validate(dag);
-        if (!vr.valid()) {
-            String msg = !vr.graphErrors().isEmpty()
-                    ? String.join("; ", vr.graphErrors())
-                    : vr.nodeErrors().stream().map(e -> e.nodeLabel() + ": " + e.message()).reduce((a, b) -> a + "; " + b).orElse("DAG 校验失败");
-            throw new BusinessException("Flink DAG 参数校验未通过: " + msg);
-        }
-
         List<DagModels.DagNode> ordered = validator.topologicalOrder(dag);
-        return compileNodesToJobSpecJson(jobName, instanceId, ordered, dag.safeEdges(), parallelism);
+        return compileSubgraphJobSpecJson(jobName, instanceId, ordered, plan, parallelism);
     }
 
     public String compileSubgraphJobSpecJson(String jobName, Long instanceId,
-                                             List<DagModels.DagNode> orderedNodes,
-                                             List<DagModels.DagEdge> edges,
-                                             int parallelism) {
-        return compileNodesToJobSpecJson(jobName, instanceId, orderedNodes, edges, parallelism);
-    }
-
-    private String compileNodesToJobSpecJson(String jobName, Long instanceId,
                                              List<DagModels.DagNode> ordered,
-                                             List<DagModels.DagEdge> edges,
-                                             int parallelism) {
+                                             DagModels.ExecutionPlan plan, int parallelism) {
+        var edges = plan.original().safeEdges();
         Set<String> nodeIds = new HashSet<>();
         for (DagModels.DagNode n : ordered) nodeIds.add(n.id());
         Map<String, List<String>> incoming = new HashMap<>();
@@ -145,6 +62,7 @@ public class FlinkDagCompiler {
             }
         }
 
+        boolean needsSchema = ordered.stream().anyMatch(n -> "spatial_join".equals(n.operatorKey()) || OperatorRegistry.BATCH_SQL.contains(n.operatorKey()));
         List<Map<String, Object>> compiledNodes = new ArrayList<>();
         for (DagModels.DagNode node : ordered) {
             Map<String, Object> resolvedParams = new LinkedHashMap<>(node.safeParams());
@@ -160,6 +78,13 @@ public class FlinkDagCompiler {
             } else if ("table_input".equals(op) || "sql_input".equals(op) || "table_output".equals(op)) {
                 Long dsId = Long.parseLong(resolvedParams.get("datasourceId").toString());
                 DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(dsId);
+                if (!"table_output".equals(op)) {
+                    String where = Objects.toString(resolvedParams.get("whereClause"), "").trim();
+                    String query = "sql_input".equals(op) ? resolvedParams.get("sql").toString()
+                            : "SELECT * FROM " + resolvedParams.get("tableName") + (where.isEmpty() ? "" : " WHERE " + where);
+                    resolvedParams.put("querySql", query);
+                    if (needsSchema) resolvedParams.put("sourceColumns", describe(info, query, node));
+                }
                 resolvedParams.put("jdbcUrl", buildContainerJdbcUrl(info));
                 resolvedParams.put("username", info.username());
                 resolvedParams.put("password", info.plainPassword());
@@ -171,7 +96,12 @@ public class FlinkDagCompiler {
                 resolvedParams.put("username", info.username() != null ? info.username() : "");
                 resolvedParams.put("password", info.plainPassword() != null ? info.plainPassword() : "");
             } else if ("quality_gate".equals(op)) {
-                Object qDsObj = resolvedParams.get("quarantineDatasourceId");
+                var rules = plan.gateRules().get(node.id());
+                if (rules == null || rules.isEmpty()) throw new BusinessException("缺少质量规则 " + node.label());
+                resolvedParams.put("rules", rules);
+                resolvedParams.remove("inlineRulesJson");
+                Object qDsObj = "QUARANTINE".equalsIgnoreCase(Objects.toString(resolvedParams.get("failAction")))
+                        ? resolvedParams.get("quarantineDatasourceId") : null;
                 if (qDsObj != null && !qDsObj.toString().isBlank()) {
                     Long qDsId = Long.parseLong(qDsObj.toString());
                     DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(qDsId);
@@ -202,15 +132,25 @@ public class FlinkDagCompiler {
         }
     }
 
-    private String compilePlaceDwdJobSpecJson(String jobName, Long instanceId, DagModels.DagDefinition dag, int parallelism) {
-        DagModels.ValidationResult vr = validator.validate(dag);
-        if (!vr.valid()) {
-            String msg = !vr.graphErrors().isEmpty()
-                    ? String.join("; ", vr.graphErrors())
-                    : vr.nodeErrors().stream().map(e -> e.nodeLabel() + ": " + e.message()).reduce((a, b) -> a + "; " + b).orElse("DAG 校验失败");
-            throw new BusinessException("地名标准化 DAG 参数校验未通过: " + msg);
+    // PostgreSQL Describe 只读取结果类型，避免在 JobManager 注册 JDBC 驱动或重复执行输入查询。
+    private List<Map<String, String>> describe(DataSourceConfigDto.ConnInfo info, String query, DagModels.DagNode node) {
+        try (var db = dataSourceService.openJdbcConnection(info); var stmt = db.prepareStatement(query)) {
+            var md = stmt.getMetaData();
+            if (md == null) throw new BusinessException("节点 " + node.label() + " 的查询没有输出字段");
+            var types = DuckRows.schema(md);
+            var fields = new ArrayList<Map<String, String>>();
+            for (int i = 1; i <= md.getColumnCount(); i++) {
+                String name = md.getColumnLabel(i);
+                String type = "bytea".equals(md.getColumnTypeName(i)) ? "BYTES" : types.get(name);
+                fields.add(Map.of("name", name, "type", type));
+            }
+            return fields;
+        } catch (SQLException e) {
+            throw new BusinessException("节点 " + node.label() + " 无法获取输入列：" + e.getMessage());
         }
+    }
 
+    private String compilePlaceDwdJobSpecJson(String jobName, Long instanceId, DagModels.DagDefinition dag, int parallelism) {
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("jobMode", "PLACE_DWD_STANDARDIZE");
         spec.put("jobName", jobName);
@@ -218,8 +158,6 @@ public class FlinkDagCompiler {
         spec.put("parallelism", Math.max(1, parallelism));
 
         boolean hasGeoNode = false;
-        boolean hasOsmNode = false;
-        boolean hasDbSink = false;
         double simplifyTol = 0.0008;
 
         for (DagModels.DagNode node : dag.safeNodes()) {
@@ -247,7 +185,6 @@ public class FlinkDagCompiler {
                 if (p.get("maxRows") != null && !p.get("maxRows").toString().isBlank()) {
                     spec.put("osmMaxRows", Long.parseLong(p.get("maxRows").toString()));
                 }
-                hasOsmNode = true;
             } else if ("spatial_simplify".equals(op) && p.get("tolerance") != null && !p.get("tolerance").toString().isBlank()) {
                 try {
                     simplifyTol = Double.parseDouble(p.get("tolerance").toString());
@@ -258,16 +195,9 @@ public class FlinkDagCompiler {
                 spec.put("jdbcUrl", buildContainerJdbcUrl(info));
                 spec.put("dbUser", info.username());
                 spec.put("dbPass", info.plainPassword());
-                hasDbSink = true;
             }
         }
 
-        if (!hasGeoNode && !hasOsmNode) {
-            throw new BusinessException("PLACE_DWD_STANDARDIZE 画布缺少有效的 csv_input 或 spatial_file_input 输入节点");
-        }
-        if (!hasDbSink) {
-            throw new BusinessException("PLACE_DWD_STANDARDIZE 画布缺少 table_output 目标数据源配置");
-        }
         spec.put("simplifyTolerance", simplifyTol);
         spec.put("includeManual", hasGeoNode);
 

@@ -297,6 +297,13 @@ public class ApiQueryEngine {
         return compileWizard(svc, safeParams, dialect, page, pageSize);
     }
 
+    // 推送使用同一查询的单个结果集，避免无固定排序时分页重读或漏读。
+    public CompiledQuery compileForPush(Map<String, Object> svc, DqSqlDialect dialect) {
+        return "SQL".equalsIgnoreCase(String.valueOf(svc.get("api_mode")))
+                ? compileSqlTemplate(svc, Map.of(), dialect, 1, 0)
+                : compileWizard(svc, Map.of(), dialect, 1, 0);
+    }
+
     private CompiledQuery compileWizard(Map<String, Object> svc, Map<String, String> queryParams,
                                         DqSqlDialect dialect, int page, int pageSize) {
         String tbl = String.valueOf(svc.get("table_name"));
@@ -572,6 +579,7 @@ public class ApiQueryEngine {
     }
 
     private String appendPagination(String baseSql, DqSqlDialect dialect, int page, int pageSize) {
+        if (pageSize == 0) return baseSql;
         int offset = (page - 1) * pageSize;
         return switch (dialect) {
             case ORACLE -> baseSql + " OFFSET " + offset + " ROWS FETCH NEXT " + pageSize + " ROWS ONLY";

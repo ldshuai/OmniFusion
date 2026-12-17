@@ -435,7 +435,7 @@ public class DataServiceController {
 
     @PostMapping("/api/service/subscriptions/{id}/review")
     public Result<Map<String, Object>> reviewSubscription(@PathVariable Long id, @RequestBody Map<String, Object> body, @AuthenticationPrincipal AuthPrincipal user) {
-        return Result.ok(subscriptionService.reviewSubscription(id, body, user != null ? user.userId() : 1L));
+        return Result.ok(subscriptionService.reviewSubscription(id, body, user));
     }
 
     // ==================== 多格式导出与异步下载任务 ====================

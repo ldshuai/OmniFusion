@@ -30,6 +30,7 @@ public class EsStreamingBulkSink extends RichSinkFunction<GenericRow> {
     private final String docIdField;
     private final int batchSize;
     private final String indexSettingsJson;
+    private transient boolean prepared;
 
     private transient HttpClient http;
     private transient ObjectMapper mapper;
@@ -66,7 +67,6 @@ public class EsStreamingBulkSink extends RichSinkFunction<GenericRow> {
             String raw = username + ":" + (password == null ? "" : password);
             this.authHeader = "Basic " + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
         }
-        ensureIndexExists();
     }
 
     private void ensureIndexExists() throws Exception {
@@ -87,6 +87,10 @@ public class EsStreamingBulkSink extends RichSinkFunction<GenericRow> {
     @Override
     public void invoke(GenericRow value, Context context) throws Exception {
         if (value == null || value.getFields().isEmpty()) return;
+        if (!prepared) {
+            ensureIndexExists();
+            prepared = true;
+        }
         buffer.add(value);
         if (buffer.size() >= batchSize) {
             flush();

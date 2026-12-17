@@ -7,6 +7,8 @@ import com.datacollect.datasource.StreamDataSourceAdapter;
 import com.datacollect.etl.DagModels.DagDefinition;
 import com.datacollect.etl.DagModels.DagNode;
 import com.datacollect.etl.DagModels.ValidationResult;
+import com.datacollect.etl.DagModels.NodeError;
+import com.datacollect.realtime.StreamTransformProcessor.Plan;
 import com.datacollect.etl.DagValidator;
 import com.datacollect.gis.GisSituationService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -76,6 +78,22 @@ public class RealtimeJobManager implements ApplicationRunner {
         this.defaultKafkaBootstrap = defaultKafkaBootstrap;
     }
 
+    private static final class NodeStats {
+        long in, out, errors;
+        String error = "";
+
+        synchronized void add(int received, int sent, int failed, String message) {
+            in += received;
+            out += sent;
+            errors += failed;
+            if (message != null) error = message;
+        }
+
+        synchronized Map<String,Object> snapshot() {
+            return Map.of("inRows",in,"outRows",out,"errorCount",errors,"error",error);
+        }
+    }
+
     static class RunningJobContext {
         final AtomicBoolean running = new AtomicBoolean(true);
         final AtomicLong inCount = new AtomicLong(0);
@@ -83,17 +101,40 @@ public class RealtimeJobManager implements ApplicationRunner {
         final AtomicLong errCount = new AtomicLong(0);
         final Deque<String> recentLogs = new ConcurrentLinkedDeque<>();
         volatile String lastMessageAt = "";
-        volatile Future<?> future;
-        volatile Runnable stopper;
+        final Plan plan;
+        final Map<String,NodeStats> stats = new LinkedHashMap<>();
+        final List<Runnable> stoppers = new CopyOnWriteArrayList<>();
+
+        RunningJobContext(Plan plan) {
+            this.plan = plan;
+            for (var n : plan.ordered) stats.put(n.id(),new NodeStats());
+        }
+
+        void shutdown() {
+            running.set(false);
+            for (var stop : stoppers) {
+                try { stop.run(); } catch (Exception ignored) {}
+            }
+        }
+
+        void sourceError(DagNode source, Exception ex) {
+            String error = Objects.toString(ex.getMessage(),ex.getClass().getSimpleName());
+            stats.get(source.id()).add(1,0,1,error);
+            errCount.incrementAndGet();
+            log("[" + source.label() + "] " + error);
+        }
 
         void log(String msg) {
             String line = "[" + Instant.now().toString().substring(11, 19) + "] " + msg;
             recentLogs.addFirst(line);
-            while (recentLogs.size() > 50) recentLogs.removeLast();
+            while (recentLogs.size() > 50) recentLogs.pollLast();
         }
 
         Map<String, Object> metrics() {
+            Map<String,Object> nodes = new LinkedHashMap<>();
+            stats.forEach((id,stats) -> nodes.put(id,stats.snapshot()));
             return Map.of(
+                    "nodes", nodes,
                     "inCount", inCount.get(),
                     "outCount", outCount.get(),
                     "errCount", errCount.get(),
@@ -151,20 +192,47 @@ public class RealtimeJobManager implements ApplicationRunner {
     }
 
     public ValidationResult validate(DagDefinition dag) {
-        return dagValidator.validateRealtime(dag, operatorRegistry::find);
+        return validate(dag,new HashMap<>());
     }
 
-    public Map<String, Object> previewDag(DagDefinition dag, String jsonMessage) {
-        ValidationResult vr = validate(dag);
+    private ValidationResult validate(DagDefinition dag, Map<String,StreamExpression.Formula> formulas) {
+        ValidationResult result = dagValidator.validateRealtime(dag, operatorRegistry::find);
+        if (!result.valid()) return result;
+        List<NodeError> errors = new ArrayList<>();
+        for (var n : dag.safeNodes()) {
+            if (!"clean_add_col".equals(n.operatorKey())) continue;
+            String mode = str(n.safeParams().get("valueMode"), "CONSTANT");
+            if ("EXPRESSION".equals(mode)) {
+                try { formulas.put(n.id(),StreamExpression.compile(n.safeParams().get("expr").toString())); }
+                catch (BusinessException e) { errors.add(new NodeError(n.id(), n.label(), "expr", e.getMessage())); }
+            } else if (!"CONSTANT".equals(mode)) {
+                errors.add(new NodeError(n.id(), n.label(), "valueMode", "请选择常量或表达式"));
+            }
+        }
+        return errors.isEmpty() ? result : new ValidationResult(false,errors,List.of());
+    }
+
+    private Plan plan(DagDefinition dag) {
+        var formulas = new HashMap<String,StreamExpression.Formula>();
+        var vr = validate(dag,formulas);
         if (!vr.valid()) {
             String err = !vr.graphErrors().isEmpty() ? vr.graphErrors().get(0)
-                    : (!vr.nodeErrors().isEmpty() ? vr.nodeErrors().get(0).nodeLabel() + ": " + vr.nodeErrors().get(0).message() : "画布校验未通过");
+                    : vr.nodeErrors().get(0).nodeLabel() + ": " + vr.nodeErrors().get(0).message();
             throw new BusinessException("参数校验失败: " + err);
         }
+        return new Plan(dagValidator.topologicalOrder(dag),dag.safeEdges(),formulas);
+    }
+
+    public Map<String,Object> previewDag(DagDefinition dag, String jsonMessage, String sourceNodeId) {
+        var plan = plan(dag);
+        return preview(plan,plan.source(sourceNodeId),jsonMessage);
+    }
+
+    private Map<String,Object> preview(Plan plan, DagNode source, String jsonMessage) {
         try {
-            List<DagNode> ordered = dagValidator.topologicalOrder(dag);
-            Map<String, Object> input = objectMapper.readValue(jsonMessage, new TypeReference<>() {});
-            return processor.tracePipeline(input, ordered);
+            Map<String,Object> input = objectMapper.readValue(jsonMessage,new TypeReference<>() {});
+            if (input == null) throw new BusinessException("测试消息需要 JSON 对象");
+            return processor.tracePipeline(input,plan,source);
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
@@ -198,7 +266,11 @@ public class RealtimeJobManager implements ApplicationRunner {
         }
         RunningJobContext ctx = runningJobs.get(id);
         rec.put("status", ctx != null && ctx.running.get() ? "RUNNING" : "STOPPED");
-        rec.put("liveMetrics", ctx != null ? ctx.metrics() : Map.of("inCount", 0, "outCount", 0, "errCount", 0, "recentLogs", List.of()));
+        if (ctx != null) rec.put("liveMetrics",ctx.metrics());
+        else {
+            try { rec.put("liveMetrics",objectMapper.readTree(Objects.toString(rec.get("metrics_json"),"{}"))); }
+            catch (Exception ignored) { rec.put("liveMetrics",Map.of()); }
+        }
         return rec;
     }
 
@@ -224,61 +296,47 @@ public class RealtimeJobManager implements ApplicationRunner {
         }
         Map<String, Object> rec = getById(id);
         DagDefinition dag = (DagDefinition) rec.get("dag");
-        List<DagNode> ordered = dagValidator.topologicalOrder(dag);
-        DagNode source = ordered.stream().filter(n -> n.operatorKey().endsWith("_source")).findFirst()
-                .orElseThrow(() -> new BusinessException("实时流画布缺少数据源节点 (Kafka/RabbitMQ/WebSocket)"));
-        List<DagNode> processNodes = ordered.stream()
-                .filter(n -> !n.operatorKey().endsWith("_source") && !n.operatorKey().endsWith("_sink")).toList();
-        List<DagNode> sinkNodes = ordered.stream()
-                .filter(n -> n.operatorKey().endsWith("_sink")).toList();
-
-        RunningJobContext ctx = new RunningJobContext();
-        ctx.log("实时流作业启动，数据源: " + source.label());
+        Plan plan = plan(dag);
+        RunningJobContext ctx = new RunningJobContext(plan);
+        ctx.log("启动 " + plan.sources.size() + " 个实时来源");
         runningJobs.put(id, ctx);
         jdbc.update("UPDATE rt_stream_job SET status = 'RUNNING', updated_at = NOW() WHERE id = ?", id);
-
-        ctx.future = executor.submit(() -> {
+        for (DagNode source : plan.sources) executor.submit(() -> {
             try {
                 switch (source.operatorKey()) {
-                    case "rt_kafka_source" -> runKafkaLoop(ctx, source, processNodes, sinkNodes);
-                    case "rt_rabbitmq_source" -> runRabbitLoop(ctx, source, processNodes, sinkNodes);
-                    case "rt_ws_source" -> runWebSocketLoop(ctx, source, processNodes, sinkNodes);
-                    default -> ctx.log("未知实时源: " + source.operatorKey());
+                    case "rt_kafka_source" -> runKafkaLoop(ctx, source);
+                    case "rt_rabbitmq_source" -> runRabbitLoop(ctx, source);
+                    case "rt_ws_source" -> runWebSocketLoop(ctx, source);
+                    default -> throw new BusinessException("未知实时源 " + source.operatorKey());
                 }
             } catch (Exception e) {
-                ctx.errCount.incrementAndGet();
-                ctx.log("作业异常退出: " + e.getMessage());
+                if (ctx.running.get()) ctx.sourceError(source,e);
             } finally {
-                ctx.running.set(false);
-                jdbc.update("UPDATE rt_stream_job SET status = 'STOPPED', metrics_json = CAST(? AS JSONB), updated_at = NOW() WHERE id = ?",
-                        toJson(ctx.metrics()), id);
+                if (ctx.running.get()) finish(id,ctx);
             }
         });
         return Map.of("status", "RUNNING", "message", "实时流作业已启动");
     }
 
-    public Map<String, Object> stopJob(Long id) {
-        RunningJobContext ctx = runningJobs.remove(id);
-        if (ctx != null) {
-            ctx.running.set(false);
-            if (ctx.stopper != null) {
-                try { ctx.stopper.run(); } catch (Exception ignored) {}
-            }
-            if (ctx.future != null) ctx.future.cancel(true);
-            ctx.log("实时流作业已停止");
-            jdbc.update("UPDATE rt_stream_job SET status = 'STOPPED', metrics_json = CAST(? AS JSONB), updated_at = NOW() WHERE id = ?",
-                    toJson(ctx.metrics()), id);
-        }
-        return Map.of("status", "STOPPED");
+    private void finish(Long id, RunningJobContext ctx) {
+        if (!runningJobs.remove(id,ctx)) return;
+        ctx.shutdown();
+        ctx.log("实时流作业已停止");
+        jdbc.update("UPDATE rt_stream_job SET status = 'STOPPED', metrics_json = CAST(? AS JSONB), updated_at = NOW() WHERE id = ?",
+                toJson(ctx.metrics()), id);
     }
 
-    public Map<String, Object> simulateMessage(Long id, String jsonMessage, boolean sendViaKafka) {
-        Map<String, Object> rec = getById(id);
-        DagDefinition dag = (DagDefinition) rec.get("dag");
-        List<DagNode> ordered = dagValidator.topologicalOrder(dag);
-        DagNode source = ordered.stream().filter(n -> n.operatorKey().endsWith("_source")).findFirst().orElse(null);
+    public Map<String,Object> stopJob(Long id) {
+        var ctx = runningJobs.get(id);
+        if (ctx != null) finish(id,ctx);
+        return Map.of("status","STOPPED");
+    }
 
-        if (sendViaKafka && source != null && "rt_kafka_source".equals(source.operatorKey())) {
+    public Map<String,Object> simulateMessage(Long id, String jsonMessage, boolean sendViaKafka, String sourceNodeId) {
+        var plan = plan((DagDefinition)getById(id).get("dag"));
+        var source = plan.source(sourceNodeId);
+        if (sendViaKafka) {
+            if (!"rt_kafka_source".equals(source.operatorKey())) throw new BusinessException("请选择 Kafka 来源");
             String bs = resolveKafkaBootstrap(source.safeParams());
             String topic = str(source.safeParams().get("topic"), "dc-sensor-stream");
             Properties props = new Properties();
@@ -293,15 +351,9 @@ public class RealtimeJobManager implements ApplicationRunner {
             return Map.of("sentToKafka", true, "topic", topic, "bootstrapServers", bs);
         }
 
-        // 本地逐节点试跑并返回每节点预览结果
-        try {
-            Map<String, Object> input = objectMapper.readValue(jsonMessage, new TypeReference<>() {});
-            Map<String, Object> trace = processor.tracePipeline(input, ordered);
-            trace.put("sentToKafka", false);
-            return trace;
-        } catch (Exception e) {
-            throw new BusinessException("测试消息解析或处理失败: " + e.getMessage());
-        }
+        var trace = preview(plan,source,jsonMessage);
+        trace.put("sentToKafka",false);
+        return trace;
     }
 
     private String resolveKafkaBootstrap(Map<String, Object> p) {
@@ -316,7 +368,7 @@ public class RealtimeJobManager implements ApplicationRunner {
         return str(p.get("bootstrapServers"), defaultKafkaBootstrap);
     }
 
-    private void runKafkaLoop(RunningJobContext ctx, DagNode source, List<DagNode> processNodes, List<DagNode> sinkNodes) {
+    private void runKafkaLoop(RunningJobContext ctx, DagNode source) {
         Map<String, Object> p = source.safeParams();
         String bs = resolveKafkaBootstrap(p);
         String topic = str(p.get("topic"), "dc-sensor-stream");
@@ -332,12 +384,12 @@ public class RealtimeJobManager implements ApplicationRunner {
 
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props)) {
             consumer.subscribe(List.of(topic));
-            ctx.stopper = consumer::wakeup;
+            ctx.stoppers.add(consumer::wakeup);
             ctx.log("已订阅 Kafka Topic: " + topic + " (" + bs + ")");
             while (ctx.running.get()) {
                 ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(500));
                 for (ConsumerRecord<String, String> cr : records) {
-                    handleRawMessage(ctx, cr.value(), processNodes, sinkNodes);
+                    handleRawMessage(ctx, cr.value(), source);
                 }
             }
         } catch (org.apache.kafka.common.errors.WakeupException ignored) {
@@ -345,7 +397,7 @@ public class RealtimeJobManager implements ApplicationRunner {
         }
     }
 
-    private void runRabbitLoop(RunningJobContext ctx, DagNode source, List<DagNode> processNodes, List<DagNode> sinkNodes) throws Exception {
+    private void runRabbitLoop(RunningJobContext ctx, DagNode source) throws Exception {
         Map<String, Object> p = source.safeParams();
         String host = str(p.get("host"), "rabbitmq");
         int port = Integer.parseInt(str(p.get("port"), "5672"));
@@ -373,17 +425,17 @@ public class RealtimeJobManager implements ApplicationRunner {
             ctx.log("已连接 RabbitMQ 队列: " + queue + " (" + host + ":" + port + ")");
             DeliverCallback cb = (tag, delivery) -> {
                 String body = new String(delivery.getBody(), StandardCharsets.UTF_8);
-                handleRawMessage(ctx, body, processNodes, sinkNodes);
+                handleRawMessage(ctx, body, source);
             };
             String consumerTag = ch.basicConsume(queue, true, cb, tag -> {});
-            ctx.stopper = () -> { try { ch.basicCancel(consumerTag); } catch (Exception ignored) {} };
+            ctx.stoppers.add(() -> { try { ch.basicCancel(consumerTag); } catch (Exception ignored) {} });
             while (ctx.running.get()) {
                 Thread.sleep(500);
             }
         }
     }
 
-    private void runWebSocketLoop(RunningJobContext ctx, DagNode source, List<DagNode> processNodes, List<DagNode> sinkNodes) throws Exception {
+    private void runWebSocketLoop(RunningJobContext ctx, DagNode source) throws Exception {
         Map<String, Object> p = source.safeParams();
         String url = str(p.get("url"), "");
         Long dsId = parseLong(p.get("datasourceId"));
@@ -399,36 +451,44 @@ public class RealtimeJobManager implements ApplicationRunner {
                     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
                         frameBuf.append(data);
                         if (last) {
-                            handleRawMessage(ctx, frameBuf.toString(), processNodes, sinkNodes);
+                            handleRawMessage(ctx, frameBuf.toString(), source);
                             frameBuf.setLength(0);
                         }
                         webSocket.request(1);
                         return null;
                     }
                 }).get(10, TimeUnit.SECONDS);
-        ctx.stopper = () -> ws.sendClose(WebSocket.NORMAL_CLOSURE, "stop");
-        ctx.log("已连接 WebSocket 实时源: " + url);
-        while (ctx.running.get()) {
-            Thread.sleep(500);
+        ctx.log("已连接 WebSocket 实时源: " + source.label());
+        try {
+            while (ctx.running.get()) {
+                if (ws.isInputClosed()) throw new BusinessException("WebSocket 来源已关闭");
+                Thread.sleep(500);
+            }
+        } finally {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "stop");
         }
     }
 
-    private void handleRawMessage(RunningJobContext ctx, String rawJson, List<DagNode> processNodes, List<DagNode> sinkNodes) {
+    private void handleRawMessage(RunningJobContext ctx, String rawJson, DagNode source) {
+        if (!ctx.running.get()) return;
         ctx.inCount.incrementAndGet();
         ctx.lastMessageAt = Instant.now().toString();
         try {
-            Map<String, Object> rec = objectMapper.readValue(rawJson, new TypeReference<>() {});
-            List<Map<String, Object>> outputs = processor.applyOperators(rec, processNodes);
-            for (Map<String, Object> out : outputs) {
-                for (DagNode sink : sinkNodes) {
-                    writeSink(sink, out);
+            Map<String,Object> rec = objectMapper.readValue(rawJson,new TypeReference<>() {});
+            if (rec == null) throw new BusinessException("消息需要 JSON 对象");
+            processor.route(ctx.plan,source,rec,this::writeSink,step -> {
+                var node = step.node();
+                if (step.inRows() == 0) return;
+                ctx.stats.get(node.id()).add(step.inRows(),step.output().size(),step.errors(),step.error());
+                if (node.operatorKey().endsWith("_sink")) ctx.outCount.addAndGet(step.output().size());
+                if (step.errors() > 0) {
+                    ctx.errCount.addAndGet(step.errors());
+                    ctx.log("[" + node.label() + "] " + step.error());
                 }
-                ctx.outCount.incrementAndGet();
-            }
-            ctx.log("处理成功 -> 输出 " + outputs.size() + " 条记录");
+            });
+            ctx.log("[" + source.label() + "] 消息处理结束");
         } catch (Exception e) {
-            ctx.errCount.incrementAndGet();
-            ctx.log("处理失败: " + e.getMessage());
+            ctx.sourceError(source,e);
         }
     }
 
@@ -502,6 +562,7 @@ public class RealtimeJobManager implements ApplicationRunner {
                     }
                 }
             }
+            default -> throw new BusinessException("未知实时目标 " + sink.operatorKey());
         }
     }
 

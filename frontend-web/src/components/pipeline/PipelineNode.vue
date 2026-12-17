@@ -24,8 +24,8 @@
     <span
       v-if="statusState || data.hasValidationError"
       class="pf-run-dot"
-      :class="statusState === 'SUCCESS' ? 'ok' : 'err'"
-      :title="statusState === 'SUCCESS' ? '执行成功' : statusState === 'FAILED' ? '执行失败' : '配置存在缺失'"
+      :class="statusState === 'SUCCESS' ? 'ok' : statusState === 'RUNNING' ? 'running' : 'err'"
+      :title="statusState === 'SUCCESS' ? '执行成功' : statusState === 'RUNNING' ? '运行中' : data.runResult?.error || '配置存在缺失'"
     />
 
     <!-- 悬浮左上角快捷操作栏 -->
@@ -69,18 +69,28 @@
         <div class="pf-title" :title="data.label">{{ data.label }}</div>
         <div class="pf-kind mono-text">{{ data.kindLabel || data.operatorKey || data.type }}</div>
       </div>
-      <span
-        v-if="statusState"
-        class="pf-status-pill tabular-num"
-        :class="statusState === 'SUCCESS' ? 'ok' : 'err'"
-      >
-        {{ statusState === 'SUCCESS' ? `${data.runResult?.outRows ?? 0}行` : '异常' }}
+      <span v-if="data.streamStats" class="pf-status-pill stream-phase" :class="{ err: data.streamStats.errorCount }">
+        {{ data.streamStats.errorCount ? '异常 ' + data.streamStats.errorCount : data.streamStats.scope }}
       </span>
+      <span
+        v-else-if="statusState"
+        class="pf-status-pill tabular-num"
+        :class="statusState === 'SUCCESS' ? 'ok' : statusState === 'RUNNING' ? 'running' : 'err'"
+      >
+        {{ statusState === 'SUCCESS' ? `${data.runResult?.outRows ?? 0}行` : statusState === 'RUNNING' ? '运行中' : '失败' }}
+      </span>
+      <span v-else-if="data.unavailable" class="pf-status-pill err">不可用</span>
       <span v-else-if="data.hasValidationError" class="pf-status-pill err">缺参</span>
     </div>
 
     <!-- 暗底参数摘要槽 -->
-    <div class="pf-meta" :title="summaryText">{{ summaryText }}</div>
+    <div v-if="data.streamStats" class="pf-meta stream-counts tabular-num" :title="data.streamStats.error || summaryText">
+      <span>输入 {{ data.streamStats.inRows }}</span>
+      <span>输出 {{ data.streamStats.outRows }}</span>
+      <span v-if="data.streamStats.inRows && !data.streamStats.outRows && !data.streamStats.errorCount && data.operatorKey === 'rt_filter'">已过滤</span>
+      <span v-else-if="!data.streamStats.inRows">未到达</span>
+    </div>
+    <div v-else class="pf-meta" :title="summaryText">{{ summaryText }}</div>
 
     <!-- 爬虫 LOOP 双分支出口端口 (BODY / DONE) -->
     <div v-if="isSpiderLoop" class="pf-branches nodrag nopan">
@@ -173,7 +183,11 @@ const hasOutPort = computed(() => {
   return false
 })
 const isSpiderLoop = computed(() => props.data.mode === 'spider' && props.data.type === 'LOOP')
-const statusState = computed(() => props.data.runResult?.status || '')
+const statusState = computed(() => {
+  const stats = props.data.streamStats
+  if (stats) return stats.errorCount ? 'FAILED' : stats.inRows ? 'SUCCESS' : ''
+  return props.data.runResult?.status || ''
+})
 
 const nodeIcon = computed(() => {
   const cat = String(props.data.category || '').toUpperCase()
@@ -210,12 +224,19 @@ const summaryText = computed(() => {
         : `区间 ${p.varName || 'i'}: ${p.start ?? 1}..${p.end ?? 3}`
     }
     if (key === 'SQL') return p.sql ? `SQL: ${String(p.sql).slice(0, 34)}` : '未配置 SQL'
-    if (key === 'OSS_OUTPUT') return p.objectKey ? `${p.action || 'UPLOAD'} ${p.objectKey}` : '未配置对象路径'
+    if (key === 'OSS_OUTPUT') {
+      const action = p.action === 'DELETE' ? '删除' : p.contentMode === 'RAW' ? '原始响应' : '文本模板'
+      return p.objectKey ? `${action} · ${p.objectKey}` : '未配置对象路径'
+    }
     if (key === 'VARIABLE') return `变量数: ${Object.keys(p.vars || {}).length}`
     if (key === 'SUB_FLOW') return p.subFlowId ? `引用子流程 #${p.subFlowId}` : '未选择子流程'
     return props.data.kindLabel || '流程控制节点'
   }
 
+  if (props.data.unavailable) return `未知算子 ${key}`
+  if (key === 'api_input') return `${p.method || 'GET'} ${p.url || '未设置接口地址'}`
+  if (key === 'resource_input') return p.resourceId ? `已登记资源 #${p.resourceId}` : '未选择资源'
+  if (key === 'script_python' || key === 'script_shell') return '每批最多 1,000 行'
   if (p.tableName) return `表: ${p.tableName}`
   if (p.topic) return `Topic: ${p.topic}`
   if (p.queue) return `队列: ${p.queue}`
@@ -415,6 +436,8 @@ const summaryText = computed(() => {
   border: 1px solid rgba(74, 222, 128, 0.34);
 }
 
+.pf-run-dot.running { background: var(--color-info); }
+.pf-status-pill.running { color: var(--color-info); }
 .pf-status-pill.err {
   background: rgba(248, 113, 113, 0.15);
   color: #f87171;
@@ -435,6 +458,14 @@ const summaryText = computed(() => {
   white-space: nowrap;
 }
 
+.pf-status-pill.stream-phase:not(.err) { color: var(--color-info); font-size: 12px; }
+.pf-meta.stream-counts {
+  display: flex;
+  justify-content: space-between;
+  font: 12px/1.3 var(--font-sans);
+  color: var(--text-secondary);
+}
+.stream-counts span { overflow: hidden; text-overflow: ellipsis; }
 .pf-branches {
   margin-top: 8px;
   padding-top: 7px;

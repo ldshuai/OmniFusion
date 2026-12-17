@@ -1,5 +1,6 @@
 package com.datacollect.form;
 
+import com.datacollect.auth.AuthPrincipal;
 import com.alibaba.excel.EasyExcel;
 import com.datacollect.common.BusinessException;
 import com.datacollect.datasource.DataSourceService;
@@ -381,7 +382,7 @@ public class FormService implements ApplicationRunner {
                 "SELECT s.id, s.task_id, s.template_id, s.submit_mode, s.audit_status, s.audit_comment, " +
                 "s.record_count, s.source_file_name, s.precheck_error_count, s.import_job_id, " +
                 "s.submitted_by, s.submitted_at, s.audited_by, s.audited_at, " +
-                "ft.name AS template_name, t.title AS task_title, " +
+                "ft.name AS template_name, t.title AS task_title, t.reviewer_id, " +
                 "COALESCE(u.real_name, u.username, '用户#' || s.submitted_by) AS submitted_by_name, " +
                 "j.status AS import_status, j.total_rows AS import_total_rows, " +
                 "j.processed_rows AS import_processed_rows, j.success_rows AS import_success_rows, " +
@@ -426,7 +427,7 @@ public class FormService implements ApplicationRunner {
                 "s.precheck_errors_json::text AS precheck_errors_json, " +
                 "s.import_job_id, s.submitted_by, s.submitted_at, s.audited_by, s.audited_at, " +
                 "s.data_json::text AS data_json, " +
-                "ft.name AS template_name, ft.schema_json::text AS template_schema_json, t.title AS task_title, " +
+                "ft.name AS template_name, ft.schema_json::text AS template_schema_json, t.title AS task_title, t.reviewer_id, " +
                 "COALESCE(u.real_name, u.username, '用户#' || s.submitted_by) AS submitted_by_name, " +
                 "j.status AS import_status, j.total_rows AS import_total_rows, " +
                 "j.processed_rows AS import_processed_rows, j.success_rows AS import_success_rows, " +
@@ -448,11 +449,12 @@ public class FormService implements ApplicationRunner {
     }
 
     @SuppressWarnings("unchecked")
-    public Map<String, Object> auditSubmission(Long subId, boolean approve, String comment, Long auditorId) {
+    public Map<String, Object> auditSubmission(Long subId, boolean approve, String comment, AuthPrincipal actor) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT s.*, s.data_json::text AS data_json_text FROM form_submission s WHERE s.id = ?", subId);
+                "SELECT s.*, t.reviewer_id, s.data_json::text AS data_json_text FROM form_submission s JOIN form_task t ON t.id=s.task_id WHERE s.id = ?", subId);
         if (rows.isEmpty()) throw new BusinessException(404, "填报审核记录不存在");
         Map<String, Object> sub = rows.get(0);
+        Long auditorId = AuthPrincipal.requireReviewer(actor, (Long) sub.get("reviewer_id"));
         String currentStatus = String.valueOf(sub.get("audit_status"));
         Long taskId = ((Number) sub.get("task_id")).longValue();
         Long submitter = sub.get("submitted_by") != null ? ((Number) sub.get("submitted_by")).longValue() : 1L;
