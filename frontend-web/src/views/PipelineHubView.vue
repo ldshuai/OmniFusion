@@ -366,10 +366,21 @@
     <!-- 节点执行日志明细弹窗 -->
     <a-modal v-model:open="nodeLogsOpen" :footer="null" width="840px">
       <template #title>
-        <div class="hub-modal-title">
+        <div class="hub-modal-title" style="display: flex; align-items: center; gap: 8px; padding-right: 28px">
           <span class="dc-glyph sm tone-blue" aria-hidden="true"><CodeOutlined /></span>
           <span>节点执行日志明细</span>
+          <span v-if="currentLogInstId" class="dc-badge tone-slate tabular-num">实例 #{{ currentLogInstId }}</span>
           <span class="dc-badge tone-slate tabular-num">{{ nodeLogs.length }} 个节点</span>
+          <button
+            v-if="currentLogInstId && aiStore.capabilities.enabled && aiStore.capabilities.features.opsDiagnosis"
+            type="button"
+            class="row-action primary"
+            style="margin-left: auto"
+            data-testid="hub-ai-diagnose-instance"
+            @click="diagnoseCurrentHubInstance"
+          >
+            AI 诊断此实例
+          </button>
         </div>
       </template>
       <a-table :dataSource="nodeLogs" :columns="logCols" rowKey="id" size="small" :pagination="false">
@@ -404,6 +415,7 @@
 import NodeLogDetail from '../components/pipeline/NodeLogDetail.vue'
 import { etlResult } from '../components/pipeline/etlResult'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
+import { aiStore, openInstanceDiagnosisFromPage } from '../stores/aiAssistant'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import {
@@ -733,6 +745,7 @@ const historyTarget = ref<UnifiedTask | null>(null)
 const historyInstances = ref<any[]>([])
 const nodeLogsOpen = ref(false)
 const nodeLogs = ref<any[]>([])
+const currentLogInstId = ref<number | null>(null)
 
 const openHistory = async (rec: UnifiedTask) => {
   historyTarget.value = rec
@@ -754,8 +767,29 @@ const loadHistory = async () => {
 }
 
 const viewNodeLogs = async (instId: number) => {
+  currentLogInstId.value = instId
   nodeLogs.value = (await http.get(`/tasks/instances/${instId}/logs`)) as any
   nodeLogsOpen.value = true
+}
+
+const diagnoseCurrentHubInstance = () => {
+  if (!currentLogInstId.value) return
+  const taskType = historyTarget.value?.mode === 'spider' ? 'SPIDER' : 'ETL'
+  nodeLogsOpen.value = false
+  historyOpen.value = false
+  openInstanceDiagnosisFromPage({
+    instanceId: currentLogInstId.value,
+    taskId: historyTarget.value?.id,
+    taskType,
+    taskName: historyTarget.value?.name
+  })
+}
+
+const onAiOpenInstanceLogs = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail?.instanceId) return
+  detail.handled = true
+  viewNodeLogs(Number(detail.instanceId))
 }
 
 const rerunInst = async (instId: number) => {
@@ -769,6 +803,7 @@ const rerunInst = async (instId: number) => {
 }
 
 onMounted(() => {
+  window.addEventListener('omni:ai-open-instance-logs', onAiOpenInstanceLogs)
   loadAll()
   pollTimer = window.setInterval(() => {
     if (runningRealtimeCount.value > 0) loadAll()
@@ -776,6 +811,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('omni:ai-open-instance-logs', onAiOpenInstanceLogs)
   if (pollTimer) clearInterval(pollTimer)
 })
 </script>

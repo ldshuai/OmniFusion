@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "omni_platform": {
+      "capability": {
+        "id": "omni_platform"
+      },
+      "enabled": true,
+      "type": "http",
+      "url": "http://python-service:8000/internal/ai/mcp/platform",
+      "tool_name_prefix": true,
+      "headers_from_context": {
+        "enabled": true,
+        "headers": {
+          "X-AI-Service-Token": "omni_tool_token",
+          "X-AI-Request-Id": "omni_request_id"
+        },
+        "on_missing": "deny"
+      }
+    }
+  }
+}

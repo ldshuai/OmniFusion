@@ -418,6 +418,16 @@
                       <div class="dc-section-head dq-panel-head-tight">
                         <span class="dc-section-title">字段统计画像</span>
                         <span class="dq-panel-hint">空值率 / 唯一率 / 自动识别模式</span>
+                        <a-button
+                          v-if="aiProfileRef && aiStore.capabilities.enabled && aiStore.capabilities.features.qualityGovernance"
+                          type="primary"
+                          size="small"
+                          style="margin-left: auto"
+                          data-testid="dq-ai-suggest-rules"
+                          @click="triggerAiRuleSuggest()"
+                        >
+                          AI 生成规则草稿
+                        </a-button>
                       </div>
                       <a-table :dataSource="profResult.columns" :columns="profColCols" rowKey="column" size="small" :pagination="false" :scroll="{ y: 360 }">
                         <template #bodyCell="{ column, record }">
@@ -979,6 +989,16 @@
 
     <!-- ==================== 抽屉 1: 报告明细下钻 ==================== -->
     <a-drawer v-model:open="reportDetailOpen" :title="reportDetail ? `质量报告 #${reportDetail.id} — ${reportDetail.plan_name}` : '质量报告详情'" width="860">
+      <template v-if="reportDetail && aiStore.capabilities.enabled && aiStore.capabilities.features.qualityGovernance" #extra>
+        <a-button
+          type="primary"
+          size="small"
+          data-testid="dq-ai-compare-report"
+          @click="triggerAiReportCompare"
+        >
+          AI 解读报告变化
+        </a-button>
+      </template>
       <template v-if="reportDetail">
         <div class="dq-prof-summary" style="margin-bottom: 14px">
           <div class="dq-prof-stat"><span>综合评分</span><strong class="tabular-num" :style="{ color: scoreColor(reportDetail.total_score) }">{{ reportDetail.total_score }} 分</strong></div>
@@ -1393,6 +1413,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import {
+  aiStore,
+  openQualityReportCompareFromPage,
+  openQualityRuleSuggestFromPage,
+  registerSanitizedQualityProfile
+} from '../stores/aiAssistant'
 import { useRoute, useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { message } from 'ant-design-vue'
@@ -2638,6 +2664,7 @@ const profTablesLoading = ref(false)
 const profAnalyzing = ref(false)
 const profApplying = ref(false)
 const profResult = ref<any>(null)
+const aiProfileRef = ref('')
 const profPlanName = ref('')
 const selectedRecKeys = ref<string[]>([])
 
@@ -2662,6 +2689,22 @@ const runProfiler = async () => {
     profResult.value = res
     profPlanName.value = `${res.tableName} 智能质检方案`
     selectedRecKeys.value = (res.recommendations || []).map((r: any) => r.key)
+    aiProfileRef.value = ''
+    if (aiStore.capabilities.enabled && aiStore.capabilities.features.qualityGovernance) {
+      try {
+        const reg = await registerSanitizedQualityProfile({
+          datasourceId: res.datasourceId,
+          tableName: res.tableName,
+          rowCount: res.rowCount,
+          columns: res.columns || []
+        })
+        if (reg?.profileRef) {
+          aiProfileRef.value = reg.profileRef
+        }
+      } catch {
+        // AI 助手离线时不影响原画像流程
+      }
+    }
     message.success(`画像分析完成，共推荐 ${selectedRecKeys.value.length} 条质量规则`)
   } finally { profAnalyzing.value = false }
 }
@@ -2700,7 +2743,90 @@ const onTabChange = async (k: any) => {
   }
 }
 
+const showQualitySection = (event: Event) => {
+  const profiler = (event as CustomEvent).detail === 'profiler'
+  if (profiler) rulesSubTab.value = 'profiler'
+  activeTab.value = profiler ? 'rules' : 'plans'
+  onTabChange(activeTab.value)
+}
+
+const triggerAiReportCompare = () => {
+  if (!reportDetail.value?.id) return
+  reportDetailOpen.value = false
+  openQualityReportCompareFromPage({
+    reportId: Number(reportDetail.value.id),
+    planName: reportDetail.value.plan_name
+  })
+}
+
+const triggerAiRuleSuggest = (fieldName?: string) => {
+  if (!profResult.value || !aiProfileRef.value) {
+    message.warning('请先完成字段画像分析后再发起规则建议')
+    return
+  }
+  openQualityRuleSuggestFromPage({
+    profileRef: aiProfileRef.value,
+    tableName: profResult.value.tableName,
+    fieldName
+  })
+}
+
+const onAiOpenQualityReport = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail?.reportId) return
+  openReportDetail(Number(detail.reportId))
+}
+
+const onAiOpenQualityErrors = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail?.reportId) return
+  reportDetailOpen.value = false
+  jumpToReportErrors(Number(detail.reportId))
+}
+
+const onAiQueryQualityTarget = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail) return
+  detail.mounted = true
+  if (!profResult.value) return
+  detail.datasourceId = profForm.datasourceId ?? profResult.value.datasourceId
+  detail.tableName = profForm.tableName ?? profResult.value.tableName
+}
+
+const onAiApplyQualityRuleDraft = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  const draft = detail?.draft
+  if (!draft) return
+  // 已有未保存表单或编辑已有规则时拒绝覆盖，保护原表单
+  if (ruleDrawerOpen.value && (ruleForm.id !== null || String(ruleForm.name || '').trim() !== '')) {
+    detail.blockedReason = '规则抽屉中存在未保存或编辑中的表单，已保护原表单不被覆盖，请先保存或关闭后再应用草稿。'
+    message.warning(detail.blockedReason)
+    return
+  }
+  // 严格新建模式：先初始化默认参数，再填充白名单建议字段，避免 onRuleTypeChange 冲掉建议
+  openRuleDrawer()
+  ruleForm.id = null
+  ruleForm.ruleType = draft.ruleType
+  applyDefaultConfig(draft.ruleType)
+  ruleForm.name = draft.name || ''
+  ruleForm.severity = draft.severity || 'WARN'
+  ruleForm.mostly = draft.mostly ?? 1.0
+  ruleForm.alertThreshold = draft.alertThreshold ?? 5.0
+  ruleForm.description = draft.description || ''
+  ruleForm.config = { ...ruleForm.config, ...(draft.config || {}) }
+  if (detail.datasourceId) testTarget.datasourceId = detail.datasourceId
+  if (detail.tableName) testTarget.tableName = detail.tableName
+  if (draft.fieldName) testTarget.columnName = draft.fieldName
+  message.info('已将规则草稿填入新建抽屉，请人工核对后手动试跑与保存。')
+}
+
 onMounted(async () => {
+  window.addEventListener('omni:quality-section', showQualitySection)
+  aiStore.qualityPageActive = true
+  window.addEventListener('omni:ai-open-quality-report', onAiOpenQualityReport)
+  window.addEventListener('omni:ai-open-quality-errors', onAiOpenQualityErrors)
+  window.addEventListener('omni:ai-query-quality-target', onAiQueryQualityTarget)
+  window.addEventListener('omni:ai-apply-quality-rule-draft', onAiApplyQualityRuleDraft)
   if (typeof route.query.table === 'string' && route.query.table) {
     tableFilter.value = route.query.table
     activeTab.value = 'remediate'
@@ -2713,6 +2839,12 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('omni:quality-section', showQualitySection)
+  aiStore.qualityPageActive = false
+  window.removeEventListener('omni:ai-open-quality-report', onAiOpenQualityReport)
+  window.removeEventListener('omni:ai-open-quality-errors', onAiOpenQualityErrors)
+  window.removeEventListener('omni:ai-query-quality-target', onAiQueryQualityTarget)
+  window.removeEventListener('omni:ai-apply-quality-rule-draft', onAiApplyQualityRuleDraft)
   disposeCharts()
 })
 </script>

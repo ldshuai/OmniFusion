@@ -90,6 +90,14 @@
               <span class="catalog-count-hint">
                 共匹配 <strong class="tabular-num">{{ filteredPortalProducts.length }}</strong> 项数据产品
               </span>
+              <a-button
+                v-if="aiStore.capabilities.enabled && aiStore.capabilities.features.dataQuery"
+                type="primary"
+                data-testid="portal-ai-find-data"
+                @click="openCatalogSearchFromPage(portalKw)"
+              >
+                AI 找数据
+              </a-button>
               <a-button @click="loadPortalProducts">
                 <template #icon><ReloadOutlined /></template>
                 刷新
@@ -551,6 +559,14 @@
 
       <template #extra>
         <a-space :size="8">
+          <a-button
+            v-if="detailProduct && aiStore.capabilities.enabled && aiStore.capabilities.features.dataQuery"
+            size="small"
+            data-testid="portal-ai-ask-product"
+            @click="detailOpen = false; openCatalogAggregateFromPage({ productId: detailProduct.id, productName: detailProduct.name })"
+          >
+            问这个产品
+          </a-button>
           <a-button size="small" @click="detailProduct && toggleFavorite(detailProduct.id)">
             <template #icon>
               <StarFilled v-if="detailProduct?.favorited" style="color: #fbbf24" />
@@ -1014,7 +1030,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { aiStore, openCatalogAggregateFromPage, openCatalogSearchFromPage } from '../stores/aiAssistant'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import {
@@ -1593,9 +1610,20 @@ const onWbViewChange = (v: any) => {
   if (v === 'favs') loadMyFavs()
 }
 
+const onAiOpenDataProduct = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail?.productId) return
+  openDetail(Number(detail.productId))
+}
+
 onMounted(async () => {
+  window.addEventListener('omni:ai-open-data-product', onAiOpenDataProduct)
   tags.value = ((await http.get('/service/tags')) as any[])
   await Promise.all([loadPortalProducts(), loadMyApps(), loadMySubs(), loadMyExports(), loadMyFavs()])
+})
+
+onUnmounted(() => {
+  window.removeEventListener('omni:ai-open-data-product', onAiOpenDataProduct)
 })
 </script>
 

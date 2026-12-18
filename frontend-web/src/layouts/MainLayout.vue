@@ -16,6 +16,23 @@
       </div>
 
       <div class="header-actions">
+        <button
+          v-if="pageDomain && aiStore.capabilitiesLoaded"
+          :disabled="!pageAvailable"
+          :title="pageAvailable ? assistantTitles[pageDomain] : '该页面助手暂不可用'"
+          type="button"
+          class="ai-header-trigger"
+          :class="{ 'is-open': aiStore.sidebarOpen, 'is-running': aiStore.running }"
+          :aria-expanded="aiStore.sidebarOpen"
+          :aria-label="assistantTitles[pageDomain] + (pageAvailable ? '，打开或收起' : '暂不可用')"
+          data-testid="ai-header-trigger"
+          @click="toggleAiSidebar"
+        >
+          <RobotOutlined />
+          <span>{{ assistantTitles[pageDomain] }}{{ pageAvailable ? '' : '不可用' }}</span>
+          <span v-if="aiStore.running" class="ai-trigger-dot" aria-hidden="true" />
+        </button>
+
         <a-badge :count="unreadCount" :offset="[-4, 4]">
           <a-button type="text" class="message-button" title="消息与预警中心" aria-label="打开消息与预警中心" @click="openMessages">
             <template #icon><BellOutlined style="font-size: 16px" /></template>
@@ -42,7 +59,7 @@
       </div>
     </header>
 
-    <a-layout class="app-workspace">
+    <a-layout class="app-workspace" :class="{ 'with-assistant': aiStore.sidebarOpen }">
       <a-layout-sider v-model:collapsed="collapsed" collapsible width="224" class="dc-sider">
         <a-menu
           :selectedKeys="[selectedMenuKey]"
@@ -98,6 +115,11 @@
       <a-layout-content class="dc-main-content">
         <router-view :key="user?.id ?? 'guest'" />
       </a-layout-content>
+
+      <div class="work-dock">
+        <div id="canvas-inspector-slot"></div>
+        <AiAssistantSidebar :key="aiStore.owner + aiStore.domain" />
+      </div>
     </a-layout>
 
     <AccountSignIn v-if="signInOpen" @close="signInOpen = false" />
@@ -125,30 +147,123 @@
         </template>
       </a-list>
     </a-drawer>
+
+    <!-- 跨页面证据回查：任务实例节点日志只读弹窗 -->
+    <a-modal v-model:open="fallbackLogOpen" :title="`实例 #${fallbackLogInstId ?? ''} 节点执行日志`" :footer="null" width="840px">
+      <a-table :dataSource="fallbackLogs" :columns="fallbackLogCols" rowKey="id" size="small" :pagination="false">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'status'">
+            <a-tag :color="record.status === 'SUCCESS' ? 'green' : record.status === 'RUNNING' ? 'blue' : 'red'">
+              {{ record.status }}
+            </a-tag>
+          </template>
+          <template v-else-if="column.key === 'log_text'">
+            <div style="white-space: pre-wrap; font-size: 12px; max-height: 160px; overflow: auto">
+              {{ record.error_detail || record.log_text || '—' }}
+            </div>
+          </template>
+        </template>
+      </a-table>
+    </a-modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { notification } from 'ant-design-vue'
 import {
   DatabaseOutlined, FolderOpenOutlined, ApartmentOutlined, FormOutlined,
   SafetyCertificateOutlined, AppstoreOutlined, ApiOutlined,
-  SettingOutlined, BellOutlined
+  SettingOutlined, BellOutlined, RobotOutlined
 } from '@ant-design/icons-vue'
 import http from '../api/http'
 import { account as user, clearSession } from '../api/session'
+import {
+  aiStore,
+  assistantTitles, bindAssistantPage, type AssistantDomain,
+  closeAiSidebar,
+
+  initAiCapabilities,
+  openAiSidebar
+} from '../stores/aiAssistant'
+import AiAssistantSidebar from '../components/AiAssistantSidebar.vue'
 import AccountSignIn from '../components/AccountSignIn.vue'
 
 const route = useRoute()
 const router = useRouter()
 const selectedMenuKey = computed(() => String((route.meta as any)?.menuKey || route.name || ''))
 const collapsed = ref(false)
+let previousNav = false
+watch(() => aiStore.sidebarOpen, (open) => {
+  if (open) {
+    previousNav = collapsed.value
+    collapsed.value = true
+  } else {
+    collapsed.value = previousNav
+    document.querySelector<HTMLButtonElement>('.ai-header-trigger')?.focus()
+  }
+}, { immediate: aiStore.sidebarOpen })
 const msgOpen = ref(false)
 const unreadCount = ref(0)
 const messages = ref<any[]>([])
 const signInOpen = ref(false)
+const fallbackLogOpen = ref(false)
+const fallbackLogInstId = ref<number | null>(null)
+const fallbackLogs = ref<any[]>([])
+const fallbackLogCols = [
+  { title: '节点', dataIndex: 'node_name', width: 150 },
+  { title: '算子', dataIndex: 'operator_key', width: 120 },
+  { title: '状态', key: 'status', width: 90 },
+  { title: '输入/输出', customRender: ({ record }: any) => `${record.in_rows ?? 0} / ${record.out_rows ?? 0}`, width: 100 },
+  { title: '日志 / 错误详情', key: 'log_text' }
+]
+
+const toggleAiSidebar = async () => {
+  if (aiStore.sidebarOpen) {
+    closeAiSidebar()
+  } else {
+    await openAiSidebar()
+  }
+}
+
+const onFallbackOpenLogs = async (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail?.instanceId) return
+  fallbackLogInstId.value = Number(detail.instanceId)
+  try {
+    fallbackLogs.value = (await http.get(`/tasks/instances/${detail.instanceId}/logs`)) as any
+    fallbackLogOpen.value = true
+  } catch {
+    fallbackLogs.value = []
+  }
+}
+
+const pageDomain = computed<AssistantDomain | ''>(() => {
+  if (route.name === 'pipeline-canvas' && route.params.mode === 'etl') return 'etl'
+  if (route.name === 'pipelines') return 'ops'
+  if (route.name === 'quality') return 'quality'
+  if (route.name === 'portal') return 'query'
+  return ''
+})
+const pageAvailable = computed(() => {
+  const { enabled, features: f } = aiStore.capabilities
+  return enabled && !!pageDomain.value && {
+    etl: f.etlCatalog || f.etlDraft, quality: f.qualityGovernance, ops: f.opsDiagnosis, query: f.dataQuery
+  }[pageDomain.value]
+})
+watch([() => route.fullPath, () => user.value?.id], () => {
+  bindAssistantPage(pageDomain.value, String(user.value?.id ?? 'guest'))
+}, { immediate: true })
+
+onMounted(() => {
+  window.addEventListener('omni:ai-fallback-instance-logs', onFallbackOpenLogs)
+  void initAiCapabilities()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('omni:ai-fallback-instance-logs', onFallbackOpenLogs)
+})
 
 const onMenuClick = ({ key }: { key: string }) => {
   router.push({ name: key })
@@ -299,6 +414,37 @@ watch(user, (current, _, onCleanup) => {
   height: 44px;
   color: #c8d6e5;
 }
+.ai-header-trigger {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(104, 159, 255, 0.35);
+  background: rgba(48, 111, 255, 0.16);
+  color: #edf2ff;
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.ai-header-trigger:disabled { opacity: .68; cursor: not-allowed; }
+.ai-header-trigger:hover:not(:disabled),
+.ai-header-trigger.is-open {
+  background: rgba(48, 111, 255, 0.34);
+  border-color: #689fff;
+}
+.ai-header-trigger:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+.ai-trigger-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #38bdf8;
+}
 .message-button:hover {
   color: #ffffff !important;
   background: rgba(104, 159, 255, 0.14) !important;
@@ -349,5 +495,44 @@ watch(user, (current, _, onCleanup) => {
   overflow: auto;
   min-height: 0;
   background: var(--color-surface-1);
+}
+.ai-sidebar-mount {
+  display: contents;
+}
+
+.dc-main-content { min-width: 0; }
+.work-dock {
+  display: flex;
+  gap: 8px;
+  min-height: 0;
+  flex: none;
+  padding: 8px 8px 8px 0;
+  background: var(--color-background);
+  --dock-width: clamp(360px, 27vw, 460px);
+}
+.app-workspace:not(.with-assistant) .work-dock,
+#canvas-inspector-slot:not(:has(.float-inspector)) { display: none; }
+#canvas-inspector-slot {
+  width: clamp(328px, 24vw, 410px);
+  min-height: 0;
+}
+@media (max-width: 1299px) {
+  .work-dock { flex-direction: column; }
+  #canvas-inspector-slot { width: var(--dock-width); flex: 0 0 40%; }
+}
+@media (max-width: 900px) {
+  .work-dock {
+    position: fixed;
+    top: var(--header-height);
+    bottom: 0;
+    right: 0;
+    z-index: 90;
+    padding: 8px;
+    --dock-width: min(400px, calc(100vw - 16px));
+  }
+}
+@media (max-height: 650px) and (max-width: 1299px) {
+  .work-dock { overflow-y: auto; }
+  #canvas-inspector-slot { min-height: 220px; }
 }
 </style>

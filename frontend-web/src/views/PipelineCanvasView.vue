@@ -1,5 +1,5 @@
 <template>
-  <div class="canvas-shell">
+  <div class="canvas-shell" :class="{ 'ai-docked': aiStore.sidebarOpen }">
     <!-- ==================== 极简顶部控制条 ==================== -->
     <div class="canvas-topbar">
       <div class="topbar-group">
@@ -41,6 +41,22 @@
           <a-button size="small" @click="runEtlPreview" :loading="running">
             <template #icon><EyeOutlined /></template>
             预运行
+          </a-button>
+          <a-button
+            v-if="aiStore.capabilities.enabled && aiStore.capabilities.features.etlDraft"
+            size="small"
+            class="ai-draft-trigger-btn"
+            @click="openEtlAiDraft"
+          >
+            AI 草稿
+          </a-button>
+          <a-button
+            v-if="aiStore.capabilities.enabled && aiStore.capabilities.features.etlDraft && aiStore.etlCanvas.lastUndoUnit"
+            size="small"
+            class="ai-undo-trigger-btn"
+            @click="triggerUndoEtlAi"
+          >
+            撤销 AI 修改
           </a-button>
           <a-button size="small" type="primary" ghost @click="runEtlFull" :loading="running">
             <template #icon><PlayCircleOutlined /></template>
@@ -99,7 +115,7 @@
     <div
       ref="stageRef"
       class="canvas-stage"
-      :class="{ 'inspector-open': selectedNode || selectedEdge }"
+      :class="{ 'inspector-open': !aiStore.sidebarOpen && (selectedNode || selectedEdge) }"
       @dragover.prevent
       @drop="onCanvasDrop"
     >
@@ -349,8 +365,9 @@
       </div>
 
       <!-- 右侧浮层节点/连线属性抽屉（默认隐藏，点击元素滑出） -->
+      <Teleport defer to="#canvas-inspector-slot" :disabled="!aiStore.sidebarOpen">
       <transition name="fade-slide-right">
-        <aside v-if="selectedNode || selectedEdge" class="float-inspector" aria-label="节点与连线属性" @keydown="onInspectorKeyDown">
+        <aside v-if="selectedNode || selectedEdge" class="float-inspector" :class="{ docked: aiStore.sidebarOpen }" aria-label="节点与连线属性" @keydown="onInspectorKeyDown">
           <header class="inspector-header">
             <span class="inspector-heading"><SlidersOutlined aria-hidden="true" />{{ selectedEdge ? '连线条件配置' : '节点属性' }}</span>
             <div class="inspector-actions">
@@ -567,6 +584,7 @@
           </footer>
         </aside>
       </transition>
+      </Teleport>
 
       <!-- 底部按需滑出观测抽屉（默认收起） -->
       <transition name="fade-slide-up">
@@ -782,7 +800,23 @@
     />
 
     <!-- 节点详细日志弹窗 -->
-    <a-modal v-model:open="logsModalOpen" title="节点运行状态与详细日志" :footer="null" width="840px">
+    <a-modal v-model:open="logsModalOpen" :footer="null" width="840px">
+      <template #title>
+        <div style="display: flex; align-items: center; gap: 10px; padding-right: 28px">
+          <span>节点运行状态与详细日志</span>
+          <a-tag v-if="currentLogInstId" color="blue" style="margin: 0">实例 #{{ currentLogInstId }}</a-tag>
+          <a-button
+            v-if="currentLogInstId && aiStore.capabilities.enabled && aiStore.capabilities.features.opsDiagnosis"
+            type="primary"
+            size="small"
+            style="margin-left: auto"
+            data-testid="canvas-ai-diagnose-instance"
+            @click="diagnoseCurrentCanvasInstance"
+          >
+            AI 诊断此实例
+          </a-button>
+        </div>
+      </template>
       <a-table :dataSource="instanceLogs" :columns="logCols" rowKey="id" size="small" :pagination="false">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'status'">
@@ -803,6 +837,13 @@
 <script setup lang="ts">
 import NodeLogDetail from '../components/pipeline/NodeLogDetail.vue'
 import { etlResult } from '../components/pipeline/etlResult'
+import {
+  aiStore,
+  openEtlDraftFromCanvas,
+  openInstanceDiagnosisFromPage,
+  syncEtlCanvasState,
+  undoLastEtlAiApplyOnCanvas
+} from '../stores/aiAssistant'
 import { ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow, MarkerType, Position, type Node, type Edge, type Connection } from '@vue-flow/core'
@@ -965,6 +1006,7 @@ const validationErrors = ref<any[]>([])
 const instances = ref<any[]>([])
 const logsModalOpen = ref(false)
 const instanceLogs = ref<any[]>([])
+const currentLogInstId = ref<number | null>(null)
 
 // Realtime specifics
 const rtStatus = ref('STOPPED')
@@ -1752,9 +1794,33 @@ const revealNode = (nodeId: string | null) => {
   if (!n) return
   void setCenter(n.position.x + NODE_WIDTH / 2, n.position.y + NODE_HEIGHT / 2, {
     zoom: viewport.value?.zoom || 0.95,
-    duration: 200
+    duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200
   })
 }
+
+// 面板改变可用宽度时只调整视口。fitCanvas 可能重排节点，不可在此调用。
+let stageObserver: ResizeObserver | undefined
+let frame = 0
+onMounted(() => {
+  if (!stageRef.value) return
+  let width = stageRef.value.clientWidth
+  stageObserver = new ResizeObserver(([entry]) => {
+    const next = entry.contentRect.width
+    const resized = Math.abs(next - width) > 1
+    width = next
+    if (!resized || !next || !vfNodes.value.length) return
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(() => {
+      if (selectedNodeId.value) revealNode(selectedNodeId.value)
+      else void fitView({ duration: 0, padding: 0.18, maxZoom: 0.95, minZoom: 0.35 })
+    })
+  })
+  stageObserver.observe(stageRef.value)
+})
+onUnmounted(() => {
+  stageObserver?.disconnect()
+  cancelAnimationFrame(frame)
+})
 
 const onEdgeBranchChange = () => {
   if (!selectedEdge.value) return
@@ -1953,7 +2019,125 @@ watch([engineMode, () => vfNodes.value.map(n => [n.id, n.data.params, n.data.lab
   if (mode.value !== 'spider' && (validationPassed.value || validationErrors.value.length)) {
     applyValidation({ valid: false })
   }
+  if (!suppressAiRevisionBump && mode.value === 'etl') {
+    bumpAiCanvasRevision()
+  }
 }, { deep: true })
+
+// ==================== S4 离线 ETL AI 草稿基线、原子应用与撤销 ====================
+const aiCanvasRevision = ref(1)
+let suppressAiRevisionBump = false
+
+const currentCanvasId = () => `etl:${taskId.value || 'new'}`
+
+const pushAiCanvasSync = () => {
+  syncEtlCanvasState({
+    active: mode.value === 'etl',
+    mode: mode.value,
+    canvasId: currentCanvasId(),
+    taskName: taskName.value,
+    revision: aiCanvasRevision.value,
+    dirty: dirty.value
+  })
+}
+
+// 仅用于当前侧栏展示，不新增对外传输字段。
+watch([() => vfNodes.value.length, () => vfEdges.value.length, inspectorTitle], ([nodes, edges, title]) => {
+  aiStore.etlCanvas.nodeCount = nodes
+  aiStore.etlCanvas.edgeCount = edges
+  aiStore.etlCanvas.selection = title || ''
+}, { immediate: true })
+
+const bumpAiCanvasRevision = () => {
+  aiCanvasRevision.value += 1
+  pushAiCanvasSync()
+}
+
+watch([taskName, dirty, () => vfNodes.value.map((n) => [n.id, Math.round(n.position.x), Math.round(n.position.y)])], () => {
+  if (!suppressAiRevisionBump && mode.value === 'etl') {
+    bumpAiCanvasRevision()
+  }
+}, { deep: true })
+
+const openEtlAiDraft = () => {
+  if (mode.value !== 'etl') return
+  pushAiCanvasSync()
+  openEtlDraftFromCanvas({ canvasId: currentCanvasId(), taskName: taskName.value })
+}
+
+const triggerUndoEtlAi = () => {
+  const res = undoLastEtlAiApplyOnCanvas()
+  if (res.ok) {
+    message.success(res.message)
+  } else {
+    message.warning(res.message)
+  }
+}
+
+const onQueryEtlSnapshot = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail || mode.value !== 'etl') return
+  detail.canvasId = currentCanvasId()
+  detail.mode = mode.value
+  detail.revision = aiCanvasRevision.value
+  detail.dirty = dirty.value
+  detail.selectedNodeId = selectedNodeId.value
+  detail.dag = JSON.parse(JSON.stringify(serializeGraph()))
+}
+
+const onApplyEtlDraft = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail || mode.value !== 'etl' || !detail.proposedDag) return
+  const backupSnapshot = JSON.parse(JSON.stringify(serializeGraph()))
+  const backupDirty = dirty.value
+  const backupSelected = selectedNodeId.value
+  suppressAiRevisionBump = true
+  try {
+    renderGraph(detail.proposedDag)
+    if (backupSelected && vfNodes.value.some((n) => n.id === backupSelected)) {
+      selectedNodeId.value = backupSelected
+    }
+    dirty.value = true
+    aiCanvasRevision.value += 1
+    detail.appliedRevision = aiCanvasRevision.value
+    pushAiCanvasSync()
+  } catch (e: any) {
+    // 失败时原子恢复原画布与脏状态
+    try {
+      renderGraph(backupSnapshot)
+      selectedNodeId.value = backupSelected
+      dirty.value = backupDirty
+    } catch {
+      // ignore
+    }
+    detail.error = e?.message || '应用 AI 草稿失败，已原子恢复原画布'
+  } finally {
+    setTimeout(() => {
+      suppressAiRevisionBump = false
+    }, 0)
+  }
+}
+
+const onUndoEtlDraft = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail || mode.value !== 'etl' || !detail.beforeSnapshot) return
+  suppressAiRevisionBump = true
+  try {
+    renderGraph(detail.beforeSnapshot)
+    if (detail.beforeSelectedNodeId && vfNodes.value.some((n) => n.id === detail.beforeSelectedNodeId)) {
+      selectedNodeId.value = detail.beforeSelectedNodeId
+    }
+    dirty.value = Boolean(detail.beforeDirty)
+    aiCanvasRevision.value += 1
+    pushAiCanvasSync()
+  } catch (e: any) {
+    detail.error = e?.message || '撤销 AI 修改失败'
+  } finally {
+    setTimeout(() => {
+      suppressAiRevisionBump = false
+    }, 0)
+  }
+}
 
 const revealChecks = () => {
   drawerTab.value = 'validate'
@@ -2170,8 +2354,27 @@ const loadInstances = async () => {
 }
 
 const viewInstanceLogs = async (instId: number) => {
+  currentLogInstId.value = instId
   instanceLogs.value = (await http.get(`/tasks/instances/${instId}/logs`)) as any
   logsModalOpen.value = true
+}
+
+const diagnoseCurrentCanvasInstance = () => {
+  if (!currentLogInstId.value) return
+  logsModalOpen.value = false
+  openInstanceDiagnosisFromPage({
+    instanceId: currentLogInstId.value,
+    taskId: taskId.value,
+    taskType: mode.value === 'spider' ? 'SPIDER' : 'ETL',
+    taskName: taskName.value
+  })
+}
+
+const onCanvasAiOpenInstanceLogs = (evt: Event) => {
+  const detail = (evt as CustomEvent).detail
+  if (!detail?.instanceId) return
+  detail.handled = true
+  viewInstanceLogs(Number(detail.instanceId))
 }
 
 const rerunInstance = async (instId: number) => {
@@ -2218,7 +2421,7 @@ const goBack = () => {
 const onKeyDown = (e: KeyboardEvent) => {
   const tag = (document.activeElement?.tagName || '').toLowerCase()
   const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement as HTMLElement)?.isContentEditable
-  if ((e.target as HTMLElement)?.closest('.float-inspector, .ant-select-dropdown, .ant-popover')) return
+  if ((e.target as HTMLElement)?.closest('.omni-ai-rail, .float-inspector, .ant-select-dropdown, .ant-popover')) return
   if (isTyping) return
 
   if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -2365,9 +2568,19 @@ onMounted(async () => {
     loadInstances()
   }
   dirty.value = false
+  pushAiCanvasSync()
+  window.addEventListener('omni:ai-open-instance-logs', onCanvasAiOpenInstanceLogs)
+  window.addEventListener('omni:ai-query-etl-snapshot', onQueryEtlSnapshot)
+  window.addEventListener('omni:ai-apply-etl-draft', onApplyEtlDraft)
+  window.addEventListener('omni:ai-undo-etl-draft', onUndoEtlDraft)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('omni:ai-open-instance-logs', onCanvasAiOpenInstanceLogs)
+  window.removeEventListener('omni:ai-query-etl-snapshot', onQueryEtlSnapshot)
+  window.removeEventListener('omni:ai-apply-etl-draft', onApplyEtlDraft)
+  window.removeEventListener('omni:ai-undo-etl-draft', onUndoEtlDraft)
+  syncEtlCanvasState({ active: false, mode: '', canvasId: '', revision: 0, dirty: false })
   if (pollTimer) clearInterval(pollTimer)
   if (noticeTimer) clearTimeout(noticeTimer)
   window.removeEventListener('keydown', onKeyDown)
@@ -2461,8 +2674,8 @@ onUnmounted(() => {
 }
 
 :deep(.pf-minimap) {
-  right: 14px;
-  bottom: 14px;
+  right: 0;
+  bottom: 0;
   width: 164px;
   height: 102px;
   border: 1px solid rgba(104, 159, 255, 0.22);
@@ -3080,4 +3293,33 @@ onUnmounted(() => {
 .fade-slide-left-enter-from, .fade-slide-left-leave-to { opacity: 0; transform: translateX(-10px); }
 .fade-slide-right-enter-from, .fade-slide-right-leave-to { opacity: 0; transform: translateX(10px); }
 .fade-slide-up-enter-from, .fade-slide-up-leave-to { opacity: 0; transform: translateY(14px); }
+
+.float-inspector.docked {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 10px;
+  box-shadow: none;
+}
+.docked .inspector-header { background: var(--color-surface-2); }
+.docked .inspector-body { padding: 14px; overscroll-behavior: contain; }
+.docked .parameter-two-columns { grid-template-columns: minmax(0, 1fr); }
+.ai-docked .canvas-topbar {
+  flex: none;
+  height: auto;
+  min-height: 48px;
+  gap: 6px;
+  padding: 8px 12px;
+  flex-wrap: wrap;
+}
+.ai-docked .topbar-group { flex-wrap: wrap; min-width: 0; gap: 6px; }
+.ai-docked .inline-title-input { width: clamp(140px, 24vw, 420px); }
+@media (max-width: 1299px) {
+  .docked .inspector-footer { padding-block: 5px; }
+  .docked .inspector-header { min-height: 40px; }
+}
 </style>

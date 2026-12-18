@@ -47,3 +47,17 @@ dc:
     usrlib-jar: ${FLINK_USRLIB_JAR:/opt/flink/usrlib/dc-flink-operators.jar}
   files:
     local-import-root: ${LOCAL_IMPORT_ROOT:/mnt/place-originals}
+  ai:
+    enabled: ${OMNI_AI_ENABLED:false}
+    ops-enabled: ${OMNI_AI_OPS_ENABLED:true}
+    quality-enabled: ${OMNI_AI_QUALITY_ENABLED:true}
+    catalog-enabled: ${OMNI_AI_CATALOG_ENABLED:true}
+    etl-draft-enabled: ${OMNI_AI_ETL_DRAFT_ENABLED:true}
+    gateway-url: ${OMNI_AI_GATEWAY_URL:http://deerflow-gateway:8001}
+    service-secret: ${OMNI_AI_SERVICE_SECRET:}
+    token-ttl-seconds: ${OMNI_AI_TOKEN_TTL_SECONDS:120}
+    session-idle-ttl-seconds: ${OMNI_AI_SESSION_IDLE_TTL_SECONDS:1800}
+    allowed-model: ${OMNI_AI_ALLOWED_MODEL:omnifusion}
+    allowed-tools: ${OMNI_AI_ALLOWED_TOOLS:etl.catalog,ops.failureSummary,ops.instance,quality.compare,quality.suggest,catalog.search,catalog.aggregate,etl.propose}
+    max-concurrent-runs: ${OMNI_AI_MAX_CONCURRENT_RUNS:1}
+    gateway-timeout-seconds: ${OMNI_AI_GATEWAY_TIMEOUT_SECONDS:60}
