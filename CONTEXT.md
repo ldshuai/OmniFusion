@@ -1,8 +1,30 @@
 # OmniFusion 多源数据采集与治理平台
 
+## 助手设计入口
+
+[系统概要](docs/23-数据治理助手系统概要设计.md) · [业务页面双向交互](docs/24-数据治理助手业务页面双向交互设计.md) · [分阶段详细实施方案](docs/25-数据治理助手分阶段详细实施方案/README.md) · [架构图册](docs/26-数据治理助手架构图/index.html)
+
+## 当前使用方式与 AI 集成基准
+
+目前只有一位使用者，暂不创建其他用户。这是使用安排，不限制系统账号数量。OmniFusion 正常登录，保留原有用户创建、管理、角色和权限功能。后端自动连接 DeerFlow，用户无需再次登录。连接凭据仅由后端管理，业务操作按 OmniFusion 当前登录身份校验。
+
+统一问答页与全局侧栏共用当前会话。需要操作页面时直接跳转原业务页面并展开侧栏。DeerFlow 按需读取最新状态，页面变化后复核并调整方案，不设计额外的冲突合并流程。
+
+启用 DeerFlow 原生自动记忆，OmniFusion 提供查看、编辑和清空入口。优先使用原生配置、接口和扩展点。本期暂缓知识中心及配套检索，保留 Skills、会话文件分析和业务 MCP。以下条目按当前 2026-12-20 治理助手交付基线维护。
+
+### 项目建设与治理 MCP 范围
+
+本期数据治理范围采用以下清单，优先于旧版功能指标、架构图和实施包。项目需求、页面设计、Skills、工具目录与验收用例统一按此清单编制。旧资料中的其他对象建模与关系网络分析模块不再进入建设范围。数据血缘与 ETL 拓扑仍保留。
+
+- 治理 MCP 覆盖数据源、非结构化文件、采集、整编、填报、质量、数据服务、门户、运维、血缘、BI 和自动化。GIS 与地名治理不接入本轮 MCP，既有业务继续保留。
+- 治理 MCP Server 嵌入 `backend-core` 的 Spring MVC 进程（`/mcp/governance`，遵循 MCP Streamable HTTP JSON-RPC 2.0，独立 `X-AI-Discovery-Token` 只读发现与逐请求 `X-AI-Service-Token` 验签），不另设进程。一个入口按需发现 218 项业务工具和页面工具，支持结构化变更集、页面读取、导航、定位、预览、草稿应用和反馈。
+- 明确的用户指令或针对具体问题的明确答复即为本次操作依据。创建就保存，执行就运行，要求创建并执行则依次完成。目标或必要参数无法确定时才追问。不额外设置逐步确认流程。OmniFusion 保留现有业务权限、必要审批、校验与审计。
+- 普通问答和简单查询直接处理。复杂、多步骤、长时间或涉及业务变更的任务由 DeerFlow 规划，OmniFusion 保存步骤及执行回执，跟踪异步状态，支持失败恢复与跨会话继续。简单写操作只需记录指令与回执，无需用户审阅计划。
+- 旧模块清理覆盖前后端实现、接口、运行依赖、历史业务数据和废弃数据库表。已完成退役包/路由移除及 `V16`/`V17`/`V21`/`V22` 工作空间迁移与 `reconcile_v17.sql` 对账脚本；`V18` 删表迁移仍保留在 `docs/evidence/migrations/` 待克隆库核验后发布，历史 `V1–V15` 迁移保持原样。
+
 本项目把数据库、文件、实时消息、网页和人工填报的数据接入平台，经整编和质量检查形成可查询、可发布、可交付的数据产品。开发时从用户能进入的页面出发，沿请求找到后端服务、执行引擎和持久化记录。
 
-本文按 2026-12-17 的 S9 验证构建整理。共享部署仍是早期版本，具体差异见[回归记录](docs/20-功能缺口与分阶段修复实施计划.md#s9)。功能范围以[主菜单](frontend-web/src/layouts/MainLayout.vue)、[页面路由](frontend-web/src/router/index.ts)和可用业务流程共同确定。仅有路由、控制器、数据表或设计文档，不能作为已交付的依据。
+本文按 2026-12-20 数据治理助手分阶段实施交付构建整理。功能范围以[主菜单](frontend-web/src/layouts/MainLayout.vue)、[页面路由](frontend-web/src/router/index.ts)和可用业务流程共同确定。仅有路由、控制器、数据表或设计文档，不能作为已交付的依据。
 
 ## 业务入口
 
@@ -10,6 +32,7 @@
 
 | 菜单与路由 | 页面 | 用户能完成的操作 | 后端包与主要接口 |
 | --- | --- | --- | --- |
+| 数据治理助手 `/assistant` | `AiChatView.vue`、`AiAssistantSidebar.vue` | 统一问答、跨页共享会话、工具回执、任务计划恢复、文件附件、原生记忆管理与双向页面交互 | `ai`、`governance.mcp` · `/api/ai/v2/*`、`/mcp/governance` |
 | 数据源管理 `/datasources` | `DataSourceView.vue` | 登记连接、测试连通性、浏览表结构、筛选记录、统计字段 | `datasource` · `/api/datasources` |
 | 非结构化文件 `/files` | `FileManageView.vue` | 管理目录，上传、预览、下载、解压文件，查看 GIS 数据 | `datasource` · `/api/files` |
 | 数据采集整编 `/pipelines` | `PipelineHubView.vue`、`PipelineCanvasView.vue` | 在统一画布编排离线 ETL、实时流和网络爬虫，调试并运行任务 | `etl`、`realtime`、`spider` · `/api/etl`、`/api/realtime`、`/api/spider` |
@@ -93,35 +116,30 @@ PostgreSQL 保存平台配置、任务记录及业务表，PostGIS 提供空间�
 | 质量 | `dq_model`、`dq_rule`、`dq_plan`、`dq_report`、`dq_error_record`、`dq_metric_history` |
 | 服务与交付 | `data_resource`、`data_service_api`、`data_product`、`data_product_subscription`、`data_export_job`、`data_push_job` |
 | 账号与消息 | `sys_user`、`sys_role`、`sys_permission`、`sys_message` |
+| 治理助手与恢复 | `ai_conversation`、`ai_message`、`ai_run`、`ai_event`、`ai_attachment`、`ai_plan`、`ai_step`、`ai_operation` |
+| 业务工作空间 | `ws_workspace`、`ws_object_type`、`ws_object_instance`、`ws_object_track`、`ws_tag_tree`、`ws_legacy_key_map` |
 
 ## 接口与鉴权
 
 - 前端 Axios 已配置 `baseURL: '/api'`，页面中使用 `http.get('/service/apis')` 即可。Java 常规响应为 `{code, message, data, timestamp}`，`code = 0` 表示成功，拦截器向页面返回 `data`。下载等二进制响应按对应接口处理。
-- 常规模式通过 `POST /api/auth/login` 登录，请求携带 `Authorization: Bearer <token>`，`GET /api/auth/me` 获取当前身份。当前 Compose 启用 `shared-workspace`，业务接口可匿名访问并使用共享工作区身份。验证用户权限时先核对 `auth/SecurityConfig.java` 与实际激活的配置。
+- 常规模式通过 `POST /api/auth/login` 登录，请求携带 `Authorization: Bearer <token>`，`GET /api/auth/me` 获取当前身份。根目录与 `deploy/` Compose 默认启用 `SPRING_PROFILES_ACTIVE=normal`（标准认证模式），`/assistant` 与 `/admin` 均受登录与 RBAC 保护；仅显式设置 `SPRING_PROFILES_ACTIVE=shared-workspace` 时开启共享工作区开发模式。验证用户权限时先核对 `auth/SecurityConfig.java` 与实际激活的配置。
 - 开放接口独立执行发布配置中的鉴权策略。`APP_SIGN` 使用 `X-App-Key`、`X-Timestamp`、`X-Nonce`、`X-Signature`。签名计算以 `service/gateway/HmacSignVerifier.java` 为准。
 - 站内消息使用 `GET /api/messages` 与 WebSocket `/ws/messages`。服务间调用使用 `/internal/` 路径，相关凭据由运行环境提供。
 
 ## 本地运行与验证
 
-当前工作区使用 `deploy/docker-compose.yml`，包含 Flink 与 Elasticsearch，依赖本机镜像、挂载目录和数据卷。`deploy/` 被 Git 忽略。仓库根目录的 `docker-compose.yml` 只定义 PostgreSQL、Kafka、MinIO、Python、Java 和 Web 六项服务，镜像标签也有差异。新检出项目时需先确认可用镜像和目标环境。
+使用 [部署说明](deploy/README.md) 和 `deploy/docker-compose.yml`。默认 AI 模式启动九项服务，Core 只启动六项基础服务，Full 另加 Flink 与 Elasticsearch。部署模板纳入版本控制，本机 `deploy/.env` 单独保管。根目录 Compose 保留用于离线部署。新主机先按说明初始化凭据和智能体，已有配置的主机可从项目根目录执行以下命令。
 
-**2026-12-17 运行核对**。现有 Compose 的 Java 和 Web 镜像、挂载的 Flink JAR 与本轮验证构建不同。以下启动命令只会使用已有镜像。升级需同时更新后端包、Web dist、Flink 作业包和 Python 源码挂载，确认 V15 生效。检查新库时，`DefaultDataSource` 在 V7 之前注册平台主库，保留既有迁移校验和。空库首次启动仍会载入平台预设模板和流程。
-
-**数据库验收范围**。PostgreSQL 与 MySQL 的连接、表结构、分页和统计已经实测。Oracle、达梦、Hive、Trino、Iceberg 经 Trino 的驱动已打包，演示地址缺少可用实例。界面上出现类型或驱动成功加载都不能证明连接可用。
-
-在已有完整部署的主机上，从项目根目录检查状态或启动已配置的服务。
-
-```bash
-docker compose -f deploy/docker-compose.yml ps
-docker compose -f deploy/docker-compose.yml up -d --no-build --pull never --wait
+```powershell
+Set-Location deploy
+docker compose up -d --wait --wait-timeout 240
+docker compose ps
+docker compose stop
 ```
 
-| 服务 | 本机入口 |
-| --- | --- |
-| Web 与反向代理 | `http://127.0.0.1:18080` |
-| Java 健康检查 | `http://127.0.0.1:18081/actuator/health` |
-| Python 健康检查 | `http://127.0.0.1:18000/health` |
-| Flink 管理界面 | `http://127.0.0.1:18082` |
+入口绑定到 `LAN_IP`。OmniFusion 使用 18080，DeerFlow 使用 2026，Java 与 Python 的健康检查分别为 18081 的 `/actuator/health` 和 18000 的 `/health`。空库首次启动仍会载入平台预设模板和流程。
+
+**数据库验收范围**。PostgreSQL 与 MySQL 的连接、表结构、分页和统计已经实测。Oracle、达梦、Hive、Trino、Iceberg 经 Trino 的驱动已打包，演示地址缺少可用实例。界面上出现类型或驱动成功加载都不能证明连接可用。
 
 前端在 `frontend-web/` 安装依赖后运行 `npm run dev`，Vite 将业务请求代理到本机 18081 端口。构建使用 `npm run build`。后端和 Flink 作业在各自模块目录使用 Maven 执行 `mvn test` 或 `mvn package`。部署前核对 Java JAR、前端 `dist/` 和 Flink 作业包是否已进入实际运行镜像或挂载目录。
 

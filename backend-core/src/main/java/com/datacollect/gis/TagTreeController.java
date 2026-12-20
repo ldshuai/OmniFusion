@@ -21,10 +21,10 @@ public class TagTreeController {
         List<Map<String, Object>> rows;
         if (ontologyId != null) {
             rows = jdbc.queryForList(
-                    "SELECT * FROM ont_tag_tree WHERE ontology_id = ? OR ontology_id IS NULL ORDER BY sort_order ASC, id ASC",
+                    "SELECT * FROM ws_tag_tree WHERE workspace_id = ? OR workspace_id IS NULL ORDER BY sort_order ASC, id ASC",
                     ontologyId);
         } else {
-            rows = jdbc.queryForList("SELECT * FROM ont_tag_tree ORDER BY sort_order ASC, id ASC");
+            rows = jdbc.queryForList("SELECT * FROM ws_tag_tree ORDER BY sort_order ASC, id ASC");
         }
         Map<Long, Map<String, Object>> map = new LinkedHashMap<>();
         List<Map<String, Object>> roots = new ArrayList<>();
@@ -65,18 +65,18 @@ public class TagTreeController {
         String color = body.get("color") != null ? body.get("color").toString() : "#0F4C81";
         String fullPath = name;
         if (parentId != null) {
-            List<String> p = jdbc.queryForList("SELECT full_path FROM ont_tag_tree WHERE id = ?", String.class, parentId);
+            List<String> p = jdbc.queryForList("SELECT full_path FROM ws_tag_tree WHERE id = ?", String.class, parentId);
             if (!p.isEmpty()) fullPath = p.get(0) + "/" + name;
         }
         Long id = jdbc.queryForObject(
-                "INSERT INTO ont_tag_tree (ontology_id, parent_id, name, full_path, color) VALUES (?, ?, ?, ?, ?) RETURNING id",
+                "INSERT INTO ws_tag_tree (workspace_id, parent_id, name, full_path, color) VALUES (?, ?, ?, ?, ?) RETURNING id",
                 Long.class, ontId, parentId, name, fullPath, color);
         return Result.ok(Map.of("id", id));
     }
 
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable Long id) {
-        jdbc.update("DELETE FROM ont_tag_tree WHERE id = ?", id);
+        jdbc.update("DELETE FROM ws_tag_tree WHERE id = ?", id);
         return Result.ok();
     }
 }

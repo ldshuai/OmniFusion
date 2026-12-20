@@ -1056,6 +1056,7 @@ import {
 import http from '../api/http'
 import { catalogTime, countProductsByTag } from '../components/service/catalogDisplay'
 import LineageGraphPanel from '../components/service/LineageGraphPanel.vue'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 const router = useRouter()
 const activeTab = ref<'market' | 'workbench'>('market')
@@ -1620,6 +1621,38 @@ onMounted(async () => {
   window.addEventListener('omni:ai-open-data-product', onAiOpenDataProduct)
   tags.value = ((await http.get('/service/tags')) as any[])
   await Promise.all([loadPortalProducts(), loadMyApps(), loadMySubs(), loadMyExports(), loadMyFavs()])
+})
+
+const portalPageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'portal.product',
+  targetRef: () => `portal:${activeTab.value}`,
+  revision: () => portalPageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'open_dialog', 'highlight', 'show_result'],
+  getContext: () => ({
+    activeTab: activeTab.value,
+    wbView: wbView.value,
+    keyword: portalKw.value,
+    selectedTagIds: selectedTagIds.value,
+    productCount: portalProducts.value.length
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'open_dialog' && args?.productId) {
+      window.dispatchEvent(new CustomEvent('omni:ai-open-data-product', { detail: { productId: Number(args.productId) } }))
+      return { opened: 'product-detail', productId: Number(args.productId) }
+    }
+    if (action === 'highlight' && args?.keyword !== undefined) {
+      portalKw.value = String(args.keyword)
+      portalPageRevision.value++
+      await loadPortalProducts()
+      return { keyword: portalKw.value }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
 })
 
 onUnmounted(() => {

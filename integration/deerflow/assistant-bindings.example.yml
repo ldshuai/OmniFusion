@@ -1,4 +1,7 @@
-# A03 合并至现有 dc.ai，保留模型与开关。账号凭据由服务端环境注入。
+# P02 的目标配置，须先在 AiProperties 中增加对应属性。此文件不自动加载。
 dc:
   ai:
-    agent_name: data-governance
+    enabled: false
+    assistant-id: data-governance
+    gateway-url: http://deerflow-gateway:8001
+    allowed-model: omnifusion

@@ -419,7 +419,7 @@
                         <span class="dc-section-title">字段统计画像</span>
                         <span class="dq-panel-hint">空值率 / 唯一率 / 自动识别模式</span>
                         <a-button
-                          v-if="aiProfileRef && aiStore.capabilities.enabled && aiStore.capabilities.features.qualityGovernance"
+                          v-if="profResult && aiStore.capabilities.enabled && aiStore.capabilities.features.qualityGovernance"
                           type="primary"
                           size="small"
                           style="margin-left: auto"
@@ -1416,8 +1416,7 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import {
   aiStore,
   openQualityReportCompareFromPage,
-  openQualityRuleSuggestFromPage,
-  registerSanitizedQualityProfile
+  openQualityRuleSuggestFromPage
 } from '../stores/aiAssistant'
 import { useRoute, useRouter } from 'vue-router'
 import * as echarts from 'echarts'
@@ -1435,6 +1434,7 @@ import {
 import http from '../api/http'
 import ScheduleConfigModal from '../components/pipeline/ScheduleConfigModal.vue'
 import { formatScheduleSummary } from '../components/pipeline/scheduleUtils'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 const route = useRoute()
 const router = useRouter()
@@ -2664,7 +2664,7 @@ const profTablesLoading = ref(false)
 const profAnalyzing = ref(false)
 const profApplying = ref(false)
 const profResult = ref<any>(null)
-const aiProfileRef = ref('')
+
 const profPlanName = ref('')
 const selectedRecKeys = ref<string[]>([])
 
@@ -2689,22 +2689,6 @@ const runProfiler = async () => {
     profResult.value = res
     profPlanName.value = `${res.tableName} 智能质检方案`
     selectedRecKeys.value = (res.recommendations || []).map((r: any) => r.key)
-    aiProfileRef.value = ''
-    if (aiStore.capabilities.enabled && aiStore.capabilities.features.qualityGovernance) {
-      try {
-        const reg = await registerSanitizedQualityProfile({
-          datasourceId: res.datasourceId,
-          tableName: res.tableName,
-          rowCount: res.rowCount,
-          columns: res.columns || []
-        })
-        if (reg?.profileRef) {
-          aiProfileRef.value = reg.profileRef
-        }
-      } catch {
-        // AI 助手离线时不影响原画像流程
-      }
-    }
     message.success(`画像分析完成，共推荐 ${selectedRecKeys.value.length} 条质量规则`)
   } finally { profAnalyzing.value = false }
 }
@@ -2760,12 +2744,12 @@ const triggerAiReportCompare = () => {
 }
 
 const triggerAiRuleSuggest = (fieldName?: string) => {
-  if (!profResult.value || !aiProfileRef.value) {
+  if (!profResult.value) {
     message.warning('请先完成字段画像分析后再发起规则建议')
     return
   }
   openQualityRuleSuggestFromPage({
-    profileRef: aiProfileRef.value,
+    datasourceId: profResult.value.datasourceId ?? profForm.datasourceId,
     tableName: profResult.value.tableName,
     fieldName
   })
@@ -2835,6 +2819,40 @@ onMounted(async () => {
   if (typeof route.query.reportId === 'string' && route.query.reportId) {
     const rid = Number(route.query.reportId)
     if (!Number.isNaN(rid) && rid > 0) openReportDetail(rid)
+  }
+})
+
+const qualityPageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'quality.dashboard',
+  targetRef: () => `quality:${activeTab.value}`,
+  revision: () => qualityPageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'open_dialog', 'highlight', 'show_result'],
+  getContext: () => ({
+    activeTab: activeTab.value,
+    rulesSubTab: rulesSubTab.value,
+    planCount: plans.value.length,
+    reportCount: reports.value.length,
+    errorCount: errors.value.length,
+    ruleCount: rules.value.length
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'open_dialog' || action === 'highlight') {
+      if (args?.reportId) {
+        window.dispatchEvent(new CustomEvent('omni:ai-open-quality-report', { detail: { reportId: Number(args.reportId) } }))
+        return { opened: 'quality-report', reportId: Number(args.reportId) }
+      }
+      if (args?.section) {
+        window.dispatchEvent(new CustomEvent('omni:quality-section', { detail: String(args.section) }))
+        qualityPageRevision.value++
+        return { section: args.section }
+      }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
   }
 })
 

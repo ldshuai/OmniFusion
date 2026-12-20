@@ -1,0 +1,5 @@
+name: omnifusion
+include:
+  - compose.core.yml
+  - compose.ai.yml
+  - compose.flink.yml

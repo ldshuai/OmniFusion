@@ -501,6 +501,7 @@ import {
   SearchOutlined
 } from '@ant-design/icons-vue'
 import http from '../api/http'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 const GisFilePreview = defineAsyncComponent(() => import('../components/GisFilePreview.vue'))
 
@@ -788,6 +789,51 @@ async function copyText(text: string, tip: string) {
     message.warning('当前环境不支持剪贴板复制')
   }
 }
+
+const pageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'file.browser',
+  targetRef: () => previewRec.value?.id ? `file:${previewRec.value.id}` : `folder:${currentFolder.value}`,
+  revision: () => pageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'highlight', 'open_dialog', 'show_result'],
+  getContext: () => ({
+    currentFolder: currentFolder.value,
+    fileType: fileType.value,
+    keyword: keyword.value,
+    fileCount: files.value.length,
+    files: files.value.slice(0, 30).map(f => ({ id: f.id, name: f.name, fileType: f.file_type, sizeBytes: f.size_bytes })),
+    previewFileId: previewRec.value?.id || null
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'get_selection') {
+      return { selection: previewRec.value ? [{ id: previewRec.value.id, name: previewRec.value.name }] : [] }
+    }
+    if (action === 'open_dialog' || (action === 'highlight' && args?.targetRef)) {
+      const key = String(args?.panel || args?.targetRef || '')
+      const id = /^(?:preview:|file:)?(\d+)$/.exec(key)?.[1]
+      const file = id ? files.value.find(item => String(item.id) === id) : key === 'preview' ? previewRec.value : null
+      if (!file) return { status: 'unsupported', message: '请指定当前目录中的文件 file:<id>' }
+      await openPreview(file)
+      pageRevision.value++
+      return { fileId: file.id }
+    }
+    if (action === 'highlight') {
+      if (args?.folderPath) {
+        currentFolder.value = String(args.folderPath)
+        await loadFiles()
+      } else if (args?.keyword) {
+        keyword.value = String(args.keyword)
+      }
+      pageRevision.value++
+      return { currentFolder: currentFolder.value, keyword: keyword.value }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
+})
 
 onMounted(loadFiles)
 </script>

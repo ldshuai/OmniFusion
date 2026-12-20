@@ -22,7 +22,7 @@ class LocalSinkIntegrationTest {
     private final String name = "s1_" + UUID.randomUUID().toString().replace("-", "");
     private final ObjectMapper mapper = new ObjectMapper();
     private final CryptoService crypto = new CryptoService("0123456789abcdeffedcba9876543210");
-    private final ConnInfo pg = new ConnInfo(1L,"pg","POSTGRESQL","127.0.0.1",15432,System.getenv("S1_PG_DB"),
+    private final ConnInfo pg = new ConnInfo(1L,"pg","POSTGRESQL","127.0.0.1",Integer.parseInt(System.getenv().getOrDefault("S1_PG_PORT","15432")),System.getenv("S1_PG_DB"),
             System.getenv("S1_PG_USER"), System.getenv("S1_PG_PASSWORD"), Map.of());
     private final ConnInfo es = new ConnInfo(2L,"es","ES","127.0.0.1",19200,null,
             "elastic", System.getenv("S1_ES_PASSWORD"), Map.of());

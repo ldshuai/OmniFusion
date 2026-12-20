@@ -18,15 +18,15 @@ public class AutomateController {
     }
 
     @GetMapping("/rules")
-    public Result<List<Map<String, Object>>> listRules(@RequestParam Long ontologyId) {
-        return Result.ok(automateService.listRules(ontologyId));
+    public Result<List<Map<String, Object>>> listRules(@RequestParam Long workspaceId) {
+        return Result.ok(automateService.listRules(workspaceId));
     }
 
     @PostMapping("/rules")
-    public Result<Map<String, Long>> saveRule(@RequestParam Long ontologyId,
+    public Result<Map<String, Long>> saveRule(@RequestParam Long workspaceId,
                                               @RequestBody Map<String, Object> body,
                                               @AuthenticationPrincipal AuthPrincipal user) {
-        Long id = automateService.saveRule(ontologyId, body, user != null ? user.userId() : 1L);
+        Long id = automateService.saveRule(workspaceId, body, user != null ? user.userId() : 1L);
         return Result.ok(Map.of("id", id));
     }
 
@@ -54,8 +54,8 @@ public class AutomateController {
     }
 
     @GetMapping("/logs")
-    public Result<List<Map<String, Object>>> listLogs(@RequestParam Long ontologyId,
+    public Result<List<Map<String, Object>>> listLogs(@RequestParam Long workspaceId,
                                                       @RequestParam(required = false) Long ruleId) {
-        return Result.ok(automateService.listRunLogs(ontologyId, ruleId));
+        return Result.ok(automateService.listRunLogs(workspaceId, ruleId));
     }
 }

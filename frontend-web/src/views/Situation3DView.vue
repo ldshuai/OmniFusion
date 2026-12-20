@@ -3,7 +3,7 @@
     <!-- 顶部全功能态势控制栏 -->
     <div class="top-bar">
       <div class="tb-left">
-        <a-select v-model:value="currentOntId" style="width: 195px" size="small" placeholder="选择动态本体" @change="loadAllForOntology">
+        <a-select v-model:value="currentOntId" style="width: 195px" size="small" placeholder="选择工作空间" @change="loadAllForOntology">
           <a-select-option v-for="o in ontologies" :key="o.id" :value="o.id">{{ o.name }}</a-select-option>
         </a-select>
 
@@ -213,13 +213,12 @@
     </div>
 
     <!-- 3.5 共享目标全息档案抽屉 -->
-    <HolographicProfileDrawer
-      v-model:open="profileOpen"
-      :ontology-id="currentOntId"
-      :instance-id="profileInstanceId"
-      @updated="loadAllForOntology"
-      @select-target="(id: number) => { profileInstanceId = id }"
-    />
+    <a-drawer v-model:open="profileOpen" title="目标详情" :width="420">
+      <a-descriptions v-if="profileInstanceId" :column="1" size="small" bordered>
+        <a-descriptions-item label="实例 ID">{{ profileInstanceId }}</a-descriptions-item>
+        <a-descriptions-item label="工作空间 ID">{{ currentOntId }}</a-descriptions-item>
+      </a-descriptions>
+    </a-drawer>
 
     <!-- 3.4 多级嵌套 AND/OR 布尔查询弹窗（可视化条件组 + JSON 双模式） -->
     <a-modal v-model:open="queryModalVisible" title="多级嵌套布尔逻辑查询 (AND / OR)" width="740" @ok="runMultiDimQuery" ok-text="执行查询">
@@ -348,7 +347,7 @@ import * as Cesium from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import * as echarts from 'echarts'
 import http from '../api/http'
-import HolographicProfileDrawer from '../components/HolographicProfileDrawer.vue'
+// HolographicProfileDrawer retired in P01
 
 Cesium.Ion.defaultAccessToken = ''
 
@@ -722,7 +721,7 @@ function toggleAllIcons() {
 // 数据加载
 async function init() {
   initCesium()
-  const res = await http.get('/ontology/ontologies')
+  const res = await http.get('/workspaces')
   ontologies.value = res || []
   const routeOntId = route.query.ontologyId ? Number(route.query.ontologyId) : null
   const pref = (routeOntId && ontologies.value.find(o => o.id === routeOntId))

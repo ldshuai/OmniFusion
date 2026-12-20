@@ -1,0 +1,61 @@
+services:
+  flink-artifacts:
+    profiles: [full]
+    image: omnifusion/flink-artifacts:local
+    build:
+      context: ..
+      dockerfile: deploy/Flink.Dockerfile
+    volumes: [flink_artifacts:/output]
+    command: ["sh","-ec","cp /artifact/dc-flink-operators.jar /output/.next.jar && mv /output/.next.jar /output/dc-flink-operators.jar"]
+  flink-jobmanager:
+    profiles: [full]
+    image: flink:1.20.1-java17
+    command: jobmanager
+    depends_on:
+      flink-artifacts: {condition: service_completed_successfully}
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        rest.bind-address: 0.0.0.0
+        rest.address: flink-jobmanager
+  flink-taskmanager:
+    profiles: [full]
+    image: flink:1.20.1-java17
+    command: taskmanager
+    depends_on: [flink-jobmanager]
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.numberOfTaskSlots: 2
+  flink-ui:
+    profiles: [full]
+    image: nginx:latest
+    depends_on: [flink-jobmanager]
+    ports:
+      - "${LAN_IP:?}:${FLINK_PORT:-18082}:80"
+    environment:
+      FLINK_PASSWORD: ${FLINK_PASSWORD:?}
+    volumes:
+      - ./flink.conf:/etc/nginx/conf.d/default.conf:ro
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        printf 'admin:{PLAIN}%s\n' "$$FLINK_PASSWORD" > /etc/nginx/omni.htpasswd
+        chown nginx /etc/nginx/omni.htpasswd
+        exec nginx -g 'daemon off;'
+  elasticsearch:
+    profiles: [full]
+    image: elasticsearch:8.17.3
+    ports:
+      - "${LAN_IP:?}:${ES_PORT:-19200}:9200"
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?}
+      ES_JAVA_OPTS: "-Xms768m -Xmx768m"
+    volumes: [esdata:/usr/share/elasticsearch/data]
+volumes:
+  esdata: {}

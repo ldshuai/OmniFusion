@@ -14,6 +14,8 @@ import java.util.Map;
 @Service
 @Order(10)
 public class AuthService implements ApplicationRunner {
+    @org.springframework.beans.factory.annotation.Value("${DC_BOOTSTRAP_ADMIN_PASSWORD:}")
+    private String bootstrapPassword;
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
@@ -37,7 +39,7 @@ public class AuthService implements ApplicationRunner {
         if (count == null || count == 0) {
             adminId = jdbc.queryForObject(
                     "INSERT INTO sys_user (username, password_hash, real_name, status) VALUES (?, ?, ?, 1) RETURNING id",
-                    Long.class, "admin", passwordEncoder.encode("Admin@123"), "系统管理员");
+                    Long.class, "admin", passwordEncoder.encode(bootstrapPassword == null || bootstrapPassword.isBlank() ? "Admin@123" : bootstrapPassword), "系统管理员");
             Long roleId = jdbc.queryForObject("SELECT id FROM sys_role WHERE code = 'ADMIN'", Long.class);
             if (adminId != null && roleId != null) {
                 jdbc.update("INSERT INTO sys_user_role (user_id, role_id) VALUES (?, ?) ON CONFLICT DO NOTHING", adminId, roleId);
@@ -119,5 +121,29 @@ public class AuthService implements ApplicationRunner {
 
     public List<Map<String, Object>> listRoles() {
         return jdbc.queryForList("SELECT id, code, name, description FROM sys_role ORDER BY id");
+    }
+
+    public AuthPrincipal loadPrincipal(Long userId) {
+        if (userId == null || userId <= 0) {
+            throw new BusinessException(401, "未登录或用户身份无效");
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, username, status FROM sys_user WHERE id = ?", userId);
+        if (rows.isEmpty()) {
+            throw new BusinessException(401, "用户不存在或已失效");
+        }
+        Map<String, Object> user = rows.get(0);
+        if (((Number) user.get("status")).intValue() != 1) {
+            throw new BusinessException(403, "账号已被禁用");
+        }
+        List<String> roles = jdbc.queryForList(
+                "SELECT r.code FROM sys_role r JOIN sys_user_role ur ON r.id = ur.role_id WHERE ur.user_id = ?",
+                String.class, userId);
+        List<String> perms = jdbc.queryForList(
+                "SELECT DISTINCT p.code FROM sys_permission p " +
+                "JOIN sys_role_permission rp ON p.id = rp.permission_id " +
+                "JOIN sys_user_role ur ON rp.role_id = ur.role_id WHERE ur.user_id = ?",
+                String.class, userId);
+        return new AuthPrincipal(userId, String.valueOf(user.get("username")), roles, perms);
     }
 }

@@ -33,7 +33,8 @@ public class AiServiceTokenManager {
             String scopeRef,
             List<String> allowedTools,
             long expEpochSeconds,
-            String nonce
+            String nonce,
+            String audience
     ) {}
 
     public record VerificationResult(boolean valid, String errorCode, ServiceTokenClaims claims) {
@@ -88,6 +89,18 @@ public class AiServiceTokenManager {
             List<String> allowedTools,
             long ttlSeconds
     ) {
+        return issueTokenWithTtl(requestId, sessionDigest, scopeKind, scopeRef, allowedTools, ttlSeconds, properties.getMcpAudience());
+    }
+
+    public String issueTokenWithTtl(
+            String requestId,
+            String sessionDigest,
+            String scopeKind,
+            String scopeRef,
+            List<String> allowedTools,
+            long ttlSeconds,
+            String audience
+    ) {
         if (requestId == null || requestId.isBlank()) {
             throw new IllegalArgumentException("requestId must not be blank");
         }
@@ -99,7 +112,8 @@ public class AiServiceTokenManager {
                 scopeRef == null ? "" : scopeRef.trim(),
                 allowedTools == null ? List.of() : List.copyOf(allowedTools),
                 exp,
-                UUID.randomUUID().toString().replace("-", "")
+                UUID.randomUUID().toString().replace("-", ""),
+                audience == null || audience.isBlank() ? properties.getMcpAudience() : audience.trim()
         );
         try {
             String payloadB64 = URL_ENCODER.encodeToString(objectMapper.writeValueAsBytes(claims));
@@ -111,6 +125,10 @@ public class AiServiceTokenManager {
     }
 
     public VerificationResult verify(String token, String expectedRequestId) {
+        return verify(token, expectedRequestId, null);
+    }
+
+    public VerificationResult verify(String token, String expectedRequestId, String expectedAudience) {
         if (token == null || token.isBlank()) {
             return VerificationResult.fail("TOKEN_MISSING");
         }
@@ -144,6 +162,10 @@ public class AiServiceTokenManager {
         if (expectedRequestId == null || expectedRequestId.isBlank()
                 || !expectedRequestId.trim().equals(claims.requestId())) {
             return VerificationResult.fail("TOKEN_SCOPE_MISMATCH");
+        }
+        if (expectedAudience != null && !expectedAudience.isBlank()
+                && !expectedAudience.trim().equals(claims.audience())) {
+            return VerificationResult.fail("TOKEN_AUDIENCE_MISMATCH");
         }
         return VerificationResult.ok(claims);
     }

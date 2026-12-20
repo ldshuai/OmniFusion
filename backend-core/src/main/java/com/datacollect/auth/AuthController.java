@@ -31,18 +31,24 @@ public class AuthController {
     }
 
     @GetMapping("/api/admin/users")
-    public Result<List<Map<String, Object>>> listUsers() {
+    public Result<List<Map<String, Object>>> listUsers(@AuthenticationPrincipal AuthPrincipal principal) {
+        AuthPrincipal.requireAdmin(principal);
         return Result.ok(authService.listUsers());
     }
 
     @PostMapping("/api/admin/users")
-    public Result<Map<String, Long>> createUser(@Valid @RequestBody CreateUserReq req) {
+    public Result<Map<String, Long>> createUser(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @Valid @RequestBody CreateUserReq req
+    ) {
+        AuthPrincipal.requireAdmin(principal);
         Long id = authService.createUser(req.username(), req.password(), req.realName(), req.roleCode());
         return Result.ok(Map.of("id", id));
     }
 
     @GetMapping("/api/admin/roles")
-    public Result<List<Map<String, Object>>> listRoles() {
+    public Result<List<Map<String, Object>>> listRoles(@AuthenticationPrincipal AuthPrincipal principal) {
+        AuthPrincipal.requireAdmin(principal);
         return Result.ok(authService.listRoles());
     }
 }

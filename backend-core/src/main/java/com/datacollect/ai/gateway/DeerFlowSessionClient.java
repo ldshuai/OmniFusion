@@ -1,0 +1,533 @@
+package com.datacollect.ai.gateway;
+
+import com.datacollect.ai.AiAuditLogger;
+import com.datacollect.ai.AiProperties;
+import com.datacollect.ai.AiServiceTokenManager;
+import com.datacollect.common.BusinessException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.*;
+import java.util.function.Consumer;
+
+/**
+ * DeerFlow 原生 Gateway 会话客户端（P02）。
+ * 负责：建线程、流式运行、断流重连、取消、模型过滤、原生记忆读写。
+ * 所有凭据仅由后端注入受信请求头与 context，禁止写入 prompt、工具参数或日志。
+ */
+@Service
+public class DeerFlowSessionClient {
+    private static final Logger log = LoggerFactory.getLogger(DeerFlowSessionClient.class);
+
+    public record GatewayEvent(String eventType, String rawData) {}
+
+    public record MemorySnapshot(
+            boolean supported,
+            boolean enabled,
+            String agentName,
+            List<Map<String, Object>> facts,
+            String message
+    ) {}
+
+    public record ModelOption(String modelId, String displayName, boolean isDefault) {}
+
+    private final AiProperties properties;
+    private final AiServiceTokenManager tokenManager;
+    private final AiAuditLogger auditLogger;
+    private final ObjectMapper objectMapper;
+    private final HttpClient httpClient;
+
+    public DeerFlowSessionClient(
+            AiProperties properties,
+            AiServiceTokenManager tokenManager,
+            AiAuditLogger auditLogger,
+            ObjectMapper objectMapper
+    ) {
+        this.properties = properties;
+        this.tokenManager = tokenManager;
+        this.auditLogger = auditLogger;
+        this.objectMapper = objectMapper;
+        this.httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+    }
+
+    public List<ModelOption> listAllowedModels() {
+        if (!properties.isEnabled()) return List.of();
+        String defaultModel = properties.getAllowedModel();
+        Map<String, String> displayNames = fetchGatewayModelDisplayNames();
+        List<ModelOption> out = new ArrayList<>();
+        for (String id : properties.getAllowedModels()) {
+            if (id != null && !id.isBlank()) {
+                String trimmed = id.trim();
+                String display = displayNames.getOrDefault(trimmed, trimmed);
+                out.add(new ModelOption(trimmed, display, trimmed.equals(defaultModel)));
+            }
+        }
+        return out;
+    }
+
+    private Map<String, String> fetchGatewayModelDisplayNames() {
+        Map<String, String> names = new LinkedHashMap<>();
+        if (!properties.isEnabled()) return names;
+        try {
+            HttpRequest req = requestBuilder(baseUrl() + "/api/models")
+                    .timeout(Duration.ofSeconds(3))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 200) {
+                JsonNode root = objectMapper.readTree(resp.body());
+                JsonNode arr = root.isArray() ? root : root.path("models");
+                if (arr.isArray()) {
+                    for (JsonNode n : arr) {
+                        String id = n.path("name").asText(n.path("id").asText(""));
+                        String dn = n.path("display_name").asText(id);
+                        if (!id.isBlank()) names.put(id.trim(), dn.isBlank() ? id.trim() : dn.trim());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 网关离线或暂不可达时优雅回退至服务端白名单
+        }
+        return names;
+    }
+
+    public String resolveAndValidateModel(String requestedModel) {
+        String chosen = (requestedModel == null || requestedModel.isBlank())
+                ? properties.getAllowedModel()
+                : requestedModel.trim();
+        if (!properties.isModelAllowed(chosen)) {
+            throw new BusinessException(403, "模型不在服务端允许列表中: " + chosen);
+        }
+        return chosen;
+    }
+
+    public String createThread(String threadId, Map<String, Object> metadata) {
+        ensureEnabled();
+        String base = baseUrl();
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (threadId != null && !threadId.isBlank()) {
+                body.put("thread_id", threadId.trim());
+            }
+            body.put("if_exists", "do_nothing");
+            Map<String, Object> safeMeta = new LinkedHashMap<>();
+            safeMeta.put("source", "omnifusion");
+            safeMeta.put("agent_name", properties.getAssistantId());
+            if (metadata != null) {
+                metadata.forEach((k, v) -> {
+                    if (v != null && !isSensitiveKey(k)) {
+                        safeMeta.put(k, v);
+                    }
+                });
+            }
+            body.put("metadata", safeMeta);
+
+            HttpRequest req = requestBuilder(base + "/api/threads")
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() >= 400) {
+                throw new BusinessException(502, "DeerFlow 创建线程失败，状态码: " + resp.statusCode());
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            String created = root.path("thread_id").asText("");
+            if (created.isBlank()) {
+                created = threadId == null ? "" : threadId.trim();
+            }
+            if (created.isBlank()) {
+                throw new BusinessException(502, "DeerFlow 未返回有效 thread_id");
+            }
+            return created;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("DeerFlow createThread failed: {}", e.getClass().getSimpleName());
+            throw new BusinessException(503, "DeerFlow 网关暂不可用，无法创建会话线程");
+        }
+    }
+
+    public void deleteThread(String threadId) {
+        if (threadId == null || threadId.isBlank() || !properties.isEnabled()) return;
+        try {
+            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId))
+                    .timeout(Duration.ofSeconds(10))
+                    .DELETE()
+                    .build();
+            httpClient.send(req, HttpResponse.BodyHandlers.discarding());
+        } catch (Exception e) {
+            log.warn("DeerFlow deleteThread best-effort failed for threadId={}: {}", threadId, e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * 发起流式运行，通过 context 传递受控 omni_tool_token（统一替换旧 omni_service_token）。
+     * 不将任何凭据写入 prompt 或模型参数。
+     */
+    public void streamRun(
+            String threadId,
+            String requestId,
+            String ownerDigest,
+            String modelId,
+            String userText,
+            Map<String, Object> pageContext,
+            List<String> fileRefs,
+            List<String> toolScopes,
+            Consumer<String> onUpstreamRunId,
+            Consumer<GatewayEvent> onEvent
+    ) {
+        ensureEnabled();
+        String validatedModel = resolveAndValidateModel(modelId);
+        String scopeRef = "";
+        if (pageContext != null) {
+            Object convRef = pageContext.get("conversationId");
+            scopeRef = convRef != null && !String.valueOf(convRef).isBlank()
+                    ? String.valueOf(convRef)
+                    : String.valueOf(pageContext.getOrDefault("targetRef", ""));
+        }
+        String toolToken = tokenManager.issueToken(
+                requestId,
+                ownerDigest,
+                pageContext != null ? String.valueOf(pageContext.getOrDefault("routeKey", "global")) : "global",
+                scopeRef,
+                toolScopes
+        );
+        Map<String, Object> payload = buildStreamPayload(requestId, validatedModel, userText, pageContext, fileRefs, toolToken);
+        long startNs = System.nanoTime();
+        try {
+            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/stream")
+                    .timeout(Duration.ofSeconds(Math.max(30, properties.getGatewayTimeoutSeconds())))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .header("X-AI-Request-Id", requestId)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            if (resp.statusCode() >= 400) {
+                auditLogger.record(requestId, ownerDigest, "gateway.stream", "", threadId, "DENY", elapsedMs(startNs), "HTTP_" + resp.statusCode());
+                throw new BusinessException(resp.statusCode() == 401 || resp.statusCode() == 403 ? 502 : 503,
+                        "DeerFlow 流式请求被拒绝或不可用，状态码: " + resp.statusCode());
+            }
+
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
+                parseSseStream(reader, onUpstreamRunId, onEvent);
+            }
+            auditLogger.record(requestId, ownerDigest, "gateway.stream", "", threadId, "ALLOW", elapsedMs(startNs), "OK");
+        } catch (BusinessException e) {
+            throw e;
+        } catch (HttpTimeoutException e) {
+            auditLogger.record(requestId, ownerDigest, "gateway.stream", "", threadId, "ALLOW", elapsedMs(startNs), "TIMEOUT");
+            throw new BusinessException(504, "DeerFlow 流式响应超时，请核对运行状态后恢复");
+        } catch (Exception e) {
+            auditLogger.record(requestId, ownerDigest, "gateway.stream", "", threadId, "ALLOW", elapsedMs(startNs), "IO_ERR");
+            throw new BusinessException(503, "DeerFlow 流式连接中断，可通过事件序号恢复");
+        }
+    }
+
+    /**
+     * 按持久化 upstreamRunId 重订阅上游 SSE 事件流，不重发创建请求（附录/前后端接口契约.md）。
+     */
+    public void reconnectStream(
+            String threadId,
+            String upstreamRunId,
+            String requestId,
+            String ownerDigest,
+            Consumer<GatewayEvent> onEvent
+    ) {
+        ensureEnabled();
+        if (isBlank(threadId) || isBlank(upstreamRunId)) {
+            throw new BusinessException(400, "缺少重订阅所需的 threadId 或 upstreamRunId");
+        }
+        long startNs = System.nanoTime();
+        try {
+            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/" + enc(upstreamRunId) + "/stream")
+                    .timeout(Duration.ofSeconds(Math.max(30, properties.getGatewayTimeoutSeconds())))
+                    .header("Accept", "text/event-stream")
+                    .header("X-AI-Request-Id", requestId == null ? "" : requestId)
+                    .GET()
+                    .build();
+            HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            if (resp.statusCode() == 404 || resp.statusCode() == 410) {
+                throw new BusinessException(410, "上游运行流已超出保留窗口，请读取消息与任务快照恢复");
+            }
+            if (resp.statusCode() >= 400) {
+                throw new BusinessException(502, "DeerFlow 重订阅流失败，状态码: " + resp.statusCode());
+            }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
+                parseSseStream(reader, ignored -> {}, onEvent);
+            }
+            auditLogger.record(requestId, ownerDigest, "gateway.reconnect", "", threadId, "ALLOW", elapsedMs(startNs), "OK");
+        } catch (BusinessException e) {
+            throw e;
+        } catch (HttpTimeoutException e) {
+            auditLogger.record(requestId, ownerDigest, "gateway.reconnect", "", threadId, "ALLOW", elapsedMs(startNs), "TIMEOUT");
+            throw new BusinessException(504, "DeerFlow 重订阅超时，请核对既有运行状态");
+        } catch (Exception e) {
+            auditLogger.record(requestId, ownerDigest, "gateway.reconnect", "", threadId, "ALLOW", elapsedMs(startNs), "IO_ERR");
+            throw new BusinessException(503, "DeerFlow 重订阅连接中断");
+        }
+    }
+
+    public void cancelRun(String threadId, String upstreamRunId) {
+        if (!properties.isEnabled() || isBlank(threadId) || isBlank(upstreamRunId)) return;
+        try {
+            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/" + enc(upstreamRunId) + "/cancel")
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8))
+                    .build();
+            httpClient.send(req, HttpResponse.BodyHandlers.discarding());
+        } catch (Exception e) {
+            log.warn("DeerFlow cancelRun failed: {}", e.getClass().getSimpleName());
+        }
+    }
+
+    public MemorySnapshot getMemory() {
+        return getMemory(null);
+    }
+
+    public MemorySnapshot getMemory(Long ownerId) {
+        ensureEnabled();
+        String agent = properties.getAssistantId();
+        try {
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/memory?agent_name=" + enc(agent), ownerId)
+                    .timeout(Duration.ofSeconds(10))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 501) {
+                return new MemorySnapshot(false, false, agent, List.of(), "当前 DeerFlow 部署未启用原生记忆接口");
+            }
+            if (resp.statusCode() >= 400) {
+                throw new BusinessException(502, "读取记忆失败，状态码: " + resp.statusCode());
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            List<Map<String, Object>> facts = new ArrayList<>();
+            JsonNode factsNode = root.path("facts");
+            if (factsNode.isArray()) {
+                for (JsonNode n : factsNode) {
+                    Map<String, Object> item = objectMapper.convertValue(n, new TypeReference<>() {});
+                    item.keySet().removeIf(DeerFlowSessionClient::isSensitiveKey);
+                    facts.add(item);
+                }
+            }
+            return new MemorySnapshot(true, true, agent, facts, null);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException(503, "DeerFlow 记忆服务暂不可用");
+        }
+    }
+
+    public MemorySnapshot updateMemoryFact(String factId, String content) {
+        return updateMemoryFact(null, factId, content);
+    }
+
+    public MemorySnapshot updateMemoryFact(Long ownerId, String factId, String content) {
+        ensureEnabled();
+        String agent = properties.getAssistantId();
+        try {
+            String body = objectMapper.writeValueAsString(Map.of("content", content));
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/memory/facts/" + enc(factId) + "?agent_name=" + enc(agent), ownerId)
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .method("PATCH", HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 501) {
+                return new MemorySnapshot(false, false, agent, List.of(), "当前 DeerFlow 部署不支持编辑记忆事实");
+            }
+            if (resp.statusCode() >= 400) {
+                throw new BusinessException(502, "更新记忆事实失败，状态码: " + resp.statusCode());
+            }
+            return getMemory(ownerId);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException(503, "DeerFlow 记忆服务暂不可用");
+        }
+    }
+
+    public MemorySnapshot clearMemory() {
+        return clearMemory(null);
+    }
+
+    public MemorySnapshot clearMemory(Long ownerId) {
+        ensureEnabled();
+        String agent = properties.getAssistantId();
+        try {
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/memory?agent_name=" + enc(agent), ownerId)
+                    .timeout(Duration.ofSeconds(10))
+                    .DELETE()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 501) {
+                return new MemorySnapshot(false, false, agent, List.of(), "当前 DeerFlow 部署不支持清空记忆");
+            }
+            if (resp.statusCode() >= 400) {
+                throw new BusinessException(502, "清空记忆失败，状态码: " + resp.statusCode());
+            }
+            return getMemory(ownerId);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException(503, "DeerFlow 记忆服务暂不可用");
+        }
+    }
+
+    /**
+     * 构造流式请求体（包级可见以便单元测试校验无凭据泄漏到 prompt）。
+     */
+    Map<String, Object> buildStreamPayload(
+            String requestId,
+            String modelId,
+            String userText,
+            Map<String, Object> pageContext,
+            List<String> fileRefs,
+            String omniToolToken
+    ) {
+        Map<String, Object> configurable = new LinkedHashMap<>();
+        if (pageContext != null) {
+            for (String key : List.of("pageRef","tabId","revision","dirty","selection")) {
+                if (pageContext.get(key)!=null) configurable.put("omni_"+key,pageContext.get(key));
+            }
+            Object routeKey = pageContext.get("routeKey");
+            Object targetRef = pageContext.get("targetRef");
+            if (routeKey != null) configurable.put("omni_context_kind", String.valueOf(routeKey));
+            if (targetRef != null) configurable.put("omni_context_ref", String.valueOf(targetRef));
+        }
+
+        // DeerFlow context_headers.py 严格从 config.context.secrets 读取逐请求凭据并剥离出 prompt/checkpoint/trace
+        Map<String, Object> secrets = new LinkedHashMap<>();
+        secrets.put("omni_request_id", requestId);
+        secrets.put("omni_tool_token", omniToolToken);
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("configurable", configurable);
+        config.put("context", Map.of("secrets", secrets));
+
+        Map<String, Object> context = new LinkedHashMap<>();
+        context.put("model_name", modelId);
+        context.put("agent_name", properties.getAssistantId());
+        if (fileRefs != null && !fileRefs.isEmpty()) {
+            context.put("file_refs", fileRefs);
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("assistant_id", properties.getAssistantId());
+        body.put("input", Map.of("messages", List.of(Map.of("role", "user", "content", userText))));
+        body.put("config", config);
+        body.put("context", context);
+        body.put("stream_mode", List.of("messages-tuple", "values"));
+        return body;
+    }
+
+    private void parseSseStream(BufferedReader reader,
+                                Consumer<String> onUpstreamRunId,
+                                Consumer<GatewayEvent> onEvent) throws Exception {
+        String eventType = "message";
+        StringBuilder data = new StringBuilder();
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (line.isEmpty()) {
+                if (data.length() > 0) {
+                    String raw = data.toString();
+                    if ("metadata".equals(eventType) && onUpstreamRunId != null) {
+                        try {
+                            JsonNode n = objectMapper.readTree(raw);
+                            String rid = n.path("run_id").asText("");
+                            if (!rid.isBlank()) onUpstreamRunId.accept(rid);
+                        } catch (Exception ignored) {}
+                    }
+                    onEvent.accept(new GatewayEvent(eventType, raw));
+                    data.setLength(0);
+                }
+                eventType = "message";
+            } else if (line.startsWith("event:")) {
+                eventType = line.substring(6).trim();
+            } else if (line.startsWith("data:")) {
+                if (data.length() > 0) data.append('\n');
+                data.append(line.substring(5).trim());
+            }
+        }
+        if (data.length() > 0) {
+            onEvent.accept(new GatewayEvent(eventType, data.toString()));
+        }
+    }
+
+    private HttpRequest.Builder internalRequestBuilder(String uri, Long omniOwnerId) {
+        String intTok = properties.getGatewayInternalToken();
+        if (intTok != null && !intTok.isBlank()) {
+            HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(uri))
+                    .header("X-DeerFlow-Internal-Token", intTok.trim());
+            String ownerUid = properties.getGatewayOwnerUserId();
+            if (ownerUid == null || ownerUid.isBlank()) throw new com.datacollect.common.BusinessException(501, "尚未绑定 DeerFlow 记忆主体");
+            b.header("X-DeerFlow-Owner-User-Id", ownerUid.trim());
+            if (omniOwnerId != null) {
+                b.header("X-Omni-Owner-Id", String.valueOf(omniOwnerId));
+            }
+            return b;
+        }
+        return requestBuilder(uri);
+    }
+
+    private HttpRequest.Builder requestBuilder(String uri) {
+        HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(uri));
+        String token = properties.getGatewayAuthToken();
+        if (token != null && !token.isBlank()) {
+            String header = properties.getGatewayAuthHeader();
+            String value = "Authorization".equalsIgnoreCase(header) && !token.startsWith("Bearer ")
+                    ? "Bearer " + token : token;
+            b.header(header, value);
+        }
+        return b;
+    }
+
+    private void ensureEnabled() {
+        if (!properties.isEnabled()) {
+            throw new BusinessException(503, "AI 助手功能当前未开启（OMNI_AI_ENABLED=false）");
+        }
+    }
+
+    private String baseUrl() {
+        return properties.getGatewayUrl().replaceAll("/+$", "");
+    }
+
+    private static boolean isSensitiveKey(String key) {
+        if (key == null) return false;
+        String lower = key.toLowerCase(Locale.ROOT);
+        return lower.contains("token") || lower.contains("secret") || lower.contains("password") || lower.contains("credential");
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    private static String enc(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
+    }
+
+    private static long elapsedMs(long startNs) {
+        return (System.nanoTime() - startNs) / 1_000_000L;
+    }
+}

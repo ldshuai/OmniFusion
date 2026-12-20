@@ -1,0 +1,886 @@
+package com.datacollect.ai.conversation;
+
+import com.datacollect.ai.execution.PlanService;
+import com.datacollect.ai.gateway.DeerFlowSessionClient;
+import com.datacollect.common.BusinessException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+
+/**
+ * 统一会话、消息投影、运行及 SSE 事件流服务（P04）。
+ * 浏览器不直接接触 DeerFlow thread_id / upstream_run_id 或任何凭据。
+ */
+@Service
+public class ConversationService {
+    private static final Logger log = LoggerFactory.getLogger(ConversationService.class);
+    private static final int MAX_REPLAY_WINDOW = 500;
+
+    public record RunHandle(UUID runId, String eventsUrl, boolean reused) {}
+
+    private final JdbcTemplate jdbc;
+    private final DeerFlowSessionClient deerFlow;
+    private final PlanService planService;
+    private final ObjectMapper objectMapper;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.transaction.support.TransactionTemplate transactions;
+
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final Map<UUID, CopyOnWriteArrayList<SseEmitter>> emitters = new ConcurrentHashMap<>();
+
+    public ConversationService(JdbcTemplate jdbc, DeerFlowSessionClient deerFlow, PlanService planService, ObjectMapper objectMapper) {
+        this.jdbc = jdbc;
+        this.deerFlow = deerFlow;
+        this.planService = planService;
+        this.objectMapper = objectMapper;
+    }
+
+    @Scheduled(fixedDelay = 25000L)
+    public void sendRunHeartbeats() {
+        for (Map.Entry<UUID, CopyOnWriteArrayList<SseEmitter>> entry : emitters.entrySet()) {
+            for (SseEmitter em : entry.getValue()) {
+                try {
+                    em.send(SseEmitter.event().comment("heartbeat"));
+                } catch (Exception ex) {
+                    removeEmitter(entry.getKey(), em);
+                }
+            }
+        }
+    }
+
+    public List<DeerFlowSessionClient.ModelOption> listModels() {
+        return deerFlow.listAllowedModels();
+    }
+
+    public Map<String, Object> createConversation(Long ownerId, String title, String modelId) {
+        String validModel = deerFlow.resolveAndValidateModel(modelId);
+        String threadId = "omni-" + UUID.randomUUID();
+        // 后端先建线程，失败时不展示可用会话（P04 契约）
+        String confirmedThreadId = deerFlow.createThread(threadId, Map.of("owner_id", ownerId));
+        UUID id = UUID.randomUUID();
+        String safeTitle = (title == null || title.isBlank()) ? "新会话" : truncate(title.trim(), 80);
+
+        jdbc.update(
+                "INSERT INTO ai_conversation (id, owner_id, thread_id, agent, model, title, revision, pinned, archived) " +
+                "VALUES (?, ?, ?, 'data-governance', ?, ?, 1, false, false)",
+                id, ownerId, confirmedThreadId, validModel, safeTitle
+        );
+        return Map.of("id", id.toString(), "title", safeTitle, "modelId", validModel, "revision", 1L);
+    }
+
+    public Map<String, Object> listConversations(Long ownerId, String query, Boolean archived, int limit) {
+        return listConversations(ownerId, query, null, archived, limit);
+    }
+
+    public Map<String, Object> listConversations(Long ownerId, String query, String cursor, Boolean archived, int limit) {
+        int offset = 0;
+        if (cursor != null && !cursor.isBlank()) {
+            try { offset = Math.max(0, Integer.parseInt(cursor.trim())); } catch (NumberFormatException ignored) {}
+        }
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, title, model, revision, pinned, archived, created_at, updated_at " +
+                "FROM ai_conversation WHERE owner_id = ? AND deleted_at IS NULL ");
+        List<Object> params = new ArrayList<>();
+        params.add(ownerId);
+        if (archived != null) {
+            sql.append("AND archived = ? ");
+            params.add(archived);
+        }
+        if (query != null && !query.isBlank()) {
+            sql.append("AND (title ILIKE ? OR EXISTS (SELECT 1 FROM ai_message m WHERE m.conversation_id = ai_conversation.id AND m.body ILIKE ?)) ");
+            String kw = "%" + query.trim() + "%";
+            params.add(kw);
+            params.add(kw);
+        }
+        int safeLimit = Math.min(100, Math.max(1, limit));
+        sql.append("ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?");
+        params.add(safeLimit + 1);
+        params.add(offset);
+
+        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), params.toArray());
+        boolean hasMore = rows.size() > safeLimit;
+        List<Map<String, Object>> pageRows = hasMore ? rows.subList(0, safeLimit) : rows;
+        List<Map<String, Object>> items = pageRows.stream().map(this::toPublicConversation).toList();
+        String nextCursor = hasMore ? String.valueOf(offset + safeLimit) : "";
+        return Map.of("items", items, "nextCursor", nextCursor);
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String, Object> getMessages(Long ownerId, UUID conversationId, Long beforeOrdinal, int limit) {
+        requireOwnedConversation(ownerId, conversationId);
+        int safeLimit = Math.min(200, Math.max(1, limit));
+        List<Map<String, Object>> rows;
+        if (beforeOrdinal != null && beforeOrdinal > 0) {
+            rows = jdbc.queryForList(
+                    "SELECT id, ordinal, role, body, artifacts, created_at FROM ai_message " +
+                    "WHERE conversation_id = ? AND ordinal < ? ORDER BY ordinal DESC LIMIT ?",
+                    conversationId, beforeOrdinal, safeLimit
+            );
+        } else {
+            rows = jdbc.queryForList(
+                    "SELECT id, ordinal, role, body, artifacts, created_at FROM ai_message " +
+                    "WHERE conversation_id = ? ORDER BY ordinal DESC LIMIT ?",
+                    conversationId, safeLimit
+            );
+        }
+        List<Map<String, Object>> ordered = new ArrayList<>(rows);
+        Collections.reverse(ordered);
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Map<String, Object> r : ordered) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", String.valueOf(r.get("id")));
+            item.put("ordinal", r.get("ordinal"));
+            item.put("role", r.get("role"));
+            item.put("body", r.get("body"));
+            item.put("artifacts", parseJsonList(r.get("artifacts")));
+            item.put("createdAt", r.get("created_at") == null ? "" : r.get("created_at").toString());
+            items.add(item);
+        }
+
+        List<Map<String, Object>> latestRuns = jdbc.queryForList(
+                "SELECT id, state, last_seq FROM ai_run WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1",
+                conversationId
+        );
+        Map<String, Object> activeRun = null;
+        long lastSeq = 0L;
+        if (!latestRuns.isEmpty()) {
+            lastSeq = ((Number) latestRuns.get(0).get("last_seq")).longValue();
+            if ("running".equals(latestRuns.get(0).get("state"))) {
+                var snapshot=jdbc.queryForMap("""
+                    SELECT COALESCE(max(seq),0) AS seq,
+                       COALESCE(string_agg(payload->>'delta','' ORDER BY seq) FILTER (WHERE kind='text.delta'),'') AS body
+                    FROM ai_event WHERE run_id=?
+                    """,latestRuns.get(0).get("id"));
+                lastSeq=((Number)snapshot.get("seq")).longValue();
+                activeRun = Map.of(
+                        "partialBody", snapshot.get("body"),
+                        "runId", String.valueOf(latestRuns.get(0).get("id")),
+                        "state", "running",
+                        "lastSeq", lastSeq
+                );
+            }
+        }
+
+        // 读取最近计划引用与工具回执摘要（前后端接口契约.md）
+        Map<String, Object> latestPlan = null;
+        List<UUID> planIds = jdbc.queryForList(
+                "SELECT id FROM ai_plan WHERE conversation_id = ? AND owner_id = ? ORDER BY updated_at DESC LIMIT 1",
+                UUID.class, conversationId, ownerId
+        );
+        if (!planIds.isEmpty()) {
+            try {
+                latestPlan = planService.getPlan(ownerId, planIds.get(0));
+            } catch (Exception ignored) {}
+        }
+
+        List<Map<String, Object>> toolOps = jdbc.queryForList(
+                "SELECT o.id, o.tool, o.state, o.target_ref, o.updated_at " +
+                "FROM ai_operation o JOIN ai_run r ON r.id = o.run_id " +
+                "WHERE r.conversation_id = ? AND o.owner_id = ? ORDER BY o.created_at DESC LIMIT 20",
+                conversationId, ownerId
+        );
+        List<Map<String, Object>> toolSummaries = new ArrayList<>();
+        for (Map<String, Object> op : toolOps) {
+            Map<String, Object> act = new LinkedHashMap<>();
+            act.put("id", String.valueOf(op.get("id")));
+            act.put("tool", String.valueOf(op.get("tool")));
+            String st = String.valueOf(op.get("state"));
+            act.put("status", "succeeded".equals(st) ? "ok" : st);
+            act.put("operationId", String.valueOf(op.get("id")));
+            toolSummaries.add(act);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", items);
+        out.put("lastSeq", lastSeq);
+        out.put("activeRun", activeRun);
+        out.put("plan", latestPlan);
+        out.put("toolActivities", toolSummaries);
+        return out;
+    }
+
+    public Map<String, Object> updateConversation(Long ownerId, UUID conversationId, Map<String, Object> patch) {
+        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        long currentRev = ((Number) conv.get("revision")).longValue();
+        if (patch.containsKey("revision") && patch.get("revision") != null) {
+            long reqRev = Long.parseLong(String.valueOf(patch.get("revision")));
+            if (reqRev != currentRev) {
+                throw new BusinessException(409, "会话已更新，请刷新后重试");
+            }
+        }
+        String title = patch.containsKey("title") && patch.get("title") != null
+                ? truncate(String.valueOf(patch.get("title")).trim(), 80)
+                : String.valueOf(conv.get("title"));
+        boolean pinned = patch.containsKey("pinned") && patch.get("pinned") != null
+                ? Boolean.parseBoolean(String.valueOf(patch.get("pinned")))
+                : Boolean.TRUE.equals(conv.get("pinned"));
+        boolean archived = patch.containsKey("archived") && patch.get("archived") != null
+                ? Boolean.parseBoolean(String.valueOf(patch.get("archived")))
+                : Boolean.TRUE.equals(conv.get("archived"));
+        String model = patch.containsKey("modelId") && patch.get("modelId") != null
+                ? deerFlow.resolveAndValidateModel(String.valueOf(patch.get("modelId")))
+                : String.valueOf(conv.get("model"));
+
+        long newRev = currentRev + 1;
+        int updated = jdbc.update(
+                "UPDATE ai_conversation SET title=?, pinned=?, archived=?, model=?, revision=?, updated_at=NOW() " +
+                "WHERE id=? AND owner_id=? AND revision=?",
+                title, pinned, archived, model, newRev, conversationId, ownerId, currentRev
+        );
+        if (updated == 0) {
+            throw new BusinessException(409, "会话已被并发更新，请刷新后重试");
+        }
+        return Map.of("id", conversationId.toString(), "title", title, "pinned", pinned,
+                "archived", archived, "modelId", model, "revision", newRev);
+    }
+
+    public void deleteConversation(Long ownerId, UUID conversationId) {
+        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        List<UUID> runningRuns = jdbc.queryForList(
+                "SELECT id FROM ai_run WHERE conversation_id = ? AND state = 'running' LIMIT 1",
+                UUID.class, conversationId
+        );
+        if (!runningRuns.isEmpty()) {
+            throw new BusinessException(409, "当前会话存在运行中的任务（runId=" + runningRuns.get(0) + "），请先停止或等待任务完成");
+        }
+        List<UUID> runningPlans = jdbc.queryForList(
+                "SELECT id FROM ai_plan WHERE conversation_id = ? AND owner_id = ? AND state IN ('running') LIMIT 1",
+                UUID.class, conversationId, ownerId
+        );
+        if (!runningPlans.isEmpty()) {
+            throw new BusinessException(409, "当前会话存在执行中的多步计划（planId=" + runningPlans.get(0) + "），请先完成或取消计划");
+        }
+        jdbc.update(
+                "UPDATE ai_conversation SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND owner_id = ?",
+                conversationId, ownerId
+        );
+        String threadId = String.valueOf(conv.get("thread_id"));
+        executor.submit(() -> deerFlow.deleteThread(threadId));
+    }
+
+    public Map<String, Object> exportConversation(Long ownerId, UUID conversationId, String format) {
+        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        Map<String, Object> msgs = getMessages(ownerId, conversationId, null, 1000);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rawItems = (List<Map<String, Object>>) msgs.get("items");
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (Map<String, Object> m : rawItems) {
+            Map<String, Object> safe = new LinkedHashMap<>(m);
+            safe.put("body", sanitizeExportText(String.valueOf(m.getOrDefault("body", ""))));
+            items.add(safe);
+        }
+
+        if ("md".equalsIgnoreCase(format)) {
+            StringBuilder md = new StringBuilder();
+            md.append("# ").append(conv.get("title")).append("\n\n");
+            for (Map<String, Object> m : items) {
+                md.append("## ").append("user".equals(m.get("role")) ? "用户" : "数据治理助手")
+                        .append("\n\n").append(m.get("body")).append("\n\n");
+            }
+            return Map.of("format", "md", "filename", conv.get("title") + ".md", "content", md.toString());
+        }
+        return Map.of(
+                "format", "json",
+                "filename", conv.get("title") + ".json",
+                "conversation", toPublicConversation(conv),
+                "messages", items
+        );
+    }
+
+    public Map<String, Object> registerAttachment(Long ownerId, UUID conversationId, String resourceRef, String mime, long sizeBytes) {
+        if (conversationId != null) {
+            requireOwnedConversation(ownerId, conversationId);
+        }
+        if (resourceRef == null || resourceRef.isBlank()) {
+            throw new BusinessException(400, "附件引用不能为空");
+        }
+        if (sizeBytes > 20L * 1024 * 1024) {
+            throw new BusinessException(400, "单附件不能超过 20MB");
+        }
+        UUID id = UUID.randomUUID();
+        Instant expires = Instant.now().plusSeconds(86400);
+        jdbc.update(
+                "INSERT INTO ai_attachment (id, owner_id, conversation_id, resource_ref, mime, size_bytes, expires_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                id, ownerId, conversationId, resourceRef.trim(),
+                mime == null || mime.isBlank() ? "application/octet-stream" : mime.trim(),
+                sizeBytes, Timestamp.from(expires)
+        );
+        return Map.of(
+                "fileRef", id.toString(),
+                "resourceRef", resourceRef.trim(),
+                "mime", mime == null ? "application/octet-stream" : mime,
+                "sizeBytes", sizeBytes,
+                "status", "ready"
+        );
+    }
+
+    /**
+     * 发起运行（幂等：同 clientMessageId 同摘要返回同 run，同号异文返回 409）。
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public RunHandle startRun(
+            Long ownerId,
+            UUID conversationId,
+            String clientMessageId,
+            String text,
+            Map<String, Object> page,
+            List<String> fileRefs,
+            String modelId,
+            List<String> toolScopes
+    ) {
+        return startBoundRun(null,ownerId,conversationId,clientMessageId,text,page,fileRefs,modelId,toolScopes);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public RunHandle startBoundRun(UUID planId,
+            Long ownerId,
+            UUID conversationId,
+            String clientMessageId,
+            String text,
+            Map<String, Object> page,
+            List<String> fileRefs,
+            String modelId,
+            List<String> toolScopes
+    ) {
+        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        if (clientMessageId == null || clientMessageId.isBlank()) {
+            throw new BusinessException(400, "缺少 clientMessageId");
+        }
+        if (text == null || text.isBlank()) {
+            throw new BusinessException(400, "消息内容不能为空");
+        }
+        List<String> safeFileRefs = fileRefs == null ? List.of() : fileRefs;
+        validateOwnedAttachments(ownerId, conversationId, safeFileRefs);
+
+        String chosenModel = deerFlow.resolveAndValidateModel(
+                modelId == null || modelId.isBlank() ? String.valueOf(conv.get("model")) : modelId
+        );
+        String digest = sha256(text.trim() + "|" + chosenModel + "|" + safeFileRefs + "|" + toJson(page == null ? Map.of() : page));
+        List<Map<String, Object>> existing = jdbc.queryForList(
+                "SELECT id, request_digest, state FROM ai_run WHERE conversation_id = ? AND client_message_id = ?",
+                conversationId, clientMessageId.trim()
+        );
+        if (!existing.isEmpty()) {
+            String prevDigest = String.valueOf(existing.get(0).get("request_digest"));
+            if (!digest.equals(prevDigest)) {
+                throw new BusinessException(409, "clientMessageId 已被不同内容的消息占用");
+            }
+            UUID existingId = (UUID) existing.get(0).get("id");
+            return new RunHandle(existingId, "/api/ai/v2/runs/" + existingId + "/events", true);
+        }
+
+        List<UUID> activeRuns = jdbc.queryForList(
+                "SELECT id FROM ai_run WHERE conversation_id = ? AND state = 'running' LIMIT 1",
+                UUID.class, conversationId
+        );
+        if (!activeRuns.isEmpty()) {
+            throw new BusinessException(409, "当前会话已有运行中的任务（runId=" + activeRuns.get(0) + "），请等待完成或先停止");
+        }
+
+        UUID runId = UUID.randomUUID();
+        int inserted = jdbc.update(
+                    "INSERT INTO ai_run (id, conversation_id, client_message_id, request_digest, state, last_seq) " +
+                    "VALUES (?, ?, ?, ?, 'running', 0) ON CONFLICT DO NOTHING",
+                    runId, conversationId, clientMessageId.trim(), digest
+            );
+        if (inserted == 0) {
+            List<Map<String, Object>> retry = jdbc.queryForList(
+                    "SELECT id, request_digest FROM ai_run WHERE conversation_id = ? AND client_message_id = ?",
+                    conversationId, clientMessageId.trim()
+            );
+            if (!retry.isEmpty()) {
+                if (!digest.equals(String.valueOf(retry.get(0).get("request_digest")))) {
+                    throw new BusinessException(409, "clientMessageId 已被不同内容的消息占用");
+                }
+                UUID existingId = (UUID) retry.get(0).get("id");
+                return new RunHandle(existingId, "/api/ai/v2/runs/" + existingId + "/events", true);
+            }
+            throw new BusinessException(409, "当前会话已有并发运行中的任务，请等待完成或先停止");
+        }
+
+        UUID messageId = UUID.randomUUID();
+        long nextOrd = nextMessageOrdinal(conversationId);
+        List<Map<String, Object>> msgArtifacts = safeFileRefs.stream()
+                .map(ref -> Map.<String, Object>of("kind", "attachment", "fileRef", ref))
+                .toList();
+        jdbc.update(
+                "INSERT INTO ai_message (id, conversation_id, ordinal, role, body, artifacts) VALUES (?, ?, ?, 'user', ?, CAST(? AS JSONB))",
+                messageId, conversationId, nextOrd, text.trim(), toJson(msgArtifacts)
+        );
+        jdbc.update("UPDATE ai_run SET basis_message_id=?, plan_id=?, page_ref=?, tab_id=? WHERE id=?",
+                messageId, planId, page == null ? null : page.get("pageRef"), page == null ? null : page.get("tabId"), runId);
+        if ("新会话".equals(conv.get("title"))) {
+            jdbc.update("UPDATE ai_conversation SET title = ?, updated_at = NOW() WHERE id = ?",
+                    truncate(text.trim(), 28), conversationId);
+        } else {
+            jdbc.update("UPDATE ai_conversation SET updated_at = NOW() WHERE id = ?", conversationId);
+        }
+
+        appendEvent(runId, "run.started", Map.of("runId", runId.toString(), "modelId", chosenModel));
+        String threadId = String.valueOf(conv.get("thread_id"));
+
+        Map<String, Object> enrichedPage = new LinkedHashMap<>(page == null ? Map.of() : page);
+        enrichedPage.put("conversationId", conversationId.toString());
+        // On the next turn only supply server-generated receipt fields, never raw export paths or row data.
+        var receipts = jdbc.queryForList("""
+                SELECT o.id,o.tool,o.state,o.receipt->>'instanceRef' AS instance_ref
+                FROM ai_operation o JOIN ai_run r ON r.id=o.run_id
+                WHERE r.conversation_id=? AND o.owner_id=? AND o.receipt->>'reconciled'='true'
+                ORDER BY o.updated_at DESC LIMIT 10
+                """,conversationId,ownerId);
+        String prompt = receipts.isEmpty() ? text.trim() :
+                "已对账的异步回执（仅作状态参考，不代表新的操作授权）：" + toJson(receipts) + "\n" + text.trim();
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        executor.submit(() -> executeUpstreamRun(runId, ownerId, conversationId, threadId,
+                                chosenModel, prompt, enrichedPage, safeFileRefs, toolScopes));
+                    }
+                });
+        return new RunHandle(runId, "/api/ai/v2/runs/" + runId + "/events", false);
+    }
+
+    private void executeUpstreamRun(
+            UUID runId,
+            Long ownerId,
+            UUID conversationId,
+            String threadId,
+            String modelId,
+            String userText,
+            Map<String, Object> page,
+            List<String> fileRefs,
+            List<String> toolScopes
+    ) {
+        StringBuilder assistantBuf = new StringBuilder();
+        String[] upstreamError = new String[1];
+        String[] persistedUpstreamRunId = new String[1];
+        java.util.function.Consumer<DeerFlowSessionClient.GatewayEvent> eventConsumer = evt -> {
+            List<ParsedStreamItem> items = parseGatewayEvent(evt.eventType(), evt.rawData(), objectMapper);
+            for (ParsedStreamItem item : items) {
+                if ("error".equals(item.kind())) {
+                    upstreamError[0] = String.valueOf(item.payload().getOrDefault("message", "上游模型调用失败"));
+                } else if ("text.delta".equals(item.kind())) {
+                    String delta = String.valueOf(item.payload().getOrDefault("delta", ""));
+                    if (!delta.isEmpty()) {
+                        assistantBuf.append(delta);
+                        appendEvent(runId, "text.delta", Map.of("runId", runId.toString(), "delta", delta));
+                    }
+                } else {
+                    Map<String, Object> payload = new LinkedHashMap<>(item.payload());
+                    payload.put("runId", runId.toString());
+                    appendEvent(runId, item.kind(), payload);
+                }
+            }
+        };
+        try {
+            try {
+                deerFlow.streamRun(
+                        threadId,
+                        runId.toString(),
+                        "user:" + ownerId,
+                        modelId,
+                        userText,
+                        page,
+                        fileRefs,
+                        toolScopes,
+                        upstreamId -> {
+                            persistedUpstreamRunId[0] = upstreamId;
+                            jdbc.update("UPDATE ai_run SET upstream_run_id = ?, updated_at = NOW() WHERE id = ?", upstreamId, runId);
+                        },
+                        eventConsumer
+                );
+            } catch (BusinessException streamErr) {
+                // 上游断流且已取得 upstreamRunId 时，按重订阅契约恢复流，不重发创建请求
+                if ((streamErr.getCode() == 503 || streamErr.getCode() == 504)
+                        && persistedUpstreamRunId[0] != null && !persistedUpstreamRunId[0].isBlank()) {
+                    log.info("Reconnecting DeerFlow stream for runId={} upstreamRunId={}", runId, persistedUpstreamRunId[0]);
+                    deerFlow.reconnectStream(threadId, persistedUpstreamRunId[0], runId.toString(), "user:" + ownerId, eventConsumer);
+                } else {
+                    throw streamErr;
+                }
+            }
+            if (assistantBuf.toString().isBlank() && upstreamError[0]==null) {
+                upstreamError[0]="上游未返回最终答复，请先核对已执行的业务回执";
+            }
+            if (upstreamError[0] != null) {
+                int marked = jdbc.update("UPDATE ai_run SET state = 'failed', updated_at = NOW() WHERE id = ? AND state = 'running'", runId);
+                if (marked > 0) {
+                    appendEvent(runId, "run.failed", Map.of("runId", runId.toString(), "message", upstreamError[0]));
+                }
+                return;
+            }
+            synchronized (streamLock(runId)) {
+                transactions.executeWithoutResult(tx -> {
+                    int doneUpdated = jdbc.update("UPDATE ai_run SET state = 'done', updated_at = NOW() WHERE id = ? AND state = 'running'", runId);
+                    if (doneUpdated == 0) {
+                        // 已被用户取消，不覆写终态
+                        return;
+                    }
+                    long ord = nextMessageOrdinal(conversationId);
+                    String finalBody = assistantBuf.toString();
+                    jdbc.update(
+                            "INSERT INTO ai_message (id, conversation_id, ordinal, role, body, artifacts) VALUES (?, ?, ?, 'assistant', ?, '[]'::jsonb)",
+                            UUID.randomUUID(), conversationId, ord, finalBody
+                    );
+                    appendEvent(runId, "run.done", Map.of("runId", runId.toString(), "state", "done"));
+                });
+            }
+        } catch (Exception e) {
+            String safeMsg = e instanceof BusinessException be ? be.getMessage() : "助手运行异常，请稍后重试";
+            int marked = jdbc.update("UPDATE ai_run SET state = 'failed', updated_at = NOW() WHERE id = ? AND state = 'running'", runId);
+            if (marked > 0) {
+                appendEvent(runId, "run.failed", Map.of("runId", runId.toString(), "message", safeMsg));
+            }
+        } finally {
+            completeEmitters(runId);
+        }
+    }
+
+    private final Object[] streamLocks = java.util.stream.IntStream.range(0,64).mapToObj(i -> new Object()).toArray();
+    private Object streamLock(UUID id) { return streamLocks[id.hashCode() & 63]; }
+
+    public SseEmitter subscribeRunEvents(Long ownerId, UUID runId, long afterSeq) {
+        synchronized (streamLock(runId)) {
+            return replayAndSubscribe(ownerId,runId,afterSeq);
+        }
+    }
+
+    private SseEmitter replayAndSubscribe(Long ownerId, UUID runId, long afterSeq) {
+        List<Map<String, Object>> runs = jdbc.queryForList(
+                "SELECT r.id, r.state, r.last_seq FROM ai_run r JOIN ai_conversation c ON r.conversation_id = c.id " +
+                "WHERE r.id = ? AND c.owner_id = ? AND c.deleted_at IS NULL",
+                runId, ownerId
+        );
+        if (runs.isEmpty()) {
+            throw new BusinessException(404, "运行记录不存在");
+        }
+        long lastSeq = ((Number) runs.get(0).get("last_seq")).longValue();
+        if (lastSeq - afterSeq > MAX_REPLAY_WINDOW) {
+            throw new BusinessException(410, "事件已超出重放窗口，请先拉取最新消息与任务快照");
+        }
+
+        SseEmitter emitter = new SseEmitter(300_000L);
+        emitter.onCompletion(() -> removeEmitter(runId, emitter));
+        emitter.onTimeout(() -> removeEmitter(runId, emitter));
+        emitter.onError(ex -> removeEmitter(runId, emitter));
+
+        // 先重放缺失序号，再挂载到实时列表，避免重放与实时推流乱序
+        List<Map<String, Object>> missed = jdbc.queryForList(
+                "SELECT seq, kind, payload FROM ai_event WHERE run_id = ? AND seq > ? ORDER BY seq ASC",
+                runId, afterSeq
+        );
+        for (Map<String, Object> ev : missed) {
+            sendSse(emitter, ((Number) ev.get("seq")).longValue(), String.valueOf(ev.get("kind")), ev.get("payload"));
+        }
+        String state = String.valueOf(runs.get(0).get("state"));
+        if (!"running".equals(state)) {
+            emitter.complete();
+        } else {
+            emitters.computeIfAbsent(runId, k -> new CopyOnWriteArrayList<>()).add(emitter);
+        }
+        return emitter;
+    }
+
+    public void cancelRun(Long ownerId, UUID runId) {
+        cancelRun(ownerId, runId, null);
+    }
+
+    public String cancelRun(Long ownerId, UUID runId, String reason) {
+        List<Map<String, Object>> runs = jdbc.queryForList(
+                "SELECT r.id, r.conversation_id, r.upstream_run_id, c.thread_id FROM ai_run r JOIN ai_conversation c ON r.conversation_id = c.id " +
+                "WHERE r.id = ? AND c.owner_id = ?",
+                runId, ownerId
+        );
+        if (runs.isEmpty()) throw new BusinessException(404, "运行记录不存在");
+        if (!planService.cancelActiveRun(ownerId, runId))
+            return jdbc.queryForObject("SELECT state FROM ai_run WHERE id=?",String.class,runId);
+        Object upId = runs.get(0).get("upstream_run_id");
+        Object tid = runs.get(0).get("thread_id");
+        if (upId != null && tid != null) {
+            deerFlow.cancelRun(String.valueOf(tid), String.valueOf(upId));
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("runId", runId.toString());
+        payload.put("state", "cancelled");
+        payload.put("message", reason != null && !reason.isBlank() ? "已取消生成：" + reason.trim() : "已取消生成");
+        appendEvent(runId, "run.failed", payload);
+        completeEmitters(runId);
+        return "cancelled";
+    }
+
+    private void appendEvent(UUID runId, String kind, Map<String, Object> payload) {
+        synchronized (streamLock(runId)) {
+            appendLocked(runId,kind,payload);
+        }
+    }
+
+    private void appendLocked(UUID runId,String kind,Map<String,Object> payload) {
+        Long seq = jdbc.queryForObject(
+                "UPDATE ai_run SET last_seq = last_seq + 1, updated_at = NOW() WHERE id = ? RETURNING last_seq",
+                Long.class, runId
+        );
+        if (seq == null) return;
+        Map<String, Object> enriched = new LinkedHashMap<>(payload == null ? Map.of() : payload);
+        enriched.put("seq", seq);
+        String json = toJson(enriched);
+        jdbc.update(
+                "INSERT INTO ai_event (run_id, seq, kind, payload) VALUES (?, ?, ?, CAST(? AS JSONB))",
+                runId, seq, kind, json
+        );
+        CopyOnWriteArrayList<SseEmitter> list = emitters.get(runId);
+        if (list != null) {
+            for (SseEmitter em : list) {
+                sendSse(em, seq, kind, json);
+            }
+        }
+    }
+
+    private void validateOwnedAttachments(Long ownerId, UUID conversationId, List<String> fileRefs) {
+        if (fileRefs == null || fileRefs.isEmpty()) return;
+        for (String ref : fileRefs) {
+            if (ref == null || ref.isBlank()) throw new BusinessException(400,"无效附件引用");
+            UUID attId;
+            try {
+                attId = UUID.fromString(ref.trim());
+            } catch (IllegalArgumentException e) {
+                throw new BusinessException(400,"请先登记附件");
+            }
+            jdbc.update("UPDATE ai_attachment SET conversation_id=? WHERE id=? AND owner_id=? AND conversation_id IS NULL AND expires_at>now()",
+                    conversationId,attId,ownerId);
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT expires_at FROM ai_attachment WHERE id = ? AND owner_id = ? AND conversation_id=?",
+                    attId, ownerId, conversationId
+            );
+            if (rows.isEmpty()) {
+                throw new BusinessException(403, "附件引用不存在或无权使用: " + ref);
+            }
+            Object exp = rows.get(0).get("expires_at");
+            if (exp instanceof Timestamp ts && ts.toInstant().isBefore(Instant.now())) {
+                throw new BusinessException(410, "附件引用已过期，请重新上传: " + ref);
+            }
+        }
+    }
+
+    private static String sanitizeExportText(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        return raw.replaceAll("(?i)(Bearer\\s+)[A-Za-z0-9._-]{12,}", "$1***")
+                .replaceAll("(?i)(password|passwd|secret|token|apikey)\\s*[:=]\\s*\\S+", "$1=***");
+    }
+
+    private void sendSse(SseEmitter emitter, long seq, String kind, Object payload) {
+        try {
+            emitter.send(SseEmitter.event().id(String.valueOf(seq)).name(kind).data(String.valueOf(payload)));
+        } catch (Exception e) {
+            emitter.complete();
+        }
+    }
+
+    private void completeEmitters(UUID runId) {
+        CopyOnWriteArrayList<SseEmitter> list = emitters.remove(runId);
+        if (list != null) {
+            list.forEach(em -> {
+                try { em.complete(); } catch (Exception ignored) {}
+            });
+        }
+    }
+
+    private void removeEmitter(UUID runId, SseEmitter emitter) {
+        CopyOnWriteArrayList<SseEmitter> list = emitters.get(runId);
+        if (list != null) list.remove(emitter);
+    }
+
+    private Map<String, Object> requireOwnedConversation(Long ownerId, UUID conversationId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT * FROM ai_conversation WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                conversationId, ownerId
+        );
+        if (rows.isEmpty()) {
+            throw new BusinessException(404, "会话不存在或无权访问");
+        }
+        return rows.get(0);
+    }
+
+    private long nextMessageOrdinal(UUID conversationId) {
+        Long max = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(ordinal), 0) FROM ai_message WHERE conversation_id = ?",
+                Long.class, conversationId
+        );
+        return (max == null ? 0L : max) + 1;
+    }
+
+    private Map<String, Object> toPublicConversation(Map<String, Object> row) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", String.valueOf(row.get("id")));
+        out.put("title", row.get("title"));
+        out.put("modelId", row.get("model"));
+        out.put("revision", row.get("revision"));
+        out.put("pinned", row.get("pinned"));
+        out.put("archived", row.get("archived"));
+        out.put("updatedAt", row.get("updated_at") == null ? "" : row.get("updated_at").toString());
+        // 明确不返回 thread_id / upstream_run_id
+        return out;
+    }
+
+    public record ParsedStreamItem(String kind, Map<String, Object> payload) {}
+
+    /**
+     * 解析 DeerFlow 实际 SSE 帧：
+     * - event: messages (messages-tuple 数组 [msgObj, metaObj])
+     * - event: messages/partial | text.delta
+     * - event: tool.started | tool.result | plan.step | page.command
+     * 过滤 human 回显与 hide_from_ui 内部提醒，并将 deerflow_error_fallback 识别为 run.failed。
+     */
+    @SuppressWarnings("unchecked")
+    public static List<ParsedStreamItem> parseGatewayEvent(String eventType, String rawData, ObjectMapper mapper) {
+        if ("error".equals(eventType) || "run.error".equals(eventType) || "run.failed".equals(eventType)) {
+            return List.of(new ParsedStreamItem("error",Map.of("message","DeerFlow 运行中断，请核对已完成步骤")));
+        }
+        if (rawData == null || rawData.isBlank() || "null".equals(rawData.trim())) {
+            return List.of();
+        }
+        if ("tool.started".equals(eventType) || "tool.result".equals(eventType)
+                || "plan.step".equals(eventType) || "page.command".equals(eventType)
+                || "artifact".equals(eventType)) {
+            try {
+                Map<String, Object> m = mapper.readValue(rawData, new TypeReference<>() {});
+                return List.of(new ParsedStreamItem(eventType, m));
+            } catch (Exception e) {
+                return List.of();
+            }
+        }
+        if ("messages/partial".equals(eventType) || "text.delta".equals(eventType)) {
+            try {
+                Map<String, Object> m = mapper.readValue(rawData, new TypeReference<>() {});
+                String text = extractTextContent(m.get("content"));
+                return text.isEmpty() ? List.of() : List.of(new ParsedStreamItem("text.delta", Map.of("delta", text)));
+            } catch (Exception e) {
+                return List.of();
+            }
+        }
+        if ("messages".equals(eventType) || "messages-tuple".equals(eventType)) {
+            try {
+                Object parsed = mapper.readValue(rawData, Object.class);
+                Map<String, Object> msg = null;
+                if (parsed instanceof List<?> tuple && !tuple.isEmpty() && tuple.get(0) instanceof Map<?, ?> m0) {
+                    msg = (Map<String, Object>) m0;
+                } else if (parsed instanceof Map<?, ?> m) {
+                    msg = (Map<String, Object>) m;
+                }
+                if (msg == null) return List.of();
+                Map<String, Object> kw = msg.get("additional_kwargs") instanceof Map<?, ?> km
+                        ? (Map<String, Object>) km : Map.of();
+                if (Boolean.TRUE.equals(kw.get("hide_from_ui"))) return List.of();
+                if (Boolean.TRUE.equals(kw.get("deerflow_error_fallback"))) {
+                    String errText = extractTextContent(msg.get("content"));
+                    return List.of(new ParsedStreamItem("error", Map.of("message", errText.isBlank() ? "模型服务调用失败" : errText)));
+                }
+                String type = String.valueOf(msg.getOrDefault("type", "")).toLowerCase(Locale.ROOT);
+                if ("human".equals(type) || "humanmessage".equals(type) || "system".equals(type) || "systemmessage".equals(type)) return List.of();
+
+                List<ParsedStreamItem> out = new ArrayList<>();
+                if ("ai".equals(type) || "aimessagechunk".equals(type) || "aimessage".equals(type)) {
+                    Object toolCalls = msg.get("tool_calls");
+                    if (toolCalls instanceof List<?> calls) {
+                        for (Object c : calls) {
+                            if (c instanceof Map<?, ?> cm && cm.get("name") != null) {
+                                String name = String.valueOf(cm.get("name"));
+                                if (!name.isBlank()) {
+                                    out.add(new ParsedStreamItem("tool.started", Map.of("tool", name)));
+                                }
+                            }
+                        }
+                    }
+                    String text = extractTextContent(msg.get("content"));
+                    if (!text.isEmpty()) {
+                        out.add(new ParsedStreamItem("text.delta", Map.of("delta", text)));
+                    }
+                } else if ("tool".equals(type) || "toolmessage".equals(type)) {
+                    String name = String.valueOf(msg.getOrDefault("name", "tool"));
+                    String status = "error".equalsIgnoreCase(String.valueOf(msg.getOrDefault("status", ""))) ? "failed" : "ok";
+                    Map<String, Object> res = new LinkedHashMap<>();
+                    res.put("tool", name);
+                    res.put("status", status);
+                    String content = extractTextContent(msg.get("content"));
+                    if (!content.isEmpty()) {
+                        res.put("data", Map.of("summary", content.length() > 800 ? content.substring(0, 800) : content));
+                    }
+                    out.add(new ParsedStreamItem("tool.result", res));
+                }
+                return out;
+            } catch (Exception e) {
+                return List.of();
+            }
+        }
+        return List.of();
+    }
+
+    private static String extractTextContent(Object content) {
+        if (content == null) return "";
+        if (content instanceof String s) return s;
+        if (content instanceof List<?> parts) {
+            StringBuilder sb = new StringBuilder();
+            for (Object part : parts) {
+                if (part instanceof String ps) sb.append(ps);
+                else if (part instanceof Map<?, ?> pm && pm.get("text") != null) {
+                    sb.append(String.valueOf(pm.get("text")));
+                }
+            }
+            return sb.toString();
+        }
+        return "";
+    }
+
+    private String extractDelta(String rawJson) {
+        try {
+            Map<String, Object> m = objectMapper.readValue(rawJson, new TypeReference<>() {});
+            Object content = m.get("content");
+            return content == null ? "" : String.valueOf(content);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String toJson(Object o) {
+        try { return objectMapper.writeValueAsString(o); } catch (Exception e) { return "{}"; }
+    }
+
+    private Map<String, Object> parseJsonMap(Object o) {
+        if (o == null) return new LinkedHashMap<>();
+        try { return objectMapper.readValue(o.toString(), new TypeReference<>() {}); } catch (Exception e) { return new LinkedHashMap<>(); }
+    }
+
+    private List<Map<String, Object>> parseJsonList(Object o) {
+        if (o == null) return List.of();
+        try { return objectMapper.readValue(o.toString(), new TypeReference<>() {}); } catch (Exception e) { return List.of(); }
+    }
+
+    private static String truncate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max);
+    }
+
+    private static String sha256(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(input.hashCode());
+        }
+    }
+}

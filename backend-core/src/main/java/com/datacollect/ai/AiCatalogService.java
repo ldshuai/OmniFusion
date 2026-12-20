@@ -385,9 +385,9 @@ public class AiCatalogService {
         return false;
     }
 
-    public static class UnauthorizedProductException extends RuntimeException {
+    public static class UnauthorizedProductException extends BusinessException {
         public UnauthorizedProductException(String message) {
-            super(message);
+            super(403, message);
         }
     }
 }

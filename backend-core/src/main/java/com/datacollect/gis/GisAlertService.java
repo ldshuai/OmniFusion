@@ -2,7 +2,7 @@ package com.datacollect.gis;
 
 import com.datacollect.common.BusinessException;
 import com.datacollect.message.MessageWebSocketHandler;
-import com.datacollect.ontology.OntologyObjectService;
+import com.datacollect.workspace.WorkspaceService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -39,16 +39,16 @@ public class GisAlertService implements ApplicationRunner {
 
     public void seedSampleAlertModels() {
         try {
-            Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM gis_alert_model", Integer.class);
-            if (cnt != null && cnt > 0) return;
-
-            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ont_ontology WHERE code = 'maritime_air_kg'");
+            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ws_workspace WHERE code = 'maritime_air_kg'");
             if (onts.isEmpty()) return;
             Long ontId = ((Number) onts.get(0).get("id")).longValue();
 
-            List<Map<String, Object>> vessels = jdbc.queryForList("SELECT id FROM ont_object_type WHERE ontology_id = ? AND api_name = 'Vessel'", ontId);
-            List<Map<String, Object>> airs = jdbc.queryForList("SELECT id FROM ont_object_type WHERE ontology_id = ? AND api_name = 'Aircraft'", ontId);
-            List<Map<String, Object>> zones = jdbc.queryForList("SELECT id FROM gis_drawing WHERE ontology_id = ? ORDER BY id ASC", ontId);
+            Integer cnt = jdbc.queryForObject("SELECT COUNT(*) FROM gis_alert_model WHERE workspace_id = ?", Integer.class, ontId);
+            if (cnt != null && cnt > 0) return;
+
+            List<Map<String, Object>> vessels = jdbc.queryForList("SELECT id FROM ws_object_type WHERE workspace_id = ? AND api_name = 'Vessel'", ontId);
+            List<Map<String, Object>> airs = jdbc.queryForList("SELECT id FROM ws_object_type WHERE workspace_id = ? AND api_name = 'Aircraft'", ontId);
+            List<Map<String, Object>> zones = jdbc.queryForList("SELECT id FROM gis_drawing WHERE workspace_id = ? ORDER BY id ASC", ontId);
             if (vessels.isEmpty() || zones.isEmpty()) return;
 
             Long vesselTypeId = ((Number) vessels.get(0).get("id")).longValue();
@@ -58,7 +58,7 @@ public class GisAlertService implements ApplicationRunner {
 
             // 模型 1：聚集群体行为 (CLUSTER)
             Long m1 = jdbc.queryForObject(
-                    "INSERT INTO gis_alert_model (ontology_id, name, category, severity, object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
+                    "INSERT INTO gis_alert_model (workspace_id, name, category, severity, ws_object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
                     "VALUES (?, '东海舰船异常聚集告警模型', 'CLUSTER', 'HIGH', ?, ?, CAST(? AS JSONB), CAST('{}' AS JSONB), CAST(? AS JSONB), true, 1) RETURNING id",
                     Long.class, ontId, vesselTypeId, zone1Id,
                     toJson(defaultFlow("海上舰船", "全量目标", "聚集检测(>=2艘/180km)", "高危聚集告警")),
@@ -66,7 +66,7 @@ public class GisAlertService implements ApplicationRunner {
 
             // 模型 2：驶入驶出行为 (GEOFENCE_CROSS)
             Long m2 = jdbc.queryForObject(
-                    "INSERT INTO gis_alert_model (ontology_id, name, category, severity, object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
+                    "INSERT INTO gis_alert_model (workspace_id, name, category, severity, ws_object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
                     "VALUES (?, '敏感监测区驶入驶出告警模型', 'GEOFENCE_CROSS', 'HIGH', ?, ?, CAST(? AS JSONB), CAST('{}' AS JSONB), CAST(? AS JSONB), true, 1) RETURNING id",
                     Long.class, ontId, vesselTypeId, zone1Id,
                     toJson(defaultFlow("海上舰船", "speed >= 5", "驶入/驶出围栏判定", "高危越界告警")),
@@ -74,7 +74,7 @@ public class GisAlertService implements ApplicationRunner {
 
             // 模型 3：区域目标行为 (ZONE_BEHAVIOR)
             Long m3 = jdbc.queryForObject(
-                    "INSERT INTO gis_alert_model (ontology_id, name, category, severity, object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
+                    "INSERT INTO gis_alert_model (workspace_id, name, category, severity, ws_object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
                     "VALUES (?, '管控空域超速滞留告警模型', 'ZONE_BEHAVIOR', 'MEDIUM', ?, ?, CAST(? AS JSONB), CAST('{}' AS JSONB), CAST(? AS JSONB), true, 1) RETURNING id",
                     Long.class, ontId, airTypeId, zone2Id,
                     toJson(defaultFlow("空中飞行器", "altitude > 500", "区域内超速/进入检测", "中危区域告警")),
@@ -110,10 +110,11 @@ public class GisAlertService implements ApplicationRunner {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT m.*, ot.display_name AS object_type_name, d.name AS drawing_name " +
                 "FROM gis_alert_model m " +
-                "LEFT JOIN ont_object_type ot ON m.object_type_id = ot.id " +
+                "LEFT JOIN ws_object_type ot ON m.ws_object_type_id = ot.id " +
                 "LEFT JOIN gis_drawing d ON m.drawing_id = d.id " +
-                "WHERE m.ontology_id = ? ORDER BY m.id DESC", ontologyId);
+                "WHERE m.workspace_id = ? ORDER BY m.id DESC", ontologyId);
         rows.forEach(r -> {
+            r.put("object_type_id", r.get("ws_object_type_id"));
             r.put("flow", parseMap(r.get("flow_json")));
             r.put("filter", parseMap(r.get("filter_json")));
             r.put("ruleCfg", parseMap(r.get("rule_cfg_json")));
@@ -135,13 +136,13 @@ public class GisAlertService implements ApplicationRunner {
 
         if (id == null) {
             return jdbc.queryForObject(
-                    "INSERT INTO gis_alert_model (ontology_id, name, category, severity, object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
+                    "INSERT INTO gis_alert_model (workspace_id, name, category, severity, ws_object_type_id, drawing_id, flow_json, filter_json, rule_cfg_json, enabled, created_by) " +
                     "VALUES (?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), ?, ?) RETURNING id",
                     Long.class, ontologyId, name, category, severity, otId, drawingId, flowJson, filterJson, ruleCfgJson, enabled, userId);
         } else {
             jdbc.update(
-                    "UPDATE gis_alert_model SET name=?, category=?, severity=?, object_type_id=?, drawing_id=?, flow_json=CAST(? AS JSONB), " +
-                    "filter_json=CAST(? AS JSONB), rule_cfg_json=CAST(? AS JSONB), enabled=?, updated_at=NOW() WHERE id=? AND ontology_id=?",
+                    "UPDATE gis_alert_model SET name=?, category=?, severity=?, ws_object_type_id=?, drawing_id=?, flow_json=CAST(? AS JSONB), " +
+                    "filter_json=CAST(? AS JSONB), rule_cfg_json=CAST(? AS JSONB), enabled=?, updated_at=NOW() WHERE id=? AND workspace_id=?",
                     name, category, severity, otId, drawingId, flowJson, filterJson, ruleCfgJson, enabled, id, ontologyId);
             return id;
         }
@@ -160,7 +161,7 @@ public class GisAlertService implements ApplicationRunner {
     public void onTrackIngested(TrackPointIngestedEvent ev) {
         try {
             List<Map<String, Object>> models = jdbc.queryForList(
-                    "SELECT * FROM gis_alert_model WHERE ontology_id = ? AND enabled = true AND (object_type_id IS NULL OR object_type_id = ?)",
+                    "SELECT * FROM gis_alert_model WHERE workspace_id = ? AND enabled = true AND (ws_object_type_id IS NULL OR ws_object_type_id = ?)",
                     ev.ontologyId(), ev.objectTypeId());
             for (Map<String, Object> m : models) {
                 String cat = String.valueOf(m.get("category")).toUpperCase();
@@ -205,8 +206,8 @@ public class GisAlertService implements ApplicationRunner {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM gis_alert_model WHERE id = ?", modelId);
         if (rows.isEmpty()) throw new BusinessException(404, "告警模型不存在: " + modelId);
         Map<String, Object> m = rows.get(0);
-        Long ontId = ((Number) m.get("ontology_id")).longValue();
-        Long otId = parseLong(m.get("object_type_id"));
+        Long ontId = ((Number) m.get("workspace_id")).longValue();
+        Long otId = parseLong(m.get("ws_object_type_id"));
         Long drawingId = parseLong(m.get("drawing_id"));
         String cat = String.valueOf(m.get("category")).toUpperCase();
         Map<String, Object> cfg = parseMap(m.get("rule_cfg_json"));
@@ -219,7 +220,7 @@ public class GisAlertService implements ApplicationRunner {
                     "WITH pts AS (" +
                     "  SELECT oi.id, oi.pk_value, oi.title, ST_X(oi.geom) AS lng, ST_Y(oi.geom) AS lat, COALESCE(ST_Z(oi.geom),0) AS alt, " +
                     "  ST_ClusterDBSCAN(ST_Transform(ST_Force2D(oi.geom), 3857), ?, ?) OVER () AS cid " +
-                    "  FROM ont_object_instance oi WHERE oi.ontology_id = ? AND oi.geom IS NOT NULL ");
+                    "  FROM ws_object_instance oi WHERE oi.workspace_id = ? AND oi.geom IS NOT NULL ");
             List<Object> params = new ArrayList<>();
             params.add(radiusMeters);
             params.add(minCount);
@@ -249,8 +250,8 @@ public class GisAlertService implements ApplicationRunner {
         } else if (drawingId != null) {
             StringBuilder sql = new StringBuilder(
                     "SELECT oi.id, oi.pk_value, oi.title, oi.props_json, ST_X(oi.geom) AS lng, ST_Y(oi.geom) AS lat, COALESCE(ST_Z(oi.geom),0) AS alt " +
-                    "FROM ont_object_instance oi JOIN gis_drawing d ON d.id = ? " +
-                    "WHERE oi.ontology_id = ? AND oi.geom IS NOT NULL AND ST_Contains(d.geom, ST_Force2D(oi.geom)) ");
+                    "FROM ws_object_instance oi JOIN gis_drawing d ON d.id = ? " +
+                    "WHERE oi.workspace_id = ? AND oi.geom IS NOT NULL AND ST_Contains(d.geom, ST_Force2D(oi.geom)) ");
             List<Object> params = new ArrayList<>();
             params.add(drawingId);
             params.add(ontId);
@@ -273,7 +274,7 @@ public class GisAlertService implements ApplicationRunner {
 
     // ==================== 告警事件查询、处置与统计排名 ====================
     public List<Map<String, Object>> listEvents(Long ontologyId, String severity, String status, String keyword) {
-        StringBuilder sql = new StringBuilder("SELECT * FROM gis_alert_event WHERE ontology_id = ? ");
+        StringBuilder sql = new StringBuilder("SELECT * FROM gis_alert_event WHERE workspace_id = ? ");
         List<Object> params = new ArrayList<>();
         params.add(ontologyId);
         if (severity != null && !severity.isBlank()) { sql.append(" AND severity = ? "); params.add(severity.toUpperCase()); }
@@ -298,17 +299,17 @@ public class GisAlertService implements ApplicationRunner {
 
     public Map<String, Object> getAlertStats(Long ontologyId) {
         List<Map<String, Object>> bySeverity = jdbc.queryForList(
-                "SELECT severity, COUNT(*) AS cnt FROM gis_alert_event WHERE ontology_id = ? GROUP BY severity ORDER BY cnt DESC",
+                "SELECT severity, COUNT(*) AS cnt FROM gis_alert_event WHERE workspace_id = ? GROUP BY severity ORDER BY cnt DESC",
                 ontologyId);
         List<Map<String, Object>> byCategory = jdbc.queryForList(
-                "SELECT category, COUNT(*) AS cnt FROM gis_alert_event WHERE ontology_id = ? GROUP BY category ORDER BY cnt DESC",
+                "SELECT category, COUNT(*) AS cnt FROM gis_alert_event WHERE workspace_id = ? GROUP BY category ORDER BY cnt DESC",
                 ontologyId);
         List<Map<String, Object>> modelRanking = jdbc.queryForList(
-                "SELECT model_name, category, COUNT(*) AS cnt FROM gis_alert_event WHERE ontology_id = ? GROUP BY model_name, category ORDER BY cnt DESC LIMIT 10",
+                "SELECT model_name, category, COUNT(*) AS cnt FROM gis_alert_event WHERE workspace_id = ? GROUP BY model_name, category ORDER BY cnt DESC LIMIT 10",
                 ontologyId);
         List<Map<String, Object>> targetRanking = jdbc.queryForList(
                 "SELECT pk, COUNT(*) AS cnt FROM gis_alert_event, jsonb_array_elements_text(target_pks_json) AS pk " +
-                "WHERE ontology_id = ? GROUP BY pk ORDER BY cnt DESC LIMIT 10", ontologyId);
+                "WHERE workspace_id = ? GROUP BY pk ORDER BY cnt DESC LIMIT 10", ontologyId);
         return Map.of(
                 "bySeverity", bySeverity,
                 "byCategory", byCategory,
@@ -326,14 +327,14 @@ public class GisAlertService implements ApplicationRunner {
 
     private void recordAlert(Map<String, Object> model, String title, String detail,
                              List<Long> targetIds, List<String> targetPks, double lng, double lat, double alt) {
-        Long ontId = ((Number) model.get("ontology_id")).longValue();
+        Long ontId = ((Number) model.get("workspace_id")).longValue();
         Long modelId = ((Number) model.get("id")).longValue();
         String modelName = String.valueOf(model.get("name"));
         String cat = String.valueOf(model.get("category"));
         String sev = String.valueOf(model.get("severity"));
 
         Long alertId = jdbc.queryForObject(
-                "INSERT INTO gis_alert_event (ontology_id, model_id, model_name, category, severity, title, detail, target_ids_json, target_pks_json, lng, lat, altitude, status, occurred_at) " +
+                "INSERT INTO gis_alert_event (workspace_id, model_id, model_name, category, severity, title, detail, target_ids_json, target_pks_json, lng, lat, altitude, status, occurred_at) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), ?, ?, ?, 'OPEN', NOW()) RETURNING id",
                 Long.class, ontId, modelId, modelName, cat, sev, title, detail, toJson(targetIds), toJson(targetPks), lng, lat, alt);
 
@@ -362,7 +363,7 @@ public class GisAlertService implements ApplicationRunner {
             return list.stream().filter(Map.class::isInstance).allMatch(c -> matchesFilter(castMap((Map<?, ?>) c), props));
         }
         if (!node.containsKey("field")) return true;
-        return OntologyObjectService.matchesCondition(props.get(String.valueOf(node.get("field"))),
+        return WorkspaceService.matchesCondition(props.get(String.valueOf(node.get("field"))),
                 String.valueOf(node.getOrDefault("op", "eq")).toLowerCase(), node.get("value"));
     }
 

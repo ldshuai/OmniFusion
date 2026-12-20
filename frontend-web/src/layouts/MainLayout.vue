@@ -12,25 +12,25 @@
             <path d="M5.2 19.2c2.1-1.1 3.9-1.1 6 0s3.9 1.1 7.6 0" opacity="0.9" />
           </svg>
         </span>
-        <h1 title="某知识图谱基础平台软件">某知识图谱基础平台软件</h1>
+        <h1 title="OmniFusion 数据采集与治理平台">OmniFusion 数据采集与治理平台</h1>
       </div>
 
       <div class="header-actions">
         <button
-          v-if="pageDomain && aiStore.capabilitiesLoaded"
+          v-if="route.name !== 'assistant' && aiStore.capabilitiesLoaded"
           :disabled="!pageAvailable"
-          :title="pageAvailable ? assistantTitles[pageDomain] : '该页面助手暂不可用'"
+          :title="pageAvailable ? ('数据治理助手') : '该页面助手暂不可用'"
           type="button"
           class="ai-header-trigger"
-          :class="{ 'is-open': aiStore.sidebarOpen, 'is-running': aiStore.running }"
+          :class="{ 'is-open': aiStore.sidebarOpen, 'is-running': (aiV2State.runState === 'running') }"
           :aria-expanded="aiStore.sidebarOpen"
-          :aria-label="assistantTitles[pageDomain] + (pageAvailable ? '，打开或收起' : '暂不可用')"
+          :aria-label="'数据治理助手' + (pageAvailable ? '，打开或收起' : '暂不可用')"
           data-testid="ai-header-trigger"
           @click="toggleAiSidebar"
         >
           <RobotOutlined />
-          <span>{{ assistantTitles[pageDomain] }}{{ pageAvailable ? '' : '不可用' }}</span>
-          <span v-if="aiStore.running" class="ai-trigger-dot" aria-hidden="true" />
+          <span>{{ '数据治理助手' }}{{ pageAvailable ? '' : '不可用' }}</span>
+          <span v-if="(aiV2State.runState === 'running')" class="ai-trigger-dot" aria-hidden="true" />
         </button>
 
         <a-badge :count="unreadCount" :offset="[-4, 4]">
@@ -60,7 +60,14 @@
     </header>
 
     <a-layout class="app-workspace" :class="{ 'with-assistant': aiStore.sidebarOpen }">
-      <a-layout-sider v-model:collapsed="collapsed" collapsible width="224" class="dc-sider">
+      <a-layout-sider
+        v-model:collapsed="collapsed"
+        collapsible
+        breakpoint="lg"
+        :collapsed-width="isCompactViewport ? 0 : 80"
+        width="224"
+        class="dc-sider"
+      >
         <a-menu
           :selectedKeys="[selectedMenuKey]"
           mode="inline"
@@ -68,6 +75,11 @@
           class="dc-sider-menu"
           @click="onMenuClick"
         >
+          <a-menu-item key="assistant">
+            <template #icon><RobotOutlined /></template>
+            <span>数据治理助手</span>
+          </a-menu-item>
+
           <a-menu-item key="datasources">
             <template #icon><DatabaseOutlined /></template>
             <span>数据源管理</span>
@@ -103,6 +115,16 @@
             <span>数据门户</span>
           </a-menu-item>
 
+          <a-menu-item key="bi-dashboard">
+            <template #icon><BarChartOutlined /></template>
+            <span>数据分析 BI</span>
+          </a-menu-item>
+
+          <a-menu-item key="automate">
+            <template #icon><ThunderboltOutlined /></template>
+            <span>自动化规则</span>
+          </a-menu-item>
+
           <a-menu-divider />
 
           <a-menu-item key="admin">
@@ -118,7 +140,7 @@
 
       <div class="work-dock">
         <div id="canvas-inspector-slot"></div>
-        <AiAssistantSidebar :key="aiStore.owner + aiStore.domain" />
+        <AiAssistantSidebar />
       </div>
     </a-layout>
 
@@ -175,25 +197,31 @@ import { notification } from 'ant-design-vue'
 import {
   DatabaseOutlined, FolderOpenOutlined, ApartmentOutlined, FormOutlined,
   SafetyCertificateOutlined, AppstoreOutlined, ApiOutlined,
-  SettingOutlined, BellOutlined, RobotOutlined
+  SettingOutlined, BellOutlined, RobotOutlined, BarChartOutlined, ThunderboltOutlined
 } from '@ant-design/icons-vue'
+import { registerPageAdapter, setPageNavigator, unregisterPageAdapter, type RouteKey } from '../assistant/PageRegistry'
 import http from '../api/http'
 import { account as user, clearSession } from '../api/session'
-import {
-  aiStore,
-  assistantTitles, bindAssistantPage, type AssistantDomain,
-  closeAiSidebar,
-
-  initAiCapabilities,
-  openAiSidebar
-} from '../stores/aiAssistant'
+import { aiStore, closeAiSidebar, initAiCapabilities, openAiSidebar } from '../stores/aiAssistant'
+import { aiV2State } from '../stores/aiV2Store'
 import AiAssistantSidebar from '../components/AiAssistantSidebar.vue'
 import AccountSignIn from '../components/AccountSignIn.vue'
 
 const route = useRoute()
 const router = useRouter()
 const selectedMenuKey = computed(() => String((route.meta as any)?.menuKey || route.name || ''))
-const collapsed = ref(false)
+const isCompactViewport = ref(typeof window !== 'undefined' && window.innerWidth < 992)
+const collapsed = ref(isCompactViewport.value)
+if (typeof window !== 'undefined') {
+  const onResize = () => {
+    const compact = window.innerWidth < 992
+    if (compact !== isCompactViewport.value) {
+      isCompactViewport.value = compact
+      if (compact) collapsed.value = true
+    }
+  }
+  window.addEventListener('resize', onResize, { passive: true })
+}
 let previousNav = false
 watch(() => aiStore.sidebarOpen, (open) => {
   if (open) {
@@ -239,30 +267,77 @@ const onFallbackOpenLogs = async (evt: Event) => {
   }
 }
 
-const pageDomain = computed<AssistantDomain | ''>(() => {
-  if (route.name === 'pipeline-canvas' && route.params.mode === 'etl') return 'etl'
-  if (route.name === 'pipelines') return 'ops'
-  if (route.name === 'quality') return 'quality'
-  if (route.name === 'portal') return 'query'
-  return ''
-})
-const pageAvailable = computed(() => {
-  const { enabled, features: f } = aiStore.capabilities
-  return enabled && !!pageDomain.value && {
-    etl: f.etlCatalog || f.etlDraft, quality: f.qualityGovernance, ops: f.opsDiagnosis, query: f.dataQuery
-  }[pageDomain.value]
-})
+const pageAvailable = computed(() => aiStore.capabilities.enabled && route.name !== 'assistant')
 watch([() => route.fullPath, () => user.value?.id], () => {
-  bindAssistantPage(pageDomain.value, String(user.value?.id ?? 'guest'))
+  if (route.name === 'assistant' || !user.value) closeAiSidebar()
+  // 业务页由实际视图完成登记，不能把布局切换当成目标已挂载。
+  if (route.name === 'assistant' && user.value) {
+    const rk: RouteKey = 'assistant.home'
+    void registerPageAdapter({
+      routeKey: rk,
+      targetRef: route.params.id ? `${route.params.mode || rk}:${route.params.id}` : rk,
+      revision: 1,
+      priority: 'layout',
+      capabilities: ['get_context', 'navigate', 'show_result'],
+      getContext: () => ({
+        routeKey: rk,
+        path: route.fullPath,
+        title: String(route.meta?.title || '')
+      }),
+      onCommand: async (action, args) => {
+        if (action === 'show_result') {
+          if (args?.title || args?.message) {
+            message.info(String(args.message || args.title))
+          }
+          return { shown: true }
+        }
+        return { status: 'unsupported' }
+      }
+    })
+  } else {
+    void unregisterPageAdapter('assistant.home')
+  }
 }, { immediate: true })
 
+async function navigateByRouteKey(routeKey: RouteKey, targetRef?: string) {
+  const extractId = (ref?: string) => {
+    if (!ref) return ''
+    const idx = ref.indexOf(':')
+    const raw = idx >= 0 ? ref.slice(idx + 1) : ref
+    return /^\d+$/.test(raw) ? raw : ''
+  }
+  const id = extractId(targetRef)
+  switch (routeKey) {
+    case 'assistant.home': await router.push('/assistant'); break
+    case 'source.list': await router.push(id ? { path: '/datasources', query: { id } } : '/datasources'); break
+    case 'file.browser': await router.push(id ? { path: '/files', query: { id } } : '/files'); break
+    case 'pipeline.hub': await router.push('/pipelines'); break
+    case 'etl.canvas': await router.push(`/pipelines/etl/${id || 'new'}`); break
+    case 'realtime.canvas': await router.push(`/pipelines/realtime/${id || 'new'}`); break
+    case 'spider.canvas': await router.push(`/pipelines/spider/${id || 'new'}`); break
+    case 'form.workbench': await router.push(id ? { path: '/form', query: { id } } : '/form'); break
+    case 'quality.dashboard': await router.push(id ? { path: '/quality', query: { id } } : '/quality'); break
+    case 'service.dev': await router.push(id ? { path: '/service-dev', query: { id } } : '/service-dev'); break
+    case 'portal.product': await router.push(id ? { path: '/portal', query: { id } } : '/portal'); break
+    case 'bi.dashboard': await router.push(id ? { path: '/bi/dashboard', query: { id } } : '/bi/dashboard'); break
+    case 'automation.rules': await router.push(id ? { path: '/automate', query: { id } } : '/automate'); break
+    default: throw new Error(`未登记的路由键: ${routeKey}`)
+  }
+  if (routeKey !== 'assistant.home' && aiStore.capabilities.enabled) {
+    aiStore.sidebarOpen = true
+  }
+}
+
 onMounted(() => {
+  setPageNavigator(navigateByRouteKey)
   window.addEventListener('omni:ai-fallback-instance-logs', onFallbackOpenLogs)
   void initAiCapabilities()
 })
 
 onUnmounted(() => {
+  setPageNavigator(null)
   window.removeEventListener('omni:ai-fallback-instance-logs', onFallbackOpenLogs)
+  void unregisterPageAdapter()
 })
 
 const onMenuClick = ({ key }: { key: string }) => {

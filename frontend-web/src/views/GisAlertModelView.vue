@@ -223,7 +223,7 @@ const eventCols = [
 ]
 
 async function init() {
-  const res = await http.get('/ontology/ontologies')
+  const res = await http.get('/workspaces')
   ontologies.value = res || []
   const pref = ontologies.value.find(o => o.code === 'maritime_air_kg') || ontologies.value[0]
   if (pref) {
@@ -235,7 +235,7 @@ async function init() {
 async function loadAll() {
   if (!currentOntId.value) return
   const [mRes, dRes, modRes] = await Promise.all([
-    http.get(`/ontology/ontologies/${currentOntId.value}/model`),
+    http.get(`/workspaces/${currentOntId.value}/model`),
     http.get(`/gis/${currentOntId.value}/drawings`),
     http.get('/gis/alerts/models', { params: { ontologyId: currentOntId.value } })
   ])

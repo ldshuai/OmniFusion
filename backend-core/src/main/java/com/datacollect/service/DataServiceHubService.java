@@ -514,6 +514,7 @@ public class DataServiceHubService implements ApplicationRunner {
                 id);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public Map<String, Object> rollbackServiceVersion(Long id, int versionNo, Long userId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT snapshot_json FROM data_service_api_version WHERE service_id = ? AND version_no = ?",
@@ -526,10 +527,10 @@ public class DataServiceHubService implements ApplicationRunner {
                 "auth_mode=?, cache_ttl_sec=?, timeout_sec=?, max_page_size=?, qps_limit=?, description=?, updated_at=NOW() WHERE id=?",
                 snap.get("name"), snap.get("category"), snap.getOrDefault("http_method", "GET"),
                 snap.getOrDefault("api_mode", "WIZARD"), snap.get("sql_template"),
-                String.valueOf(snap.getOrDefault("req_params_json", "[]")),
-                String.valueOf(snap.getOrDefault("resp_fields_json", "[]")),
-                String.valueOf(snap.getOrDefault("order_by_json", "[]")),
-                String.valueOf(snap.getOrDefault("masking_json", "[]")),
+                snapshotArray(snap.get("req_params_json")),
+                snapshotArray(snap.get("resp_fields_json")),
+                snapshotArray(snap.get("order_by_json")),
+                snapshotArray(snap.get("masking_json")),
                 snap.getOrDefault("auth_mode", "NONE"),
                 snap.getOrDefault("cache_ttl_sec", 0),
                 snap.getOrDefault("timeout_sec", 30),
@@ -545,12 +546,22 @@ public class DataServiceHubService implements ApplicationRunner {
         return openApiDocGenerator.generate(svc, baseUrl);
     }
 
+    private String snapshotArray(Object value) {
+        if (value instanceof Map<?, ?> legacy && "jsonb".equals(legacy.get("type"))) {
+            value = legacy.get("value");
+        }
+        if (value instanceof String json) return json;
+        return toJson(value == null ? List.of() : value);
+    }
+
     private void saveApiVersionSnapshot(Long serviceId, int versionNo, String changeNote, Long userId) {
-        Map<String, Object> svc = getServiceById(serviceId);
+        // Serialize jsonb columns in PostgreSQL so the snapshot never contains JDBC wrapper objects.
+        String snapshot = jdbc.queryForObject("SELECT to_jsonb(a)::text FROM data_service_api a WHERE id=?",
+                String.class, serviceId);
         jdbc.update(
                 "INSERT INTO data_service_api_version (service_id, version_no, snapshot_json, change_note, published_by) " +
                 "VALUES (?, ?, CAST(? AS JSONB), ?, ?) ON CONFLICT (service_id, version_no) DO UPDATE SET snapshot_json = EXCLUDED.snapshot_json, change_note = EXCLUDED.change_note",
-                serviceId, versionNo, toJson(svc), changeNote, userId);
+                serviceId, versionNo, snapshot, changeNote, userId);
     }
 
     private Map<String, Object> getServiceById(Long id) {

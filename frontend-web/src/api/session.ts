@@ -33,6 +33,14 @@ export function setSession(token: string, user: Account) {
 export function clearSession() {
   localStorage.removeItem('dc_token')
   localStorage.removeItem('dc_user')
+  sessionStorage.removeItem('omni_ai_active_conv')
+  sessionStorage.removeItem('omni_tab_id')
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const k = sessionStorage.key(i)
+    if (k && k.startsWith('omni_ai_session_token:')) {
+      sessionStorage.removeItem(k)
+    }
+  }
   account.value = null
 }
 

@@ -3,7 +3,6 @@ package com.datacollect.ai;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -22,62 +21,10 @@ import static org.mockito.Mockito.*;
 class AiOpsAndSessionTest {
 
     @Test
-    void sessionCrossCancelExpiredAndUrlTokenRejected() {
-        AiProperties props = new AiProperties();
-        props.setEnabled(true);
-        props.setSessionIdleTtlSeconds(60);
-
-        AiAuditLogger audit = new AiAuditLogger();
-        Instant t0 = Instant.parse("2026-12-17T04:00:00Z");
-        Clock fixedStart = Clock.fixed(t0, ZoneOffset.UTC);
-        AiSessionService sessionService = new AiSessionService(props, audit, fixedStart);
-
-        var s1 = sessionService.createSession();
-        var s2 = sessionService.createSession();
-        assertNotEquals(s1.sessionToken(), s2.sessionToken());
-        assertNotEquals(s1.threadId(), s2.threadId());
-
-        // Single in-flight per session
-        var run1 = sessionService.registerRun(s1, "req-s1-1");
-        assertNotNull(run1);
-        assertNull(sessionService.registerRun(s1, "req-s1-2"));
-
-        // Cross-session cancel -> 403
-        var crossCancel = sessionService.cancelRun(s2.sessionToken(), "req-s1-1");
-        assertFalse(crossCancel.ok());
-        assertEquals(403, crossCancel.httpStatus());
-        assertEquals("SESSION_MISMATCH", crossCancel.errorCode());
-        assertFalse(run1.isCancelled());
-
-        // Owner cancel -> 200 and idempotent on repeat
-        var ownCancel1 = sessionService.cancelRun(s1.sessionToken(), "req-s1-1");
-        assertTrue(ownCancel1.ok());
-        assertFalse(ownCancel1.idempotent());
-        assertTrue(run1.isCancelled());
-
-        var ownCancel2 = sessionService.cancelRun(s1.sessionToken(), "req-s1-1");
-        assertTrue(ownCancel2.ok());
-        assertTrue(ownCancel2.idempotent());
-
-        // URL carrying sessionToken rejected by controller
-        AiSessionController ctrl = new AiSessionController(
-                props, sessionService, new AiInputScreener(), null, null, null, null, null, audit, new ObjectMapper());
-        MockHttpServletRequest urlReq = new MockHttpServletRequest();
-        urlReq.setQueryString("sessionToken=" + s1.sessionToken());
-        var urlResp = ctrl.getSession(s1.sessionToken(), urlReq);
-        assertEquals(400, urlResp.getStatusCode().value());
-
-        // Clear session -> subsequent lookup 401
-        assertTrue(sessionService.clearSession(s1.sessionToken()));
-        assertNull(sessionService.getValidSession(s1.sessionToken()));
-
-        // S5-B1: Intent-scoped tool isolation — no intent may borrow tools from other domains
-        var allTools = props.allowedToolSet();
-        assertEquals(List.of("ops.instance"), AiSessionController.resolveAllowedToolsForIntent("ops.instance", allTools));
-        assertEquals(List.of("quality.suggest"), AiSessionController.resolveAllowedToolsForIntent("quality.suggest", allTools));
-        assertEquals(List.of("catalog.aggregate"), AiSessionController.resolveAllowedToolsForIntent("catalog.aggregate", allTools));
-        assertEquals(List.of("etl.propose"), AiSessionController.resolveAllowedToolsForIntent("etl.propose", allTools));
-        assertEquals(List.of("etl.catalog"), AiSessionController.resolveAllowedToolsForIntent("chat", allTools));
+    void legacySessionAndIntentEndpointsAreRetired() {
+        for (String name : List.of("AiSessionController", "AiSessionService", "AiQualityController", "AiEtlController")) {
+            assertThrows(ClassNotFoundException.class, () -> Class.forName("com.datacollect.ai." + name));
+        }
     }
 
     @Test

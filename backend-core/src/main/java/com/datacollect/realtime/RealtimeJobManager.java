@@ -285,8 +285,15 @@ public class RealtimeJobManager implements ApplicationRunner {
                 name, toJson(dag), id);
     }
 
+    public record StreamDeleting(Long jobId) {}
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.context.ApplicationEventPublisher events;
+
     public void delete(Long id) {
         stopJob(id);
+        // Keep the terminal row available to synchronous listeners before physical removal.
+        events.publishEvent(new StreamDeleting(id));
         jdbc.update("DELETE FROM rt_stream_job WHERE id = ?", id);
     }
 

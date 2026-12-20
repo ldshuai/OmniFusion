@@ -480,6 +480,7 @@ import {
 } from '@ant-design/icons-vue'
 import http from '../api/http'
 import { account } from '../api/session'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 const categoryFilter = ref<'ALL' | 'DB' | 'STREAM'>('ALL')
 
@@ -769,6 +770,44 @@ const queryData = async (p = 1) => {
   queryRows.value = res.records || []
   totalRows.value = res.total || 0
 }
+
+const pageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'source.list',
+  targetRef: () => editId.value ? `ds:${editId.value}` : 'source.list',
+  revision: () => pageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'get_form_state', 'highlight', 'open_dialog', 'show_result'],
+  getContext: () => ({
+    categoryFilter: categoryFilter.value,
+    keyword: keyword.value,
+    datasourceCount: list.value.length,
+    datasources: list.value.slice(0, 30).map(d => ({ id: d.id, name: d.name, dsType: d.ds_type })),
+    editingId: editId.value
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'get_selection') {
+      return { selection: editId.value ? [{ id: editId.value }] : [] }
+    }
+    if (action === 'get_form_state') {
+      return { form: { name: form.name, dsType: form.dsType, host: form.host, port: form.port, databaseName: form.databaseName } }
+    }
+    if (action === 'open_dialog') {
+      modalOpen.value = true
+      pageRevision.value++
+      return { opened: 'datasource-modal' }
+    }
+    if (action === 'highlight' && args?.keyword) {
+      keyword.value = String(args.keyword)
+      pageRevision.value++
+      return { keyword: keyword.value }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
+})
 
 onMounted(() => { if (account.value) return loadList() })
 </script>

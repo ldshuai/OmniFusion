@@ -3,10 +3,11 @@ package com.datacollect.gis;
 import com.datacollect.common.BusinessException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.PostConstruct;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.annotation.DependsOn;
+import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -14,8 +15,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
-@DependsOn("gisSituationService")
-public class GisWorkspaceService {
+@Order(112)
+public class GisWorkspaceService implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(GisWorkspaceService.class);
 
     private final JdbcTemplate jdbc;
@@ -26,32 +27,36 @@ public class GisWorkspaceService {
         this.objectMapper = objectMapper;
     }
 
-    @PostConstruct
+    @Override
+    public void run(ApplicationArguments args) {
+        seedSampleScenarioAndGroup();
+    }
+
     public void seedSampleScenarioAndGroup() {
         try {
-            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ont_ontology WHERE code = 'maritime_air_kg'");
+            List<Map<String, Object>> onts = jdbc.queryForList("SELECT id FROM ws_workspace WHERE code = 'maritime_air_kg'");
             if (onts.isEmpty()) return;
             Long ontId = ((Number) onts.get(0).get("id")).longValue();
 
-            Integer wgCnt = jdbc.queryForObject("SELECT COUNT(*) FROM gis_watch_group WHERE ontology_id = ?", Integer.class, ontId);
+            Integer wgCnt = jdbc.queryForObject("SELECT COUNT(*) FROM gis_watch_group WHERE workspace_id = ?", Integer.class, ontId);
             if (wgCnt == null || wgCnt == 0) {
                 List<Long> topIds = jdbc.queryForList(
-                        "SELECT id FROM ont_object_instance WHERE ontology_id = ? AND geom IS NOT NULL ORDER BY id ASC LIMIT 3",
+                        "SELECT id FROM ws_object_instance WHERE workspace_id = ? AND geom IS NOT NULL ORDER BY id ASC LIMIT 3",
                         Long.class, ontId);
                 jdbc.update(
-                        "INSERT INTO gis_watch_group (ontology_id, name, color, instance_ids_json, created_by) VALUES (?, '重点巡航编队', '#DC2626', CAST(? AS JSONB), 1)",
+                        "INSERT INTO gis_watch_group (workspace_id, name, color, instance_ids_json, created_by) VALUES (?, '重点巡航编队', '#DC2626', CAST(? AS JSONB), 1)",
                         ontId, toJson(topIds));
             }
 
-            Integer scCnt = jdbc.queryForObject("SELECT COUNT(*) FROM gis_scenario WHERE ontology_id = ?", Integer.class, ontId);
+            Integer scCnt = jdbc.queryForObject("SELECT COUNT(*) FROM gis_scenario WHERE workspace_id = ?", Integer.class, ontId);
             if (scCnt == null || scCnt == 0) {
-                List<Long> drawIds = jdbc.queryForList("SELECT id FROM gis_drawing WHERE ontology_id = ? ORDER BY id ASC", Long.class, ontId);
+                List<Long> drawIds = jdbc.queryForList("SELECT id FROM gis_drawing WHERE workspace_id = ? ORDER BY id ASC", Long.class, ontId);
                 Map<String, Object> camera = Map.of(
                         "lng", 122.4, "lat", 27.6, "height", 1200000,
                         "heading", 0, "pitch", -65, "roll", 0, "sceneMode", "3D");
                 Map<String, Object> styles = Map.of("baseMap", "satellite", "globalIconsVisible", true);
                 jdbc.update(
-                        "INSERT INTO gis_scenario (ontology_id, name, description, keywords, camera_json, filter_json, entity_styles_json, drawing_ids_json, created_by) " +
+                        "INSERT INTO gis_scenario (workspace_id, name, description, keywords, camera_json, filter_json, entity_styles_json, drawing_ids_json, created_by) " +
                         "VALUES (?, '东海联合作业态势专题', '保存东海海域舰船与空中飞行器实时态势视角与敏感监测区围栏', '东海,舰船,巡航', CAST(? AS JSONB), CAST('{}' AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), 1)",
                         ontId, toJson(camera), toJson(styles), toJson(drawIds));
             }
@@ -62,7 +67,7 @@ public class GisWorkspaceService {
 
     // ==================== 3.3 轨迹查询与热力图 ====================
     public Map<String, Object> queryTracks(Long ontologyId, List<Long> instanceIds, String startTime, String endTime) {
-        StringBuilder where = new StringBuilder(" WHERE t.ontology_id = ? ");
+        StringBuilder where = new StringBuilder(" WHERE t.workspace_id = ? ");
         List<Object> params = new ArrayList<>();
         params.add(ontologyId);
         if (instanceIds != null && !instanceIds.isEmpty()) {
@@ -82,9 +87,9 @@ public class GisWorkspaceService {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT t.id, t.instance_id, t.pk_value, t.lng, t.lat, t.altitude, t.speed, t.heading, t.recorded_at, " +
                 "oi.title, ot.display_name AS type_name, ot.color " +
-                "FROM ont_object_track t " +
-                "JOIN ont_object_instance oi ON t.instance_id = oi.id " +
-                "JOIN ont_object_type ot ON t.object_type_id = ot.id " +
+                "FROM ws_object_track t " +
+                "JOIN ws_object_instance oi ON t.instance_id = oi.id " +
+                "JOIN ws_object_type ot ON t.object_type_id = ot.id " +
                 where + " ORDER BY t.recorded_at ASC LIMIT 3000", params.toArray());
 
         Map<Long, Map<String, Object>> grouped = new LinkedHashMap<>();
@@ -127,7 +132,7 @@ public class GisWorkspaceService {
     }
 
     public Map<String, Object> getTrackHeatmap(Long ontologyId, String startTime, String endTime) {
-        StringBuilder where = new StringBuilder(" WHERE ontology_id = ? ");
+        StringBuilder where = new StringBuilder(" WHERE workspace_id = ? ");
         List<Object> params = new ArrayList<>();
         params.add(ontologyId);
         if (startTime != null && !startTime.isBlank()) {
@@ -140,7 +145,7 @@ public class GisWorkspaceService {
         }
         List<Map<String, Object>> pts = jdbc.queryForList(
                 "SELECT ROUND(lng::numeric, 2)::DOUBLE PRECISION AS lng, ROUND(lat::numeric, 2)::DOUBLE PRECISION AS lat, COUNT(*) AS weight " +
-                "FROM ont_object_track" + where + " GROUP BY 1, 2 ORDER BY weight DESC LIMIT 1000", params.toArray());
+                "FROM ws_object_track" + where + " GROUP BY 1, 2 ORDER BY weight DESC LIMIT 1000", params.toArray());
         if (pts.isEmpty()) {
             return Map.of("points", List.of(), "bounds", Map.of("minLng", 118, "maxLng", 125, "minLat", 23, "maxLat", 31));
         }
@@ -156,7 +161,7 @@ public class GisWorkspaceService {
 
     // ==================== 3.4 多级嵌套布尔查询 + 空间围栏过滤 + 态势统计 ====================
     public Map<String, Object> multiDimQuery(Long ontologyId, Map<String, Object> body) {
-        StringBuilder where = new StringBuilder(" WHERE oi.ontology_id = ? AND oi.geom IS NOT NULL ");
+        StringBuilder where = new StringBuilder(" WHERE oi.workspace_id = ? AND oi.geom IS NOT NULL ");
         List<Object> params = new ArrayList<>();
         params.add(ontologyId);
 
@@ -182,7 +187,7 @@ public class GisWorkspaceService {
                 "SELECT oi.id, oi.object_type_id, oi.pk_value, oi.title, oi.props_json, oi.tags_json, oi.event_time, " +
                 "ST_X(oi.geom) AS lng, ST_Y(oi.geom) AS lat, COALESCE(ST_Z(oi.geom), 0) AS altitude, " +
                 "ot.api_name AS type_api, ot.display_name AS type_name, ot.category, ot.icon, ot.color " +
-                "FROM ont_object_instance oi JOIN ont_object_type ot ON oi.object_type_id = ot.id " +
+                "FROM ws_object_instance oi JOIN ws_object_type ot ON oi.object_type_id = ot.id " +
                 where + " ORDER BY oi.id ASC LIMIT 500", params.toArray());
 
         List<Map<String, Object>> entities = new ArrayList<>();
@@ -200,9 +205,9 @@ public class GisWorkspaceService {
             byType.merge(String.valueOf(r.get("type_name")), 1L, Long::sum);
         }
 
-        Long totalObjects = jdbc.queryForObject("SELECT COUNT(*) FROM ont_object_instance WHERE ontology_id = ?", Long.class, ontologyId);
+        Long totalObjects = jdbc.queryForObject("SELECT COUNT(*) FROM ws_object_instance WHERE workspace_id = ?", Long.class, ontologyId);
         List<Map<String, Object>> alertSev = jdbc.queryForList(
-                "SELECT severity, COUNT(*) AS cnt FROM gis_alert_event WHERE ontology_id = ? GROUP BY severity", ontologyId);
+                "SELECT severity, COUNT(*) AS cnt FROM gis_alert_event WHERE workspace_id = ? GROUP BY severity", ontologyId);
         long totalAlerts = alertSev.stream().mapToLong(r -> ((Number) r.get("cnt")).longValue()).sum();
 
         return Map.of(
@@ -258,8 +263,8 @@ public class GisWorkspaceService {
     // ==================== 3.7 自定义标绘与关注目标分组 ====================
     public List<Map<String, Object>> listDrawings(Long ontologyId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT id, ontology_id, name, drawing_kind, shape_type, geojson, style_json, description, created_at " +
-                "FROM gis_drawing WHERE ontology_id = ? ORDER BY id DESC", ontologyId);
+                "SELECT id, workspace_id, name, drawing_kind, shape_type, geojson, style_json, description, created_at " +
+                "FROM gis_drawing WHERE workspace_id = ? ORDER BY id DESC", ontologyId);
         rows.forEach(r -> {
             r.put("geojsonObj", parseMap(r.get("geojson")));
             r.put("style", parseMap(r.get("style_json")));
@@ -275,7 +280,7 @@ public class GisWorkspaceService {
         String style = toJson(body.getOrDefault("style", Map.of("color", "#0F4C81", "fillOpacity", 0.22, "width", 2)));
         String desc = strOr(body, "description", "");
         return jdbc.queryForObject(
-                "INSERT INTO gis_drawing (ontology_id, name, drawing_kind, shape_type, geojson, geom, style_json, description, created_by) " +
+                "INSERT INTO gis_drawing (workspace_id, name, drawing_kind, shape_type, geojson, geom, style_json, description, created_by) " +
                 "VALUES (?, ?, ?, ?, CAST(? AS JSONB), ST_SetSRID(ST_GeomFromGeoJSON(?), 4326), CAST(? AS JSONB), ?, ?) RETURNING id",
                 Long.class, ontologyId, name, kind, shape, gj, gj, style, desc, userId);
     }
@@ -286,7 +291,7 @@ public class GisWorkspaceService {
 
     public List<Map<String, Object>> listWatchGroups(Long ontologyId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT * FROM gis_watch_group WHERE ontology_id = ? ORDER BY id DESC", ontologyId);
+                "SELECT * FROM gis_watch_group WHERE workspace_id = ? ORDER BY id DESC", ontologyId);
         rows.forEach(r -> r.put("instanceIds", parseLongList(r.get("instance_ids_json"))));
         return rows;
     }
@@ -298,10 +303,10 @@ public class GisWorkspaceService {
         String idsJson = toJson(body.getOrDefault("instanceIds", List.of()));
         if (id == null) {
             return jdbc.queryForObject(
-                    "INSERT INTO gis_watch_group (ontology_id, name, color, instance_ids_json, created_by) VALUES (?, ?, ?, CAST(? AS JSONB), ?) RETURNING id",
+                    "INSERT INTO gis_watch_group (workspace_id, name, color, instance_ids_json, created_by) VALUES (?, ?, ?, CAST(? AS JSONB), ?) RETURNING id",
                     Long.class, ontologyId, name, color, idsJson, userId);
         } else {
-            jdbc.update("UPDATE gis_watch_group SET name=?, color=?, instance_ids_json=CAST(? AS JSONB) WHERE id=? AND ontology_id=?",
+            jdbc.update("UPDATE gis_watch_group SET name=?, color=?, instance_ids_json=CAST(? AS JSONB) WHERE id=? AND workspace_id=?",
                     name, color, idsJson, id, ontologyId);
             return id;
         }
@@ -313,10 +318,10 @@ public class GisWorkspaceService {
 
     // ==================== 3.8 自定义专题情势 ====================
     public List<Map<String, Object>> listScenarios(Long ontologyId, String keyword, String startTime, String endTime) {
-        StringBuilder sql = new StringBuilder("SELECT s.*, o.name AS ontology_name, o.code AS ontology_code FROM gis_scenario s JOIN ont_ontology o ON s.ontology_id = o.id WHERE 1=1 ");
+        StringBuilder sql = new StringBuilder("SELECT s.*, o.name AS ontology_name, o.code AS ontology_code FROM gis_scenario s JOIN ws_workspace o ON s.workspace_id = o.id WHERE 1=1 ");
         List<Object> params = new ArrayList<>();
         if (ontologyId != null) {
-            sql.append(" AND s.ontology_id = ? ");
+            sql.append(" AND s.workspace_id = ? ");
             params.add(ontologyId);
         }
         if (keyword != null && !keyword.isBlank()) {
@@ -359,7 +364,7 @@ public class GisWorkspaceService {
 
         if (id == null) {
             return jdbc.queryForObject(
-                    "INSERT INTO gis_scenario (ontology_id, name, description, keywords, time_start, time_end, camera_json, filter_json, entity_styles_json, drawing_ids_json, created_by) " +
+                    "INSERT INTO gis_scenario (workspace_id, name, description, keywords, time_start, time_end, camera_json, filter_json, entity_styles_json, drawing_ids_json, created_by) " +
                     "VALUES (?, ?, ?, ?, CAST(? AS TIMESTAMPTZ), CAST(? AS TIMESTAMPTZ), CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), ?) RETURNING id",
                     Long.class, ontologyId, name, desc, keywords, tStart, tEnd, camera, filter, styles, drawings, userId);
         } else {

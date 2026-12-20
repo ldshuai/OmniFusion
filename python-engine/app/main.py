@@ -8,10 +8,6 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Str
 from pydantic import BaseModel
 
 from app.spider.interpreter import SpiderInterpreter
-from app.ontology_func.engine import parse_python_function, exec_python_function
-from app.osdk.runtime import run_osdk_sandbox
-from app.mcp_server.server import McpRegistry
-from app.graph_algo.engine import run_graph_algorithm
 
 app = FastAPI(title="多源数据融合与三维态势平台 - Python 计算引擎", version="3.0.0")
 INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "dc-internal-secret-2026")
@@ -168,86 +164,3 @@ async def run_spider(req: SpiderRunRequest, x_internal_token: Optional[str] = He
         minio_sk=MINIO_SECRET_KEY,
     )
     return await interpreter.run(req.flow_json, dry_run=req.dry_run)
-
-
-class OntFuncParseRequest(BaseModel):
-    code: str
-
-
-class OntFuncExecRequest(BaseModel):
-    code: str
-    args: Dict[str, Any] = {}
-
-
-@app.post("/internal/ontology/func/parse")
-def parse_ont_func(req: OntFuncParseRequest, x_internal_token: Optional[str] = Header(default=None)):
-    verify_internal_token(x_internal_token)
-    return parse_python_function(req.code)
-
-
-@app.post("/internal/ontology/func/exec")
-def exec_ont_func(req: OntFuncExecRequest, x_internal_token: Optional[str] = Header(default=None)):
-    verify_internal_token(x_internal_token)
-    try:
-        return exec_python_function(req.code, req.args)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-# ==================== 2.4 OSDK 内部无参沙箱 ====================
-class OsdkSandboxRequest(BaseModel):
-    ontology_code: str = "_default"
-    code: str
-
-
-@app.post("/internal/osdk/sandbox")
-def osdk_sandbox(req: OsdkSandboxRequest, x_internal_token: Optional[str] = Header(default=None)):
-    verify_internal_token(x_internal_token)
-    return run_osdk_sandbox(req.ontology_code, req.code)
-
-
-# ==================== 2.5 MCP 自动工具生成与协议网关 ====================
-mcp_registry = McpRegistry(core_url=CORE_SERVICE_URL, internal_token=INTERNAL_TOKEN)
-
-
-@app.get("/internal/mcp/tools")
-def mcp_list_tools(ontology_code: Optional[str] = None, x_internal_token: Optional[str] = Header(default=None)):
-    verify_internal_token(x_internal_token)
-    tools = mcp_registry.list_tools(ontology_code=ontology_code, include_meta=True)
-    return {"tools": tools, "count": len(tools)}
-
-
-@app.post("/internal/mcp/refresh")
-def mcp_refresh_tools(x_internal_token: Optional[str] = Header(default=None)):
-    verify_internal_token(x_internal_token)
-    return mcp_registry.refresh()
-
-
-@app.post("/mcp/rpc")
-def mcp_jsonrpc_endpoint(body: Dict[str, Any]):
-    """外部大模型标准 MCP JSON-RPC 2.0 端点 (initialize / tools/list / tools/call)"""
-    return mcp_registry.handle_jsonrpc(body)
-
-
-@app.get("/mcp/sse")
-async def mcp_sse_endpoint():
-    """标准 MCP SSE 握手端点"""
-    async def event_stream():
-        yield "event: endpoint\ndata: /mcp/rpc\n\n"
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
-
-
-# ==================== 2.7 关联分析图算法 (5 大模型) ====================
-class GraphAlgoRequest(BaseModel):
-    algorithm: str
-    nodes: List[Dict[str, Any]] = []
-    edges: List[Dict[str, Any]] = []
-
-
-@app.post("/internal/graph/algorithm")
-def graph_algorithm(req: GraphAlgoRequest, x_internal_token: Optional[str] = Header(default=None)):
-    verify_internal_token(x_internal_token)
-    try:
-        return run_graph_algorithm(req.algorithm, req.nodes, req.edges)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))

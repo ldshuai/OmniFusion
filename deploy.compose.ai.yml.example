@@ -1,0 +1,29 @@
+# P02 模板：OmniFusion <-> DeerFlow Gateway 受限共享网络编排
+# 使用前请复制为 deploy/compose.ai.yml，并注入真实环境变量（严禁提交密钥）。
+
+services:
+  core-service:
+    environment:
+      OMNI_AI_ENABLED: ${OMNI_AI_ENABLED:-true}
+      OMNI_AI_GATEWAY_URL: http://deerflow-gateway:8001
+      OMNI_AI_ASSISTANT_ID: data-governance
+      OMNI_AI_ALLOWED_MODEL: ${OMNI_AI_ALLOWED_MODEL:-omnifusion}
+      OMNI_AI_ALLOWED_MODELS: ${OMNI_AI_ALLOWED_MODELS:-omnifusion}
+      OMNI_AI_SERVICE_SECRET: ${OMNI_AI_SERVICE_SECRET:?required}
+      OMNI_AI_GATEWAY_AUTH_TOKEN: ${OMNI_AI_GATEWAY_AUTH_TOKEN:-}
+    networks:
+      - omni_ai_internal
+
+  deerflow-gateway:
+    # 指向独立部署的 DeerFlow 镜像与挂载目录；禁止启用知识中心检索。
+    environment:
+      DEERFLOW_TOOL_SEARCH_ENABLED: "true"
+      DEERFLOW_MEMORY_ENABLED: "true"
+      DEERFLOW_KNOWLEDGE_ENABLED: "false"
+      OMNI_GOVERNANCE_MCP_URL: http://core-service:8080/mcp/governance
+    networks:
+      - omni_ai_internal
+
+networks:
+  omni_ai_internal:
+    internal: true

@@ -1921,6 +1921,7 @@ import {
 } from '@ant-design/icons-vue'
 import http from '../api/http'
 import { canReview } from '../api/session'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 import FormFieldCard from '../components/form/FormFieldCard.vue'
 import {
   FORM_WIDGETS,
@@ -3935,6 +3936,32 @@ onMounted(async () => {
     await loadTemplate(templates.value[0].id)
   }
   loadDsTables()
+})
+
+const formPageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'form.workbench',
+  targetRef: () => `form:${activeTab.value}`,
+  revision: () => formPageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'open_dialog', 'highlight', 'show_result'],
+  getContext: () => ({
+    activeTab: activeTab.value,
+    inspectorOpen: inspectorOpen.value
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'open_dialog' || action === 'highlight') {
+      if (args?.tab && ['designer', 'tasks', 'audit', 'stats'].includes(String(args.tab))) {
+        activeTab.value = String(args.tab)
+        formPageRevision.value++
+        return { activeTab: activeTab.value }
+      }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
 })
 
 onUnmounted(() => {

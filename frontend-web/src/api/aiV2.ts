@@ -1,0 +1,231 @@
+import http from './http'
+
+export interface ModelOption {
+  modelId: string
+  displayName: string
+  isDefault: boolean
+}
+
+export interface ConversationItem {
+  id: string
+  title: string
+  modelId: string
+  revision: number
+  pinned: boolean
+  archived: boolean
+  updatedAt: string
+}
+
+export interface MessageItem {
+  id: string
+  ordinal: number
+  role: 'user' | 'assistant' | string
+  body: string
+  artifacts?: any[]
+  createdAt?: string
+}
+
+export interface ToolActivity {
+  id: string
+  tool: string
+  status: 'running' | 'ok' | 'accepted' | 'failed' | 'denied' | 'stale' | 'unknown'
+  operationId?: string
+  summary?: string
+  expanded?: boolean
+}
+
+export interface PlanStep {
+  id: string
+  stepKey: string
+  dependsOn: string[]
+  intent: Record<string, any>
+  state: string
+  instanceRef?: string
+  lastError?: Record<string, any>
+}
+
+export interface PlanDetail {
+  id: string
+  conversationId: string
+  goal: string
+  revision: number
+  state: string
+  steps: PlanStep[]
+}
+
+export interface MemoryFact {
+  id: string
+  content: string
+  category?: string
+  updated_at?: string
+}
+
+export interface MemorySnapshot {
+  supported: boolean
+  enabled: boolean
+  agentName: string
+  facts: MemoryFact[]
+  message?: string | null
+}
+
+export interface SseEvent {
+  id: string
+  event: string
+  data: any
+}
+
+function authHeaders(): Record<string, string> {
+  const token = localStorage.getItem('dc_token')
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+export async function listModels(): Promise<ModelOption[]> {
+  const res: any = await http.get('/ai/v2/models')
+  return res?.items || []
+}
+
+export async function createConversation(title?: string, modelId?: string): Promise<ConversationItem> {
+  return (await http.post('/ai/v2/conversations', { title, modelId })) as any
+}
+
+export async function listConversations(params?: { query?: string; archived?: boolean; limit?: number }): Promise<ConversationItem[]> {
+  const res: any = await http.get('/ai/v2/conversations', { params })
+  return res?.items || []
+}
+
+export async function getMessages(conversationId: string, before?: number, limit = 100): Promise<{
+  items: MessageItem[]
+  lastSeq: number
+  activeRun: { runId: string; state: string; lastSeq: number } | null
+}> {
+  return (await http.get(`/ai/v2/conversations/${conversationId}/messages`, { params: { before, limit } })) as any
+}
+
+export async function updateConversation(
+  conversationId: string,
+  patch: Partial<Pick<ConversationItem, 'title' | 'pinned' | 'archived' | 'modelId'>> & { revision?: number }
+): Promise<ConversationItem> {
+  return (await http.patch(`/ai/v2/conversations/${conversationId}`, patch)) as any
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await http.delete(`/ai/v2/conversations/${conversationId}`)
+}
+
+export async function exportConversation(conversationId: string, format: 'md' | 'json' = 'md'): Promise<any> {
+  return await http.get(`/ai/v2/conversations/${conversationId}/export`, { params: { format } })
+}
+
+export async function startRun(conversationId: string, payload: {
+  clientMessageId: string
+  text: string
+  page?: Record<string, any>
+  fileRefs?: string[]
+  modelId?: string
+}): Promise<{ runId: string; eventsUrl: string; reused: boolean }> {
+  return (await http.post(`/ai/v2/conversations/${conversationId}/runs`, payload)) as any
+}
+
+export async function cancelRun(runId: string): Promise<void> {
+  await http.post(`/ai/v2/runs/${runId}/cancel`)
+}
+
+export async function getPlan(planId: string): Promise<PlanDetail> {
+  return (await http.get(`/ai/v2/plans/${planId}`)) as any
+}
+
+export async function continuePlan(planId: string, payload: {
+  conversationId: string
+  revision: number
+  page?: Record<string, unknown>
+  text?: string
+}): Promise<any> {
+  return (await http.post(`/ai/v2/plans/${planId}/continue`, payload)) as any
+}
+
+export async function uploadAttachmentFile(
+  file: File,
+  conversationId?: string
+): Promise<{ fileRef: string; resourceRef: string; status: string }> {
+  const form = new FormData()
+  form.append('file', file)
+  if (conversationId) form.append('conversationId', conversationId)
+  return (await http.post('/ai/v2/files', form, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  })) as any
+}
+
+export async function getMemory(): Promise<MemorySnapshot> {
+  return (await http.get('/ai/v2/memory')) as any
+}
+
+export async function patchMemoryFact(factId: string, text: string): Promise<MemorySnapshot> {
+  return (await http.patch(`/ai/v2/memory/facts/${encodeURIComponent(factId)}`, { text })) as any
+}
+
+export async function clearMemory(): Promise<MemorySnapshot> {
+  return (await http.delete('/ai/v2/memory')) as any
+}
+
+export async function registerAttachment(payload: {
+  conversationId?: string
+  resourceRef: string
+  mime?: string
+  sizeBytes?: number
+}): Promise<{ fileRef: string; resourceRef: string; status: string }> {
+  return (await http.post('/ai/v2/files', payload)) as any
+}
+
+/**
+ * 使用同源 Authorization 头的 fetch SSE 读取流（支持 Last-Event-ID 断线重连，不产生新生成）。
+ */
+export async function streamSse(
+  url: string,
+  options: {
+    lastEventId?: string | number
+    signal?: AbortSignal
+    onEvent: (evt: SseEvent) => void
+  }
+): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: 'text/event-stream',
+    ...authHeaders()
+  }
+  if (options.lastEventId !== undefined && options.lastEventId !== null && String(options.lastEventId) !== '') {
+    headers['Last-Event-ID'] = String(options.lastEventId)
+  }
+
+  const resp = await fetch(url, { method: 'GET', headers, signal: options.signal })
+  if (resp.status === 410) {
+    throw new Error('SSE_EXPIRED')
+  }
+  if (!resp.ok || !resp.body) {
+    throw new Error(`SSE_HTTP_${resp.status}`)
+  }
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buf = ''
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    const blocks = buf.split('\n\n')
+    buf = blocks.pop() || ''
+    for (const block of blocks) {
+      let id = ''
+      let event = 'message'
+      const dataLines: string[] = []
+      for (const line of block.split('\n')) {
+        if (line.startsWith('id:')) id = line.slice(3).trim()
+        else if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+      }
+      if (dataLines.length === 0) continue
+      const raw = dataLines.join('\n')
+      let parsed: any = raw
+      try { parsed = JSON.parse(raw) } catch { /* plain text */ }
+      options.onEvent({ id, event, data: parsed })
+    }
+  }
+}

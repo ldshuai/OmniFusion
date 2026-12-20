@@ -1514,6 +1514,7 @@ import { catalogTime, countProductsByTag } from '../components/service/catalogDi
 import LineageGraphPanel from '../components/service/LineageGraphPanel.vue'
 import ServiceMonitorPanel from '../components/service/ServiceMonitorPanel.vue'
 import ResourceProfilePanel from '../components/service/ResourceProfilePanel.vue'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 // ==================== Top-level State ====================
 const activeTab = ref('resources')
@@ -2952,6 +2953,36 @@ watch(resources, () => {
 onMounted(async () => {
   window.addEventListener('resize', handleResize)
   await Promise.all([loadBase(), loadPushJobs(), loadSubscriptions()])
+})
+
+const servicePageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'service.dev',
+  targetRef: () => `service.dev:${activeTab.value}`,
+  revision: () => servicePageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'open_dialog', 'highlight', 'show_result'],
+  getContext: () => ({
+    activeTab: activeTab.value,
+    govView: govView.value,
+    resourceCount: resources.value.length,
+    apiCount: apis.value.length,
+    productCount: products.value.length,
+    pendingSubCount: pendingSubCount.value
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'open_dialog' || action === 'highlight') {
+      if (args?.tab) {
+        activeTab.value = String(args.tab)
+        servicePageRevision.value++
+        return { activeTab: activeTab.value }
+      }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
 })
 
 onUnmounted(() => {

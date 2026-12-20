@@ -1,0 +1,52 @@
+config_version: 70
+log_level: info
+recursion_limit: 200
+max_recursion_limit: 200
+models:
+  - name: omnifusion
+    display_name: DeepSeek Flash
+    use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
+    model: deepseek-flash
+    api_base: https://api.deepseek.com
+    api_key: $DEEPSEEK_API_KEY
+    timeout: 120.0
+    max_retries: 1
+    supports_thinking: true
+    supports_vision: false
+    when_thinking_enabled:
+      extra_body:
+        thinking:
+          type: enabled
+    when_thinking_disabled:
+      extra_body:
+        thinking:
+          type: disabled
+sandbox:
+  use: deerflow.sandbox.local:LocalSandboxProvider
+tool_groups:
+  - name: file:read
+tools:
+  - name: ls
+    group: file:read
+    use: deerflow.sandbox.tools:ls_tool
+  - name: read_file
+    group: file:read
+    use: deerflow.sandbox.tools:read_file_tool
+skills:
+  container_path: /mnt/skills
+tool_search:
+  enabled: true
+memory:
+  enabled: true
+  injection_enabled: true
+  manager_class: deermem
+knowledge_base:
+  enabled: false
+agents_api:
+  enabled: true
+auth:
+  local:
+    allow_registration: false
+database:
+  backend: sqlite
+  sqlite_dir: /app/backend/.deer-flow/data

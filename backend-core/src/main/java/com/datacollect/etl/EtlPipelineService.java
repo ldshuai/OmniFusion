@@ -88,7 +88,7 @@ public class EtlPipelineService implements ApplicationRunner {
     }
 
     public Map<String, Object> getById(Long id) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM etl_pipeline WHERE id = ?", id);
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT *, md5(ROW(name,description,engine_mode,dag_json,updated_at)::text) AS \"expectedVersion\" FROM etl_pipeline WHERE id = ?", id);
         if (rows.isEmpty()) throw new BusinessException(404, "整编流程不存在: " + id);
         Map<String, Object> rec = rows.get(0);
         try {
@@ -119,8 +119,16 @@ public class EtlPipelineService implements ApplicationRunner {
 
     @org.springframework.transaction.annotation.Transactional
     public void update(Long id, String name, String description, com.fasterxml.jackson.databind.JsonNode patch, String engineMode) {
+        updateChecked(id,name,description,patch,engineMode,null);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public void updateChecked(Long id,String name,String description,com.fasterxml.jackson.databind.JsonNode patch,
+                              String engineMode,String expectedVersion) {
         if (!patch.isObject()) throw new BusinessException("缺少流程定义");
-        var saved = jdbc.queryForMap("SELECT dag_json, engine_mode FROM etl_pipeline WHERE id=? FOR UPDATE", id);
+        var saved = jdbc.queryForMap("SELECT dag_json, engine_mode, md5(ROW(name,description,engine_mode,dag_json,updated_at)::text) AS version FROM etl_pipeline WHERE id=? FOR UPDATE", id);
+        if (expectedVersion!=null && !expectedVersion.equals(saved.get("version")))
+            throw new BusinessException(409,"流程已修改，请重新读取并复核");
         try {
             DagDefinition old = objectMapper.readValue(saved.get("dag_json").toString(), DagDefinition.class);
             DagDefinition dag = objectMapper.treeToValue(patch, DagDefinition.class);

@@ -253,6 +253,9 @@ public class QualityService implements ApplicationRunner {
     }
 
     public void deletePlan(Long id) {
+        if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM dq_report WHERE plan_id=?)", Boolean.class, id))) {
+            throw new BusinessException(409, "该方案已有质检报告，请保留方案并关闭调度");
+        }
         schedulerService.scheduleQualityJob(id, "MANUAL", null, false);
         jdbc.update("DELETE FROM dq_plan WHERE id = ?", id);
     }
@@ -312,7 +315,7 @@ public class QualityService implements ApplicationRunner {
         try {
             outcomes = pushdownEngine.executePlanItems(specs, scopeJson, sampleLimit, driftEngine);
         } catch (Exception e) {
-            jdbc.update("UPDATE task_instance SET status='FAILED', error_msg=?, finished_at=NOW() WHERE id=?", e.getMessage(), instId);
+            jdbc.update("UPDATE task_instance SET status='FAILED', error_message=?, finished_at=NOW() WHERE id=?", e.getMessage(), instId);
             throw e instanceof BusinessException be ? be : new BusinessException("质量方案执行失败: " + e.getMessage());
         }
 
@@ -410,36 +413,43 @@ public class QualityService implements ApplicationRunner {
                     m.distSnapshot() == null ? null : toJson(m.distSnapshot()));
         }
 
+        try {
+            // 若质量模型配置了外部输出数据源，写入质检汇总表
+            if (modelId != null) {
+                List<Map<String, Object>> mRows = jdbc.queryForList("SELECT * FROM dq_model WHERE id = ?", modelId);
+                if (!mRows.isEmpty() && mRows.get(0).get("output_datasource_id") != null && mRows.get(0).get("output_table") != null) {
+                    Long outDsId = ((Number) mRows.get(0).get("output_datasource_id")).longValue();
+                    String outTbl = String.valueOf(mRows.get(0).get("output_table"));
+                    dynamicTableWriter.writeRecord(outDsId, outTbl, Map.of(
+                            "report_id", reportId,
+                            "plan_id", planId,
+                            "plan_name", planName,
+                            "total_score", totalScore,
+                            "total_rows", sumRows,
+                            "error_rows", sumErrors,
+                            "duration_ms", durationMs,
+                            "checked_at", Instant.now().toString()
+                    ), true);
+                }
+            }
+
+            // 触发站内 + 外部多通道告警
+            if (!alerts.isEmpty()) {
+                String title = "数据质量预警: " + planName + " (评分 " + totalScore + ")";
+                String content = String.join("；", alerts);
+                messageService.send(createdBy, "QUALITY_ALERT", "WARN", title, content, "DQ_REPORT", reportId);
+                alertDispatcher.dispatchAlerts(alertChannelIds, title, content, Map.of(
+                        "reportId", reportId, "planId", planId, "planName", planName, "totalScore", totalScore, "errorRows", sumErrors));
+            }
+
+        } catch (RuntimeException failure) {
+            jdbc.update("UPDATE dq_report SET status='PARTIAL' WHERE id=?", reportId);
+            jdbc.update("UPDATE task_instance SET status='FAILED', error_message=?, finished_at=NOW() WHERE id=?",
+                    "质检报告已生成，外部写入或告警失败", instId);
+            throw new BusinessException(500, "报告 #" + reportId + " 已生成，外部写入或告警失败，请核对后再操作");
+        }
         jdbc.update("UPDATE task_instance SET status='SUCCESS', input_rows=?, output_rows=?, finished_at=NOW() WHERE id=?",
                 sumRows, sumErrors, instId);
-
-        // 若质量模型配置了外部输出数据源，写入质检汇总表
-        if (modelId != null) {
-            List<Map<String, Object>> mRows = jdbc.queryForList("SELECT * FROM dq_model WHERE id = ?", modelId);
-            if (!mRows.isEmpty() && mRows.get(0).get("output_datasource_id") != null && mRows.get(0).get("output_table") != null) {
-                Long outDsId = ((Number) mRows.get(0).get("output_datasource_id")).longValue();
-                String outTbl = String.valueOf(mRows.get(0).get("output_table"));
-                dynamicTableWriter.writeRecord(outDsId, outTbl, Map.of(
-                        "report_id", reportId,
-                        "plan_id", planId,
-                        "plan_name", planName,
-                        "total_score", totalScore,
-                        "total_rows", sumRows,
-                        "error_rows", sumErrors,
-                        "duration_ms", durationMs,
-                        "checked_at", Instant.now().toString()
-                ), true);
-            }
-        }
-
-        // 触发站内 + 外部多通道告警
-        if (!alerts.isEmpty()) {
-            String title = "数据质量预警: " + planName + " (评分 " + totalScore + ")";
-            String content = String.join("；", alerts);
-            messageService.send(createdBy, "QUALITY_ALERT", "WARN", title, content, "DQ_REPORT", reportId);
-            alertDispatcher.dispatchAlerts(alertChannelIds, title, content, Map.of(
-                    "reportId", reportId, "planId", planId, "planName", planName, "totalScore", totalScore, "errorRows", sumErrors));
-        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("reportId", reportId);

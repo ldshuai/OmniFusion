@@ -1,0 +1,134 @@
+services:
+  web:
+    image: omnifusion/web:local
+    build:
+      context: ../frontend-web
+      dockerfile: ../deploy/Web.Dockerfile
+    ports:
+      - "${LAN_IP:?}:${WEB_PORT:-18080}:80"
+    depends_on:
+      core-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","curl","-fsS","http://127.0.0.1/"]
+      interval: 12s
+      retries: 6
+  core-service:
+    image: omnifusion/core-service:local
+    build:
+      context: ..
+      dockerfile: deploy/Core.Dockerfile
+    ports:
+      - "${LAN_IP:?}:${CORE_PORT:-18081}:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: normal
+      SPRING_FLYWAY_BASELINE_VERSION: "0"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/datacollect
+      SPRING_DATASOURCE_USERNAME: datacollect
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: omniadmin
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
+      PYTHON_SERVICE_URL: http://python-service:8000
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DC_ES_USERNAME: elastic
+      DC_ES_PASSWORD: ${ELASTIC_PASSWORD:?}
+      FLINK_REST_URL: http://flink-jobmanager:8081
+      DC_INTERNAL_TOKEN: ${DC_INTERNAL_TOKEN:?}
+      DC_SM4_KEY: ${DC_SM4_KEY:?}
+      DC_JWT_SECRET: ${DC_JWT_SECRET:?}
+      DC_BOOTSTRAP_ADMIN_PASSWORD: ${DC_BOOTSTRAP_ADMIN_PASSWORD:?}
+      OMNI_AI_ENABLED: ${OMNI_AI_ENABLED:-false}
+      OMNI_AI_GATEWAY_URL: http://deerflow-gateway:8001
+      OMNI_AI_ALLOWED_MODEL: omnifusion
+      DC_AI_ALLOWED_MODELS: omnifusion
+      DC_AI_ASSISTANT_ID: data-governance
+      DC_AI_GATEWAY_AUTH_TOKEN: ${OMNI_AI_GATEWAY_AUTH_TOKEN:-}
+      DC_AI_GATEWAY_INTERNAL_TOKEN: ${DF_INTERNAL_TOKEN:-}
+      DC_AI_GATEWAY_OWNER_USER_ID: ${DF_OWNER_USER_ID:-}
+      OMNI_AI_SERVICE_SECRET: ${OMNI_AI_SERVICE_SECRET:?}
+      OMNI_AI_DISCOVERY_USER: ${OMNI_AI_DISCOVERY_USER:-admin}
+      OMNI_AI_DISCOVERY_TOKEN: ${OMNI_AI_DISCOVERY_TOKEN:?}
+    volumes:
+      - flink_artifacts:/opt/flink/usrlib:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      python-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","curl","-fsS","http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      retries: 12
+      start_period: 60s
+  python-service:
+    image: omnifusion/python-service:local
+    build: ../python-engine
+    ports:
+      - "${LAN_IP:?}:${PYTHON_PORT:-18000}:8000"
+    environment:
+      CORE_SERVICE_URL: http://core-service:8080
+      INTERNAL_TOKEN: ${DC_INTERNAL_TOKEN:?}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: omniadmin
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      retries: 6
+  postgres:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_USER: datacollect
+      POSTGRES_DB: datacollect
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    ports:
+      - "${LAN_IP:?}:${POSTGRES_PORT:-15432}:5432"
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","datacollect","-d","datacollect"]
+      interval: 8s
+      retries: 12
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: omniadmin
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+    ports:
+      - "${LAN_IP:?}:${MINIO_PORT:-19000}:9000"
+      - "${LAN_IP:?}:${MINIO_CONSOLE_PORT:-19001}:9001"
+    volumes: [objects:/data]
+    healthcheck:
+      test: ["CMD","bash","-c","exec 3<>/dev/tcp/127.0.0.1/9000"]
+      interval: 8s
+      retries: 10
+  kafka:
+    image: apache/kafka:4.0.2
+    ports:
+      - "${LAN_IP:?}:${KAFKA_PORT:-19092}:19092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,LAN://:19092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,LAN://${LAN_IP:?}:${KAFKA_PORT:-19092}
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,LAN:SASL_PLAINTEXT
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_LISTENER_NAME_LAN_PLAIN_SASL_JAAS_CONFIG: 'org.apache.kafka.common.security.plain.PlainLoginModule required user_omni="${KAFKA_PASSWORD:?}";'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes: [kafkadata:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD-SHELL","/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null"]
+      interval: 25s
+      start_period: 20s
+      retries: 6
+volumes:
+  pgdata: {}
+  objects: {}
+  kafkadata: {}
+  flink_artifacts: {}

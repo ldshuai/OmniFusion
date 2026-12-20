@@ -1,0 +1,5 @@
+**
+!backend-core/pom.xml
+!backend-core/docker-maven-settings.xml
+!backend-core/src/**
+!shared-spatial/src/**

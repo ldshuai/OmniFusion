@@ -1,0 +1,5 @@
+**
+!backend-core/docker-maven-settings.xml
+!flink-operators/pom.xml
+!flink-operators/src/**
+!shared-spatial/src/**

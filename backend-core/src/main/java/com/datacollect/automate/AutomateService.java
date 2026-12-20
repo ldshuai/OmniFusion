@@ -1,10 +1,9 @@
 package com.datacollect.automate;
 
 import com.datacollect.common.BusinessException;
-import com.datacollect.ontology.OntologyManageService;
-import com.datacollect.ontology.OntologyObjectChangedEvent;
-import com.datacollect.ontology.OntologyObjectService;
 import com.datacollect.scheduler.TaskSchedulerService;
+import com.datacollect.workspace.WorkspaceObjectChangedEvent;
+import com.datacollect.workspace.WorkspaceService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -24,33 +23,30 @@ public class AutomateService {
     private static final ThreadLocal<Integer> CASCADE_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     private final JdbcTemplate jdbc;
-    private final OntologyManageService manageService;
     private final TaskSchedulerService schedulerService;
     private final ObjectMapper objectMapper;
 
-    public AutomateService(JdbcTemplate jdbc, OntologyManageService manageService,
-                           TaskSchedulerService schedulerService, ObjectMapper objectMapper) {
+    public AutomateService(JdbcTemplate jdbc,
+                           TaskSchedulerService schedulerService,
+                           ObjectMapper objectMapper) {
         this.jdbc = jdbc;
-        this.manageService = manageService;
         this.schedulerService = schedulerService;
         this.objectMapper = objectMapper;
     }
 
-    public List<Map<String, Object>> listRules(Long ontologyId) {
+    public List<Map<String, Object>> listRules(Long workspaceId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT r.*, ot.display_name AS object_type_name, ot.api_name AS object_type_api, " +
-                "a.name AS action_name, f.name AS function_name, dep.name AS depends_on_name " +
+                "dep.name AS depends_on_name " +
                 "FROM automate_rule r " +
-                "LEFT JOIN ont_object_type ot ON r.object_type_id = ot.id " +
-                "LEFT JOIN ont_action_type a ON r.action_type_id = a.id " +
-                "LEFT JOIN ont_function f ON r.function_id = f.id " +
+                "LEFT JOIN ws_object_type ot ON r.ws_object_type_id = ot.id " +
                 "LEFT JOIN automate_rule dep ON r.depends_on_id = dep.id " +
-                "WHERE r.ontology_id = ? ORDER BY r.id DESC", ontologyId);
+                "WHERE r.workspace_id = ? ORDER BY r.id DESC", workspaceId);
         rows.forEach(this::hydrateRule);
         return rows;
     }
 
-    public Long saveRule(Long ontologyId, Map<String, Object> body, Long userId) {
+    public Long saveRule(Long workspaceId, Map<String, Object> body, Long userId) {
         Long id = parseLong(body.get("id"));
         String name = reqStr(body, "name");
         Long objectTypeId = parseLong(body.get("objectTypeId"));
@@ -59,8 +55,6 @@ public class AutomateService {
         String triggerCfg = toJson(body.getOrDefault("triggerCfg", Map.of()));
         String filterJson = toJson(body.getOrDefault("filter", Map.of()));
         String listenFields = toJson(body.getOrDefault("listenFields", List.of()));
-        Long actionTypeId = parseLong(body.get("actionTypeId"));
-        Long functionId = parseLong(body.get("functionId"));
         String actionParams = toJson(body.getOrDefault("actionParams", Map.of()));
         Long dependsOnId = parseLong(body.get("dependsOnId"));
         String scheduleExpr = strOr(body, "scheduleExpr", "");
@@ -68,17 +62,17 @@ public class AutomateService {
 
         if (id == null) {
             id = jdbc.queryForObject(
-                    "INSERT INTO automate_rule (ontology_id, name, object_type_id, monitor_mode, trigger_type, trigger_cfg, filter_json, listen_fields, action_type_id, function_id, action_params, depends_on_id, schedule_expr, enabled, created_by) " +
-                    "VALUES (?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), ?, ?, CAST(? AS JSONB), ?, ?, ?, ?) RETURNING id",
-                    Long.class, ontologyId, name, objectTypeId, monitorMode, triggerType, triggerCfg, filterJson,
-                    listenFields, actionTypeId, functionId, actionParams, dependsOnId, scheduleExpr, enabled, userId);
+                    "INSERT INTO automate_rule (workspace_id, name, ws_object_type_id, monitor_mode, trigger_type, trigger_cfg, filter_json, listen_fields, action_params, depends_on_id, schedule_expr, enabled, created_by) " +
+                    "VALUES (?, ?, ?, ?, ?, CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), CAST(? AS JSONB), ?, ?, ?, ?) RETURNING id",
+                    Long.class, workspaceId, name, objectTypeId, monitorMode, triggerType, triggerCfg, filterJson,
+                    listenFields, actionParams, dependsOnId, scheduleExpr, enabled, userId);
         } else {
             jdbc.update(
-                    "UPDATE automate_rule SET name=?, object_type_id=?, monitor_mode=?, trigger_type=?, trigger_cfg=CAST(? AS JSONB), " +
-                    "filter_json=CAST(? AS JSONB), listen_fields=CAST(? AS JSONB), action_type_id=?, function_id=?, action_params=CAST(? AS JSONB), " +
-                    "depends_on_id=?, schedule_expr=?, enabled=? WHERE id=? AND ontology_id=?",
+                    "UPDATE automate_rule SET name=?, ws_object_type_id=?, monitor_mode=?, trigger_type=?, trigger_cfg=CAST(? AS JSONB), " +
+                    "filter_json=CAST(? AS JSONB), listen_fields=CAST(? AS JSONB), action_params=CAST(? AS JSONB), " +
+                    "depends_on_id=?, schedule_expr=?, enabled=? WHERE id=? AND workspace_id=?",
                     name, objectTypeId, monitorMode, triggerType, triggerCfg, filterJson, listenFields,
-                    actionTypeId, functionId, actionParams, dependsOnId, scheduleExpr, enabled, id, ontologyId);
+                    actionParams, dependsOnId, scheduleExpr, enabled, id, workspaceId);
         }
 
         if ("SCHEDULED".equals(monitorMode)) {
@@ -105,12 +99,12 @@ public class AutomateService {
         jdbc.update("DELETE FROM automate_rule WHERE id = ?", ruleId);
     }
 
-    public List<Map<String, Object>> listRunLogs(Long ontologyId, Long ruleId) {
+    public List<Map<String, Object>> listRunLogs(Long workspaceId, Long ruleId) {
         StringBuilder sql = new StringBuilder(
                 "SELECT l.*, r.name AS rule_name, r.trigger_type, r.monitor_mode " +
-                "FROM automate_run_log l JOIN automate_rule r ON l.rule_id = r.id WHERE r.ontology_id = ? ");
+                "FROM automate_run_log l JOIN automate_rule r ON l.rule_id = r.id WHERE r.workspace_id = ? ");
         List<Object> params = new ArrayList<>();
-        params.add(ontologyId);
+        params.add(workspaceId);
         if (ruleId != null) {
             sql.append(" AND l.rule_id = ? ");
             params.add(ruleId);
@@ -124,9 +118,8 @@ public class AutomateService {
         return rows;
     }
 
-    // ==================== 实时事件感知监听 ====================
     @EventListener
-    public void onObjectChanged(OntologyObjectChangedEvent event) {
+    public void onObjectChanged(WorkspaceObjectChangedEvent event) {
         int depth = CASCADE_DEPTH.get();
         if (depth >= 3) {
             log.warn("自动化级联深度达到上限(3)，跳过进一步触发 pk={}", event.pkValue());
@@ -135,8 +128,8 @@ public class AutomateService {
         try {
             CASCADE_DEPTH.set(depth + 1);
             List<Map<String, Object>> rules = jdbc.queryForList(
-                    "SELECT * FROM automate_rule WHERE ontology_id = ? AND object_type_id = ? AND enabled = true AND monitor_mode = 'REALTIME' AND trigger_type <> 'DEPENDENCY'",
-                    event.ontologyId(), event.objectTypeId());
+                    "SELECT * FROM automate_rule WHERE workspace_id = ? AND ws_object_type_id = ? AND enabled = true AND monitor_mode = 'REALTIME' AND trigger_type <> 'DEPENDENCY'",
+                    event.workspaceId(), event.objectTypeId());
             for (Map<String, Object> rule : rules) {
                 evaluateAndExecute(rule, event.changeType(), event.pkValue(), event.beforeProps(), event.afterProps(), event.tags());
             }
@@ -147,23 +140,21 @@ public class AutomateService {
         }
     }
 
-    // ==================== 定时扫描模式 ====================
     public Map<String, Object> runScheduledRule(Long ruleId) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM automate_rule WHERE id = ?", ruleId);
         if (rows.isEmpty()) throw new BusinessException(404, "监控规则不存在: " + ruleId);
         Map<String, Object> rule = rows.get(0);
-        Long ontId = ((Number) rule.get("ontology_id")).longValue();
-        Long otId = parseLong(rule.get("object_type_id"));
+        Long wsId = ((Number) rule.get("workspace_id")).longValue();
+        Long otId = parseLong(rule.get("ws_object_type_id"));
 
         int triggered = 0;
         if (otId == null) {
-            // 纯时间触发，无对象扫描
             executeRuleAction(rule, "TIME", "SCHEDULED", Map.of(), Map.of());
             triggered = 1;
         } else {
             List<Map<String, Object>> objs = jdbc.queryForList(
-                    "SELECT pk_value, props_json, tags_json FROM ont_object_instance WHERE ontology_id = ? AND object_type_id = ? LIMIT 200",
-                    ontId, otId);
+                    "SELECT pk_value, props_json, tags_json FROM ws_object_instance WHERE workspace_id = ? AND object_type_id = ? LIMIT 200",
+                    wsId, otId);
             for (Map<String, Object> o : objs) {
                 String pk = String.valueOf(o.get("pk_value"));
                 Map<String, Object> props = parseMap(o.get("props_json"));
@@ -176,8 +167,6 @@ public class AutomateService {
         return Map.of("ruleId", ruleId, "triggered", triggered);
     }
 
-    // ==================== 手动模拟测试 ====================
-    @SuppressWarnings("unchecked")
     public Map<String, Object> simulateRule(Long ruleId, Map<String, Object> body) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM automate_rule WHERE id = ?", ruleId);
         if (rows.isEmpty()) throw new BusinessException(404, "监控规则不存在: " + ruleId);
@@ -189,24 +178,47 @@ public class AutomateService {
         Map<String, Object> after = body.get("after") instanceof Map<?, ?> m ? castMap(m) : Map.of();
         List<String> tags = body.get("tags") instanceof List<?> l ? l.stream().map(Object::toString).toList() : List.of();
 
-        boolean matched = evaluateAndExecute(rule, changeType, pk, before, after, tags);
-        return Map.of("ruleId", ruleId, "matched", matched, "pkValue", pk);
+        // 模拟仅做条件评估与动作参数预览，严禁写入 automate_run_log 或触发级联规则
+        boolean matched = evaluateRuleConditions(rule, changeType, pk, before, after, tags);
+        Map<String, Object> previewParams = Map.of();
+        if (matched) {
+            Map<String, Object> ctx = new LinkedHashMap<>();
+            ctx.put("pk", pk);
+            ctx.put("changeType", changeType);
+            ctx.put("before", before);
+            ctx.put("after", after);
+            previewParams = renderParams(parseMap(rule.get("action_params")), ctx);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ruleId", ruleId);
+        result.put("matched", matched);
+        result.put("committed", false);
+        result.put("pkValue", pk);
+        result.put("previewParams", previewParams);
+        return result;
     }
 
     private boolean evaluateAndExecute(Map<String, Object> rule, String changeType, String pkValue,
                                        Map<String, Object> before, Map<String, Object> after, List<String> tags) {
+        if (!evaluateRuleConditions(rule, changeType, pkValue, before, after, tags)) {
+            return false;
+        }
+        executeRuleAction(rule, changeType, pkValue, before, after);
+        return true;
+    }
+
+    private boolean evaluateRuleConditions(Map<String, Object> rule, String changeType, String pkValue,
+                                           Map<String, Object> before, Map<String, Object> after, List<String> tags) {
         String triggerType = String.valueOf(rule.get("trigger_type")).toUpperCase();
         Map<String, Object> cfg = parseMap(rule.get("trigger_cfg"));
         Map<String, Object> filter = parseMap(rule.get("filter_json"));
         List<String> listenFields = parseStringList(rule.get("listen_fields"));
 
-        // 1. 监听属性范围校验（仅针对 UPDATED 事件）
         if ("UPDATED".equals(changeType) && !listenFields.isEmpty()) {
             boolean anyChanged = listenFields.stream().anyMatch(f -> !Objects.equals(before.get(f), after.get(f)));
             if (!anyChanged) return false;
         }
 
-        // 2. 8 类触发条件校验
         boolean hit = switch (triggerType) {
             case "TIME" -> "TIME".equals(changeType) || "SCHEDULED".equals(changeType);
             case "OBJECT_ADDED" -> "CREATED".equals(changeType);
@@ -220,14 +232,7 @@ public class AutomateService {
         };
         if (!hit) return false;
 
-        // 3. 多层嵌套条件过滤
-        if (!filter.isEmpty() && !evaluateNestedFilter(filter, after.isEmpty() ? before : after)) {
-            return false;
-        }
-
-        // 4. 执行自动化动作或函数（透传 before / after）
-        executeRuleAction(rule, changeType, pkValue, before, after);
-        return true;
+        return filter.isEmpty() || evaluateNestedFilter(filter, after.isEmpty() ? before : after);
     }
 
     private boolean checkMetricChange(Map<String, Object> cfg, Map<String, Object> before, Map<String, Object> after) {
@@ -245,7 +250,7 @@ public class AutomateService {
         String op = String.valueOf(cfg.getOrDefault("op", ">=")).toLowerCase();
         Object threshold = cfg.get("threshold");
         if (field.isBlank() || threshold == null) return false;
-        return OntologyObjectService.matchesCondition(after.get(field), op, threshold);
+        return WorkspaceService.matchesCondition(after.get(field), op, threshold);
     }
 
     private boolean checkInObjectSet(Map<String, Object> cfg, String pkValue, List<String> tags, Map<String, Object> after) {
@@ -276,14 +281,12 @@ public class AutomateService {
         if (!node.containsKey("field")) return true;
         String field = String.valueOf(node.get("field"));
         String op = String.valueOf(node.getOrDefault("op", "eq")).toLowerCase();
-        return OntologyObjectService.matchesCondition(props.get(field), op, node.get("value"));
+        return WorkspaceService.matchesCondition(props.get(field), op, node.get("value"));
     }
 
     private void executeRuleAction(Map<String, Object> rule, String triggerEvent, String pkValue,
                                    Map<String, Object> before, Map<String, Object> after) {
         Long ruleId = ((Number) rule.get("id")).longValue();
-        Long actionTypeId = parseLong(rule.get("action_type_id"));
-        Long functionId = parseLong(rule.get("function_id"));
         Map<String, Object> rawParams = parseMap(rule.get("action_params"));
 
         Map<String, Object> ctx = new LinkedHashMap<>();
@@ -294,21 +297,7 @@ public class AutomateService {
 
         Map<String, Object> resolvedParams = renderParams(rawParams, ctx);
         String status = "SUCCESS";
-        String resultText;
-        try {
-            if (actionTypeId != null) {
-                Map<String, Object> res = manageService.executeAction(actionTypeId, resolvedParams);
-                resultText = toJson(res);
-            } else if (functionId != null) {
-                Map<String, Object> res = manageService.executeFunction(functionId, resolvedParams);
-                resultText = toJson(res);
-            } else {
-                resultText = "已感知并记录事件，参数快照: " + toJson(resolvedParams);
-            }
-        } catch (Exception e) {
-            status = "FAILED";
-            resultText = e.getMessage();
-        }
+        String resultText = "已感知并记录事件，参数快照: " + toJson(resolvedParams);
 
         jdbc.update(
                 "INSERT INTO automate_run_log (rule_id, trigger_event, object_pk, before_json, after_json, status, result_text, executed_at) " +
@@ -316,13 +305,10 @@ public class AutomateService {
                 ruleId, triggerEvent, pkValue, toJson(before == null ? Map.of() : before),
                 toJson(after == null ? Map.of() : after), status, resultText);
 
-        // 级联触发依赖当前规则的下游 DEPENDENCY 规则
-        if ("SUCCESS".equals(status)) {
-            List<Map<String, Object>> deps = jdbc.queryForList(
-                    "SELECT * FROM automate_rule WHERE depends_on_id = ? AND enabled = true", ruleId);
-            for (Map<String, Object> dep : deps) {
-                evaluateAndExecute(dep, "DEPENDENCY", pkValue, before, after, List.of());
-            }
+        List<Map<String, Object>> deps = jdbc.queryForList(
+                "SELECT * FROM automate_rule WHERE depends_on_id = ? AND enabled = true", ruleId);
+        for (Map<String, Object> dep : deps) {
+            evaluateAndExecute(dep, "DEPENDENCY", pkValue, before, after, List.of());
         }
     }
 

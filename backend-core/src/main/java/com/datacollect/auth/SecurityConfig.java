@@ -6,6 +6,7 @@ import org.springframework.context.annotation.Profile;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -28,7 +29,22 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
+    /**
+     * P03 独立安全链：/mcp/governance 不依赖浏览器的匿名工作区身份，由 ToolGuard 强制验签。
+     */
     @Bean
+    @Order(1)
+    public SecurityFilterChain mcpGovernanceFilterChain(HttpSecurity http) throws Exception {
+        return http
+                .securityMatcher("/mcp/governance/**")
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+                .build();
+    }
+
+    @Bean
+    @Order(2)
     @Profile("shared-workspace")
     public SecurityFilterChain workspaceFilterChain(HttpSecurity http) throws Exception {
         AuthPrincipal workspace = new AuthPrincipal(-1L, "shared-workspace", List.of("ADMIN", "WORKSPACE"), List.of());
@@ -43,6 +59,7 @@ public class SecurityConfig {
     }
 
     @Bean
+    @Order(2)
     @Profile("!shared-workspace")
     public SecurityFilterChain filterChain(HttpSecurity http, JwtAuthFilter jwtAuthFilter, ObjectMapper objectMapper) throws Exception {
         return http

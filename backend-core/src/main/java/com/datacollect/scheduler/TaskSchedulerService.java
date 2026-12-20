@@ -145,41 +145,12 @@ public class TaskSchedulerService {
 
     public void scheduleMappingJob(Long mappingId, String scheduleType, String scheduleExpr, boolean enabled) {
         JobKey jobKey = JobKey.jobKey("ont-map-" + mappingId, "ONTOLOGY_MAPPING");
-        TriggerKey triggerKey = TriggerKey.triggerKey("ont-map-trig-" + mappingId, "ONTOLOGY_MAPPING");
         try {
             if (scheduler.checkExists(jobKey)) {
                 scheduler.deleteJob(jobKey);
             }
-            if (!enabled || scheduleType == null || "MANUAL".equalsIgnoreCase(scheduleType)) {
-                return;
-            }
-            JobDetail job = JobBuilder.newJob(com.datacollect.ontology.OntologyMappingQuartzJob.class)
-                    .withIdentity(jobKey)
-                    .usingJobData("mappingId", mappingId)
-                    .build();
-            Trigger trigger = switch (scheduleType.toUpperCase()) {
-                case "ONCE" -> TriggerBuilder.newTrigger()
-                        .withIdentity(triggerKey)
-                        .startAt(Date.from(Instant.parse(scheduleExpr)))
-                        .withSchedule(SimpleScheduleBuilder.simpleSchedule().withRepeatCount(0))
-                        .build();
-                case "INTERVAL" -> TriggerBuilder.newTrigger()
-                        .withIdentity(triggerKey)
-                        .startNow()
-                        .withSchedule(SimpleScheduleBuilder.simpleSchedule()
-                                .withIntervalInSeconds(Math.max(10, Integer.parseInt(scheduleExpr.trim()))).repeatForever())
-                        .build();
-                case "CRON" -> TriggerBuilder.newTrigger()
-                        .withIdentity(triggerKey)
-                        .withSchedule(CronScheduleBuilder.cronSchedule(scheduleExpr.trim()))
-                        .build();
-                default -> throw new BusinessException("不支持的调度策略: " + scheduleType);
-            };
-            scheduler.scheduleJob(job, trigger);
-        } catch (BusinessException e) {
-            throw e;
         } catch (Exception e) {
-            throw new BusinessException("配置本体映射调度失败: " + e.getMessage());
+            throw new BusinessException("清理历史映射调度失败: " + e.getMessage());
         }
     }
 

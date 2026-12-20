@@ -1,6 +1,7 @@
 package com.datacollect.ai;
 
 import com.datacollect.common.Result;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -11,11 +12,11 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * 内部受限 AI 工具入口（仅 DeerFlow Gateway 内网调用）。
- * 独立校验短期服务凭据、请求作用域、工具白名单和对象授权，不信任共享工作区匿名 ADMIN。
+ * 内部受限 AI 工具入口（历史遗留通道，P03 起默认关闭，统一由 /mcp/governance 提供）。
  */
 @RestController
 @RequestMapping("/internal/ai/tools")
+@ConditionalOnProperty(name = "dc.ai.legacy-internal-tools-enabled", havingValue = "true", matchIfMissing = false)
 public class AiInternalToolController {
 
     public record ToolContext(String kind, String ref) {}

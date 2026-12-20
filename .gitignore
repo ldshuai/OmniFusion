@@ -2,6 +2,7 @@
 .idea/
 *.iml
 .vscode/
+.codegraph/
 .DS_Store
 Thumbs.db
 
@@ -34,4 +35,10 @@ venv/
 
 # 运行日志与本地部署包
 *.log
-/deploy/
+/deploy/runtime/
+/deploy/.env*
+!/deploy/.env.example
+/deploy/**/__pycache__/
+/deploy/**/*.local.*
+/deploy/**/*.pem
+/deploy/**/*.key

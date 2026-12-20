@@ -18,8 +18,17 @@ public class AiProperties {
     private boolean enabled = false;
     private String gatewayUrl = "http://deerflow-gateway:8001";
     private String serviceSecret = "";
+    private String discoveryToken = "";
+    private String mcpAudience = "omni-governance-mcp";
     private long tokenTtlSeconds = 120;
     private String allowedModel = "omnifusion";
+    private List<String> allowedModels = new ArrayList<>(List.of("omnifusion"));
+    private String assistantId = "data-governance";
+    private String gatewayAuthToken = "";
+    private String gatewayAuthHeader = "Authorization";
+    private String gatewayInternalToken = "";
+    private String gatewayOwnerUserId = "";
+    private String mcpEndpointPath = "/mcp/governance";
     private List<String> allowedTools = new ArrayList<>(List.of(
             "etl.catalog", "ops.failureSummary", "ops.instance",
             "quality.compare", "quality.suggest",
@@ -61,6 +70,22 @@ public class AiProperties {
 
     public void setServiceSecret(String serviceSecret) {
         this.serviceSecret = serviceSecret;
+    }
+
+    public String getDiscoveryToken() {
+        return discoveryToken;
+    }
+
+    public void setDiscoveryToken(String discoveryToken) {
+        this.discoveryToken = discoveryToken;
+    }
+
+    public String getMcpAudience() {
+        return mcpAudience == null || mcpAudience.isBlank() ? "omni-governance-mcp" : mcpAudience.trim();
+    }
+
+    public void setMcpAudience(String mcpAudience) {
+        this.mcpAudience = mcpAudience;
     }
 
     public long getTokenTtlSeconds() {
@@ -173,5 +198,69 @@ public class AiProperties {
 
     public void setEtlDraftEnabled(boolean etlDraftEnabled) {
         this.etlDraftEnabled = etlDraftEnabled;
+    }
+
+    public List<String> getAllowedModels() {
+        if (allowedModels == null || allowedModels.isEmpty()) {
+            return List.of(allowedModel);
+        }
+        return allowedModels;
+    }
+
+    public void setAllowedModels(List<String> allowedModels) {
+        this.allowedModels = allowedModels == null ? new ArrayList<>() : new ArrayList<>(allowedModels);
+    }
+
+    public String getAssistantId() {
+        return assistantId == null || assistantId.isBlank() ? "data-governance" : assistantId.trim();
+    }
+
+    public void setAssistantId(String assistantId) {
+        this.assistantId = assistantId;
+    }
+
+    public String getGatewayAuthToken() {
+        return gatewayAuthToken;
+    }
+
+    public void setGatewayAuthToken(String gatewayAuthToken) {
+        this.gatewayAuthToken = gatewayAuthToken;
+    }
+
+    public String getGatewayAuthHeader() {
+        return gatewayAuthHeader == null || gatewayAuthHeader.isBlank() ? "Authorization" : gatewayAuthHeader.trim();
+    }
+
+    public void setGatewayAuthHeader(String gatewayAuthHeader) {
+        this.gatewayAuthHeader = gatewayAuthHeader;
+    }
+
+    public String getGatewayInternalToken() {
+        return gatewayInternalToken;
+    }
+
+    public void setGatewayInternalToken(String gatewayInternalToken) {
+        this.gatewayInternalToken = gatewayInternalToken;
+    }
+
+    public String getGatewayOwnerUserId() {
+        return gatewayOwnerUserId;
+    }
+
+    public void setGatewayOwnerUserId(String gatewayOwnerUserId) {
+        this.gatewayOwnerUserId = gatewayOwnerUserId;
+    }
+
+    public String getMcpEndpointPath() {
+        return mcpEndpointPath == null || mcpEndpointPath.isBlank() ? "/mcp/governance" : mcpEndpointPath.trim();
+    }
+
+    public void setMcpEndpointPath(String mcpEndpointPath) {
+        this.mcpEndpointPath = mcpEndpointPath;
+    }
+
+    public boolean isModelAllowed(String modelId) {
+        if (modelId == null || modelId.isBlank()) return false;
+        return getAllowedModels().stream().anyMatch(m -> m.equals(modelId.trim()));
     }
 }

@@ -844,6 +844,7 @@ import {
   syncEtlCanvasState,
   undoLastEtlAiApplyOnCanvas
 } from '../stores/aiAssistant'
+import { notifyPageRevision, registerPageAdapter, unregisterPageAdapter, type RouteKey } from '../assistant/PageRegistry'
 import { ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow, MarkerType, Position, type Node, type Edge, type Connection } from '@vue-flow/core'
@@ -2515,6 +2516,8 @@ const normalizeRealtimeOperatorGroups = (rawGroups: any[]): any[] => {
   return [...groups, ...extras.values()]
 }
 
+let canvasDisposed = false
+let mountedCanvasRoute: RouteKey | undefined
 onMounted(async () => {
   window.addEventListener('keydown', onKeyDown)
 
@@ -2569,6 +2572,115 @@ onMounted(async () => {
   }
   dirty.value = false
   pushAiCanvasSync()
+  if (canvasDisposed) return
+  const mountCanvasAdapter = () => {
+    const canvasRouteKey: RouteKey = mode.value === 'realtime' ? 'realtime.canvas' : mode.value === 'spider' ? 'spider.canvas' : 'etl.canvas'
+    mountedCanvasRoute = canvasRouteKey
+    void registerPageAdapter({
+      routeKey: canvasRouteKey,
+      targetRef: `${mode.value}:${taskId.value}`,
+      revision: Math.max(1, aiCanvasRevision.value),
+      priority: 'view',
+      capabilities: ['get_context', 'get_selection', 'get_canvas_state', 'get_form_state', 'focus_node', 'highlight', 'apply_draft', 'open_dialog', 'show_result'],
+      getContext: () => ({
+        mode: mode.value,
+        id: taskId.value,
+        name: taskName.value,
+        engineMode: engineMode.value,
+        nodeCount: vfNodes.value.length,
+        edgeCount: vfEdges.value.length,
+        dirty: dirty.value,
+        revision: Math.max(1, aiCanvasRevision.value),
+        selectedNodeId: selectedNodeId.value || null
+      }),
+      onCommand: async (action, args) => {
+        if (action === 'get_selection') {
+          const node = selectedNodeId.value ? vfNodes.value.find(n => n.id === selectedNodeId.value) : null
+          return {
+            selection: node ? [{ id: node.id, label: node.data?.label, operatorKey: node.data?.operatorKey || node.data?.type }] : []
+          }
+        }
+        if (action === 'get_canvas_state') {
+          const revision = aiCanvasRevision.value
+          const snapshot: any = mode.value === 'etl'
+            ? await http.post('/ai/v2/canvas-snapshots', serializeGraph())
+            : null
+          if (revision !== aiCanvasRevision.value) return { status: 'stale' }
+          return {
+            ...(snapshot ? { dagRef: snapshot.dagRef } : {}),
+            nodes: vfNodes.value.slice(0, 60).map(n => ({ id: n.id, params: n.id === selectedNodeId.value ? n.data?.params : undefined, label: n.data?.label, operatorKey: n.data?.operatorKey || n.data?.type })),
+            edges: vfEdges.value.slice(0, 100).map(e => ({ source: e.source, target: e.target })),
+            dirty: dirty.value
+          }
+        }
+        if (action === 'get_form_state') {
+          const node = selectedNodeId.value ? vfNodes.value.find(n => n.id === selectedNodeId.value) : null
+          return {
+            form: {
+              name: taskName.value,
+              description: taskDesc.value,
+              engineMode: engineMode.value,
+              selectedNodeId: selectedNodeId.value || null,
+              selectedNodeConfig: node?.data?.params || {}
+            }
+          }
+        }
+        if (action === 'focus_node' || action === 'highlight') {
+          const nid = String(args?.nodeId || args?.targetId || String(args?.targetRef || '').replace(/^node:/, ''))
+          const exists = vfNodes.value.find(n => n.id === nid)
+          if (!exists) return { status: 'failed', message: `未找到节点: ${nid}` }
+          selectedNodeId.value = nid
+          void fitView({ nodes: [nid], duration: 240, padding: 0.4, maxZoom: 1.0 })
+          return { selection: [nid] }
+        }
+        if (action === 'apply_draft') {
+          const beforeSnapshot = JSON.parse(JSON.stringify(serializeGraph()))
+          const beforeDirty = dirty.value
+          const beforeSelectedNodeId = selectedNodeId.value
+          const draftPayload = args?.draftPayload || args?.draft || {}
+          if (draftPayload.name) taskName.value = String(draftPayload.name)
+          if (draftPayload.description !== undefined) taskDesc.value = String(draftPayload.description)
+          if (draftPayload.engineMode) engineMode.value = String(draftPayload.engineMode) as any
+          if (Array.isArray(draftPayload.nodes) && Array.isArray(draftPayload.edges)) {
+            renderGraph({ nodes: draftPayload.nodes, edges: draftPayload.edges })
+          }
+          dirty.value = true
+          aiCanvasRevision.value++
+          if (mode.value === 'etl' && Array.isArray(draftPayload.nodes) && Array.isArray(draftPayload.edges)) {
+            pushAiCanvasSync()
+            aiStore.etlCanvas.lastUndoUnit = {
+              undoId: String(args.draftRef), canvasId: currentCanvasId(), appliedRevision: aiCanvasRevision.value,
+              beforeSnapshot, beforeDirty, beforeSelectedNodeId
+            }
+          }
+          void notifyPageRevision(aiCanvasRevision.value, `${mode.value}:${taskId.value}`)
+          return { applied: true, persisted: false, revision: aiCanvasRevision.value }
+        }
+        if (action === 'open_dialog' && args?.panel === 'schedule' && mode.value !== 'realtime') {
+          scheduleOpen.value = true
+          return { shown: true, panel: 'schedule' }
+        }
+        if (action === 'show_result') {
+          const match = /^task:(\d+)$/.exec(String(args?.resultRef || ''))
+          if (match && mode.value !== 'realtime') {
+            await loadInstances()
+            const id = Number(match[1])
+            if (!instances.value.some((row: any) => Number(row.id) === id)) return { status: 'stale' }
+            await viewInstanceLogs(id)
+            return { shown: true, instanceId: id }
+          }
+        }
+        return { status: 'unsupported' }
+      }
+    })
+  }
+  mountCanvasAdapter()
+  watch(aiCanvasRevision, (rev) => {
+    void notifyPageRevision(Math.max(1, rev), `${mode.value}:${taskId.value}`)
+  })
+  watch([() => mode.value, () => taskId.value], () => {
+    mountCanvasAdapter()
+  })
   window.addEventListener('omni:ai-open-instance-logs', onCanvasAiOpenInstanceLogs)
   window.addEventListener('omni:ai-query-etl-snapshot', onQueryEtlSnapshot)
   window.addEventListener('omni:ai-apply-etl-draft', onApplyEtlDraft)
@@ -2580,6 +2692,8 @@ onUnmounted(() => {
   window.removeEventListener('omni:ai-query-etl-snapshot', onQueryEtlSnapshot)
   window.removeEventListener('omni:ai-apply-etl-draft', onApplyEtlDraft)
   window.removeEventListener('omni:ai-undo-etl-draft', onUndoEtlDraft)
+  canvasDisposed = true
+  if (mountedCanvasRoute) void unregisterPageAdapter(mountedCanvasRoute)
   syncEtlCanvasState({ active: false, mode: '', canvasId: '', revision: 0, dirty: false })
   if (pollTimer) clearInterval(pollTimer)
   if (noticeTimer) clearTimeout(noticeTimer)

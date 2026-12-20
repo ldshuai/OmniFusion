@@ -134,14 +134,14 @@
 
           <div class="ds-main">
             <div class="panel-hd" style="margin-bottom:10px">
-              <span>多源数据集列表（支持 PostgreSQL / MySQL / Trino / 达梦 / 动态本体）</span>
+              <span>多源数据集列表（支持 PostgreSQL / MySQL / Trino / 达梦 / 业务工作空间）</span>
               <a-button type="primary" size="small" @click="openDatasetModal(null)">+ 创建数据集</a-button>
             </div>
             <a-table :dataSource="datasets" :columns="dsCols" rowKey="id" size="small" :pagination="{ pageSize: 10 }">
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'kind'">
-                  <a-tag :color="record.source_kind === 'ONTOLOGY' ? 'purple' : 'blue'">
-                    {{ record.source_kind === 'ONTOLOGY' ? '动态本体' : (record.ds_type || '数据源') }}
+                  <a-tag :color="record.source_kind === 'WORKSPACE' || record.source_kind === 'ONTOLOGY' ? 'purple' : 'blue'">
+                    {{ record.source_kind === 'WORKSPACE' || record.source_kind === 'ONTOLOGY' ? '业务工作空间' : (record.ds_type || '数据源') }}
                   </a-tag>
                 </template>
                 <template v-if="column.key === 'action'">
@@ -257,7 +257,7 @@
         <a-form-item label="来源类型">
           <a-radio-group v-model:value="dsForm.sourceKind">
             <a-radio value="DATASOURCE">多源数据库 (PG/MySQL/Trino/达梦等)</a-radio>
-            <a-radio value="ONTOLOGY">动态本体对象集</a-radio>
+            <a-radio value="WORKSPACE">业务工作空间对象集</a-radio>
           </a-radio-group>
         </a-form-item>
         <template v-if="dsForm.sourceKind === 'DATASOURCE'">
@@ -273,7 +273,7 @@
           </a-form-item>
         </template>
         <template v-else>
-          <a-form-item label="选择本体空间">
+          <a-form-item label="选择工作空间">
             <a-select v-model:value="dsForm.ontologyId" @change="onOntPick">
               <a-select-option v-for="o in ontologies" :key="o.id" :value="o.id">{{ o.name }}</a-select-option>
             </a-select>
@@ -314,6 +314,7 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'v
 import { message } from 'ant-design-vue'
 import * as echarts from 'echarts'
 import http from '../api/http'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 const CHART_TYPES = [
   { value: 'kpi', label: '指标卡' },
@@ -414,7 +415,7 @@ async function init() {
   const [fRes, dsRes, ontRes, srcRes, dashRes] = await Promise.all([
     http.get('/bi/folders'),
     http.get('/bi/datasets'),
-    http.get('/ontology/ontologies'),
+    http.get('/workspaces'),
     http.get('/datasources', { params: { category: 'DB' } }),
     http.get('/bi/dashboards')
   ])
@@ -698,12 +699,16 @@ async function onDsPick() {
 
 async function onOntPick() {
   if (!dsForm.ontologyId) return
-  const res = await http.get(`/ontology/ontologies/${dsForm.ontologyId}/model`)
+  const res = await http.get(`/workspaces/${dsForm.ontologyId}/model`)
   ontObjectTypes.value = res?.objectTypes || []
 }
 
 async function saveDataset() {
-  await http.post('/bi/datasets', dsForm)
+  await http.post('/bi/datasets', {
+    ...dsForm,
+    workspaceId: dsForm.ontologyId,
+    wsObjectTypeId: dsForm.objectTypeId
+  })
   dsModalVisible.value = false
   message.success('数据集已创建')
   await loadDatasets()
@@ -745,6 +750,40 @@ async function previewDataset(r: any) {
   previewData.rows = res?.rows || []
   previewVisible.value = true
 }
+
+const biPageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'bi.dashboard',
+  targetRef: () => activeDashId.value ? `bi:${activeDashId.value}` : `bi:${mainTab.value}`,
+  revision: () => biPageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'open_dialog', 'highlight', 'show_result'],
+  getContext: () => ({
+    mainTab: mainTab.value,
+    activeDashId: activeDashId.value,
+    activeDashName: activeDashName.value,
+    widgetCount: widgets.value.length,
+    datasetCount: allDatasets.value.length,
+    globalFilter: { ...globalFilter }
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'get_selection') {
+      return { selection: activeDashId.value ? [{ id: activeDashId.value, name: activeDashName.value }] : [] }
+    }
+    if (action === 'open_dialog' || action === 'highlight') {
+      const tab = String(args?.panel || args?.targetRef || args?.tab || '').replace(/^tab:/, '')
+      if (['dashboard', 'datasets'].includes(tab)) {
+        mainTab.value = tab
+        biPageRevision.value++
+        return { mainTab: mainTab.value }
+      }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
+})
 
 onMounted(init)
 onBeforeUnmount(() => { chartInsts.forEach(c => c.dispose()); chartInsts.clear() })

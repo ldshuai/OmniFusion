@@ -4,9 +4,9 @@
       "capability": {
         "id": "omni_platform"
       },
-      "enabled": true,
+      "enabled": false,
       "type": "http",
-      "url": "http://python-service:8000/internal/ai/mcp/platform",
+      "url": "http://core-service:8080/mcp/governance",
       "tool_name_prefix": true,
       "headers_from_context": {
         "enabled": true,

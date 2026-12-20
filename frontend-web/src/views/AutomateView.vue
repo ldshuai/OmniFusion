@@ -226,6 +226,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { message } from 'ant-design-vue'
 import http from '../api/http'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 const ontologies = ref<any[]>([])
 const currentOntId = ref<number>()
@@ -297,7 +298,7 @@ const logCols = [
 ]
 
 async function init() {
-  const res = await http.get('/ontology/ontologies')
+  const res = await http.get('/workspaces')
   ontologies.value = res || []
   if (ontologies.value.length > 0) {
     currentOntId.value = ontologies.value[0].id
@@ -308,10 +309,10 @@ async function init() {
 async function loadAll() {
   if (!currentOntId.value) return
   const [modelRes, actRes, fnRes, ruleRes] = await Promise.all([
-    http.get(`/ontology/ontologies/${currentOntId.value}/model`),
-    http.get(`/ontology/manage/${currentOntId.value}/actions`),
-    http.get(`/ontology/manage/${currentOntId.value}/functions`),
-    http.get('/automate/rules', { params: { ontologyId: currentOntId.value } })
+    http.get(`/workspaces/${currentOntId.value}/model`),
+    Promise.resolve([]),
+    Promise.resolve([]),
+    http.get('/automate/rules', { params: { workspaceId: currentOntId.value } })
   ])
   objectTypes.value = modelRes?.objectTypes || []
   actions.value = actRes || []
@@ -322,7 +323,7 @@ async function loadAll() {
 
 async function loadLogs() {
   if (!currentOntId.value) return
-  const res = await http.get('/automate/logs', { params: { ontologyId: currentOntId.value, ruleId: logRuleId.value } })
+  const res = await http.get('/automate/logs', { params: { workspaceId: currentOntId.value, ruleId: logRuleId.value } })
   logs.value = res || []
 }
 
@@ -380,7 +381,7 @@ async function saveRule() {
     dependsOnId: ruleForm.dependsOnId,
     scheduleExpr: ruleForm.scheduleExpr,
     enabled: ruleForm.enabled
-  }, { params: { ontologyId: currentOntId.value } })
+  }, { params: { workspaceId: currentOntId.value } })
   message.success('自动化监控规则已保存')
   ruleModalVisible.value = false
   await loadAll()
@@ -430,6 +431,50 @@ function openDiffModal(record: any) {
   diffRecord.value = record
   diffVisible.value = true
 }
+
+const automatePageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'automation.rules',
+  targetRef: () => currentOntId.value ? `ws:${currentOntId.value}` : 'automation.rules',
+  revision: () => automatePageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'get_form_state', 'open_dialog', 'highlight', 'show_result'],
+  getContext: () => ({
+    workspaceId: currentOntId.value || null,
+    activeTab: activeTab.value,
+    ruleCount: rules.value.length,
+    realtimeCount: realtimeCount.value,
+    scheduledCount: scheduledCount.value,
+    logCount: logs.value.length
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'get_selection') {
+      return { selection: ruleModalVisible.value && ruleForm.id ? [{ id: ruleForm.id, name: ruleForm.name }] : [] }
+    }
+    if (action === 'highlight') {
+      const tab = String(args?.targetRef || '').replace(/^tab:/, '')
+      if (!['rules', 'logs'].includes(tab)) return { status: 'unsupported' }
+      activeTab.value = tab
+      automatePageRevision.value++
+      return { activeTab: tab }
+    }
+    if (action === 'get_form_state') {
+      return { form: { name: ruleForm.name, monitorMode: ruleForm.monitorMode, triggerType: ruleForm.triggerType, enabled: ruleForm.enabled } }
+    }
+    if (action === 'open_dialog') {
+      const panel = args?.panel || args?.dialog || args?.tab
+      if (panel === 'rule') ruleModalVisible.value = true
+      else if (['rules', 'logs'].includes(panel)) activeTab.value = panel
+      else return { status: 'unsupported' }
+      automatePageRevision.value++
+      return { activeTab: activeTab.value, ruleModalVisible: ruleModalVisible.value }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
+})
 
 onMounted(init)
 </script>

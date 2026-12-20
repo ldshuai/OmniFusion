@@ -432,6 +432,7 @@ import {
 import http from '../api/http'
 import ScheduleConfigModal from '../components/pipeline/ScheduleConfigModal.vue'
 import { formatScheduleSummary } from '../components/pipeline/scheduleUtils'
+import { usePageAdapter } from '../assistant/usePageAdapter'
 
 type Mode = 'etl' | 'realtime' | 'spider'
 
@@ -808,6 +809,34 @@ onMounted(() => {
   pollTimer = window.setInterval(() => {
     if (runningRealtimeCount.value > 0) loadAll()
   }, 5000)
+})
+
+const hubPageRevision = ref(1)
+usePageAdapter({
+  routeKey: 'pipeline.hub',
+  targetRef: () => `pipeline.hub:${String(route.query.mode || 'all')}`,
+  revision: () => hubPageRevision.value,
+  capabilities: ['get_context', 'get_selection', 'highlight', 'open_dialog', 'show_result'],
+  getContext: () => ({
+    modeFilter: String(route.query.mode || 'all'),
+    runningRealtimeCount: runningRealtimeCount.value
+  }),
+  onCommand: async (action, args) => {
+    if (action === 'highlight' && args?.mode) {
+      await router.replace({ path: '/pipelines', query: { mode: String(args.mode) } })
+      hubPageRevision.value++
+      return { mode: args.mode }
+    }
+    if (action === 'open_dialog' && args?.instanceId) {
+      window.dispatchEvent(new CustomEvent('omni:ai-open-instance-logs', { detail: { instanceId: Number(args.instanceId) } }))
+      return { opened: 'instance-logs', instanceId: Number(args.instanceId) }
+    }
+    if (action === 'show_result') {
+      if (args?.message || args?.title) message.info(String(args.message || args.title))
+      return { shown: true }
+    }
+    return { status: 'unsupported' }
+  }
 })
 
 onUnmounted(() => {

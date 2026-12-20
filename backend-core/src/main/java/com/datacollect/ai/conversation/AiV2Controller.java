@@ -1,0 +1,446 @@
+package com.datacollect.ai.conversation;
+
+import com.datacollect.ai.execution.PlanService;
+import com.datacollect.ai.gateway.DeerFlowSessionClient;
+import com.datacollect.ai.interaction.PageBridge;
+import com.datacollect.auth.AuthPrincipal;
+import com.datacollect.etl.GraphPatchService;
+import com.datacollect.etl.DagModels;
+import com.datacollect.common.BusinessException;
+import com.datacollect.common.Result;
+import com.datacollect.datasource.FileResourceService;
+import com.datacollect.governance.mcp.ToolRegistry;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.*;
+
+/**
+ * 统一 AI v2 API 控制器（P04 / P05 / P06）。
+ * 严格遵循 docs/25-数据治理助手分阶段详细实施方案/附录/前后端接口契约.md。
+ */
+@RestController
+@RequestMapping("/api/ai/v2")
+public class AiV2Controller {
+
+    private final ConversationService conversationService;
+    private final DeerFlowSessionClient deerFlow;
+    private final PageBridge pageBridge;
+    private final PlanService planService;
+    private final ToolRegistry toolRegistry;
+    private final FileResourceService fileResourceService;
+
+    private final GraphPatchService graphs;
+
+    @PostMapping("/canvas-snapshots")
+    public Result<Map<String, String>> snapshot(@AuthenticationPrincipal AuthPrincipal user,
+                                                @RequestBody DagModels.DagDefinition dag) {
+        return Result.ok(Map.of("dagRef", graphs.snapshot(requireUser(user), dag)));
+    }
+
+    public AiV2Controller(
+            GraphPatchService graphs,
+            ConversationService conversationService,
+            DeerFlowSessionClient deerFlow,
+            PageBridge pageBridge,
+            PlanService planService,
+            ToolRegistry toolRegistry,
+            FileResourceService fileResourceService
+    ) {
+        this.conversationService = conversationService;
+        this.deerFlow = deerFlow;
+        this.graphs = graphs;
+        this.pageBridge = pageBridge;
+        this.planService = planService;
+        this.toolRegistry = toolRegistry;
+        this.fileResourceService = fileResourceService;
+    }
+
+    @GetMapping("/models")
+    public Result<Map<String, Object>> models(@AuthenticationPrincipal AuthPrincipal user) {
+        requireUser(user);
+        return Result.ok(Map.of("items", conversationService.listModels()));
+    }
+
+    @PostMapping("/conversations")
+    public ResponseEntity<Result<Map<String, Object>>> createConversation(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        Long ownerId = requireUser(user);
+        String title = body == null ? null : strOrNull(body.get("title"));
+        String modelId = body == null ? null : strOrNull(body.get("modelId"));
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(Result.ok(conversationService.createConversation(ownerId, title, modelId)));
+    }
+
+    @GetMapping("/conversations")
+    public Result<Map<String, Object>> listConversations(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @RequestParam(required = false) String query,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) Boolean archived,
+            @RequestParam(defaultValue = "50") int limit
+    ) {
+        return Result.ok(conversationService.listConversations(requireUser(user), query, cursor, archived, limit));
+    }
+
+    @GetMapping("/conversations/{id}/messages")
+    public Result<Map<String, Object>> getMessages(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id,
+            @RequestParam(required = false) Long before,
+            @RequestParam(defaultValue = "100") int limit
+    ) {
+        return Result.ok(conversationService.getMessages(requireUser(user), id, before, limit));
+    }
+
+    @PatchMapping("/conversations/{id}")
+    public Result<Map<String, Object>> updateConversation(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id,
+            @RequestBody Map<String, Object> patch
+    ) {
+        return Result.ok(conversationService.updateConversation(requireUser(user), id, patch));
+    }
+
+    @DeleteMapping("/conversations/{id}")
+    public Result<Void> deleteConversation(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id
+    ) {
+        conversationService.deleteConversation(requireUser(user), id);
+        return Result.ok();
+    }
+
+    @GetMapping("/conversations/{id}/export")
+    public Result<Map<String, Object>> exportConversation(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "md") String format
+    ) {
+        return Result.ok(conversationService.exportConversation(requireUser(user), id, format));
+    }
+
+    private static final long MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024;
+    private static final Set<String> ALLOWED_UPLOAD_MIME_PREFIXES = Set.of(
+            "text/", "application/json", "application/pdf", "application/xml",
+            "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument",
+            "application/zip", "application/x-zip-compressed", "application/gzip",
+            "application/octet-stream", "image/", "application/geo+json"
+    );
+    private static final Set<String> FORBIDDEN_EXTENSIONS = Set.of(
+            ".exe", ".bat", ".cmd", ".sh", ".ps1", ".dll", ".so", ".msi", ".jar", ".jsp", ".php"
+    );
+
+    @PostMapping(value = "/files", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Result<Map<String, Object>>> registerFile(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @RequestBody Map<String, Object> body
+    ) {
+        Long ownerId = requireUser(user);
+        UUID convId = body.get("conversationId") == null || String.valueOf(body.get("conversationId")).isBlank()
+                ? null : UUID.fromString(String.valueOf(body.get("conversationId")));
+        String resourceRef = strOrNull(body.get("resourceRef"));
+        if (resourceRef == null || resourceRef.isBlank()) {
+            throw new BusinessException(400, "缺少必填参数: resourceRef");
+        }
+        String normalizedRef = resourceRef.trim();
+        long fileResId = parseFileResourceId(normalizedRef);
+        Map<String, Object> existing = fileResourceService.getById(fileResId);
+        Object createdBy = existing.get("created_by");
+        if (createdBy instanceof Number n && !user.isAdmin() && n.longValue() != ownerId) {
+            throw new BusinessException(403, "无权引用他人的文件资源: " + normalizedRef);
+        }
+        String mime = existing.get("mime_type") != null
+                ? String.valueOf(existing.get("mime_type"))
+                : (strOrNull(body.get("mime")) == null ? "application/octet-stream" : strOrNull(body.get("mime")));
+        long sizeBytes = existing.get("size_bytes") instanceof Number n ? n.longValue() : 0L;
+        validateMimeAndName(mime, String.valueOf(existing.getOrDefault("name", "")));
+        if (sizeBytes > MAX_ATTACHMENT_BYTES) {
+            throw new BusinessException(400, "单附件不能超过 20MB");
+        }
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(Result.ok(conversationService.registerAttachment(ownerId, convId, "file:" + fileResId, mime, sizeBytes)));
+    }
+
+    @PostMapping(value = "/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Result<Map<String, Object>>> uploadFile(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @RequestPart("file") MultipartFile file,
+            @RequestParam(required = false) UUID conversationId
+    ) {
+        Long ownerId = requireUser(user);
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException(400, "上传文件不能为空");
+        }
+        if (file.getSize() > MAX_ATTACHMENT_BYTES) {
+            throw new BusinessException(400, "单附件不能超过 20MB");
+        }
+        String mime = file.getContentType() == null || file.getContentType().isBlank()
+                ? "application/octet-stream" : file.getContentType().trim();
+        validateMimeAndName(mime, file.getOriginalFilename());
+        Map<String, Object> uploaded = fileResourceService.upload(file, "/ai-attachments", ownerId);
+        Object fileId = uploaded.get("id");
+        String resourceRef = "file:" + fileId;
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(Result.ok(conversationService.registerAttachment(ownerId, conversationId, resourceRef, mime, file.getSize())));
+    }
+
+    @PostMapping("/conversations/{id}/runs")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<Result<Map<String, Object>>> startRun(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id,
+            @RequestBody Map<String, Object> body
+    ) {
+        Long ownerId = requireUser(user);
+        String clientMsgId = strOrNull(body.get("clientMessageId"));
+        String text = strOrNull(body.get("text"));
+        Map<String, Object> page = body.get("page") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        List<String> fileRefs = body.get("fileRefs") instanceof List<?> l
+                ? l.stream().map(String::valueOf).toList() : List.of();
+        String modelId = strOrNull(body.get("modelId"));
+        List<String> scopes = resolveAuthorizedTools(user);
+        if (scopes.isEmpty()) {
+            throw new BusinessException(403, "当前账号未授予任何可用的治理工具权限");
+        }
+        ConversationService.RunHandle handle = conversationService.startRun(
+                ownerId, id, clientMsgId, text, page, fileRefs, modelId, scopes
+        );
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(Result.ok(Map.of(
+                "runId", handle.runId().toString(),
+                "eventsUrl", handle.eventsUrl(),
+                "reused", handle.reused()
+        )));
+    }
+
+    @GetMapping(value = "/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamRunEvents(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID runId,
+            @RequestHeader(value = "Last-Event-ID", required = false) String lastEventId,
+            @RequestParam(required = false) Long after
+    ) {
+        long afterSeq = 0L;
+        if (after != null) afterSeq = after;
+        else if (lastEventId != null && !lastEventId.isBlank()) {
+            try { afterSeq = Long.parseLong(lastEventId.trim()); } catch (NumberFormatException ignored) {}
+        }
+        return conversationService.subscribeRunEvents(requireUser(user), runId, afterSeq);
+    }
+
+    @PostMapping("/runs/{runId}/cancel")
+    public ResponseEntity<Result<Map<String, Object>>> cancelRun(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID runId,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        String reason = body == null ? null : strOrNull(body.get("reason"));
+        String state = conversationService.cancelRun(requireUser(user), runId, reason);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(Result.ok(Map.of("runId", runId.toString(), "state", state)));
+    }
+
+    // ==================== P05 页面双向交互通道 ====================
+    @PostMapping("/pages")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<Result<Map<String, Object>>> registerPage(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @RequestBody Map<String, Object> body
+    ) {
+        Long ownerId = requireUser(user);
+        String tabId = strOrNull(body.get("tabId"));
+        String routeKey = strOrNull(body.get("routeKey"));
+        String targetRef = strOrNull(body.get("targetRef"));
+        long revision = body.get("revision") instanceof Number n ? n.longValue() : 1L;
+        Collection<String> caps = body.get("capabilities") instanceof List<?> l
+                ? l.stream().map(String::valueOf).toList() : List.of();
+        PageBridge.PageBinding binding = pageBridge.registerPage(ownerId, tabId, routeKey, targetRef, revision, caps);
+        return ResponseEntity.status(HttpStatus.CREATED).body(Result.ok(Map.of(
+                "pageRef", binding.pageRef(),
+                "routeKey", binding.routeKey(),
+                "revision", binding.revision()
+        )));
+    }
+
+    @GetMapping(value = "/pages/{pageRef}/commands", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter pageCommands(@AuthenticationPrincipal AuthPrincipal user, @PathVariable String pageRef) {
+        return pageBridge.openCommandStream(requireUser(user), pageRef);
+    }
+
+    @PostMapping("/pages/{pageRef}/acks")
+    public Result<Void> pageAck(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable String pageRef,
+            @RequestBody Map<String, Object> ack
+    ) {
+        pageBridge.recordAck(requireUser(user), pageRef, ack);
+        return Result.ok();
+    }
+
+    @PatchMapping("/pages/{pageRef}")
+    public Result<Map<String, Object>> updatePageState(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable String pageRef,
+            @RequestBody Map<String, Object> body
+    ) {
+        Long rev = body.get("revision") instanceof Number n ? n.longValue() : null;
+        String targetRef = strOrNull(body.get("targetRef"));
+        PageBridge.PageBinding updated = pageBridge.updatePageState(requireUser(user), pageRef, rev, targetRef);
+        return Result.ok(Map.of(
+                "pageRef", updated.pageRef(),
+                "targetRef", updated.targetRef(),
+                "revision", updated.revision()
+        ));
+    }
+
+    @DeleteMapping("/pages/{pageRef}")
+    public Result<Void> unregisterPage(@AuthenticationPrincipal AuthPrincipal user, @PathVariable String pageRef) {
+        pageBridge.unregisterPage(requireUser(user), pageRef);
+        return Result.ok();
+    }
+
+    // ==================== P06 计划查询与跨会话继续 ====================
+    @GetMapping("/plans/{id}")
+    public Result<Map<String, Object>> getPlan(@AuthenticationPrincipal AuthPrincipal user, @PathVariable UUID id) {
+        return Result.ok(planService.getPlan(requireUser(user), id));
+    }
+
+    @PostMapping("/plans/{id}/continue")
+    @org.springframework.transaction.annotation.Transactional
+    @SuppressWarnings("unchecked")
+    public Result<Map<String, Object>> continuePlan(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        Long ownerId = requireUser(user);
+        if (body == null || body.get("conversationId") == null || !(body.get("revision") instanceof Number revNum)) {
+            throw new BusinessException(400, "缺少必填参数: conversationId 或 revision");
+        }
+        UUID targetConvId;
+        try {
+            targetConvId = UUID.fromString(String.valueOf(body.get("conversationId")).trim());
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(400, "无效的 conversationId");
+        }
+        String text = strOrNull(body.get("text"));
+        Map<String, Object> planRes = planService.continueInConversation(ownerId, id, targetConvId, revNum.longValue(), text);
+        String prompt = String.valueOf(planRes.getOrDefault("continuationPrompt", "继续执行任务计划 " + id));
+        List<String> scopes = resolveAuthorizedTools(user);
+        String clientMsgId = "plan-cont-" + id + "-r" + planRes.get("revision");
+        Map<String,Object> page = body.get("page") instanceof Map<?,?> supplied
+                ? (Map<String,Object>)supplied : Map.of();
+        ConversationService.RunHandle run = conversationService.startBoundRun(id,
+                ownerId, targetConvId, clientMsgId, prompt, page, List.of(), null, scopes
+        );
+        Map<String, Object> out = new LinkedHashMap<>(planRes);
+        out.put("runId", run.runId().toString());
+        out.put("eventsUrl", run.eventsUrl());
+        return Result.ok(out);
+    }
+
+    // ==================== P04 原生记忆代理 ====================
+    @GetMapping("/memory")
+    public Result<DeerFlowSessionClient.MemorySnapshot> getMemory(@AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(deerFlow.getMemory(requireUser(user)));
+    }
+
+    @PatchMapping("/memory/facts/{id}")
+    public Result<DeerFlowSessionClient.MemorySnapshot> patchMemoryFact(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable String id,
+            @RequestBody Map<String, Object> body
+    ) {
+        Long ownerId = requireUser(user);
+        String text = strOrNull(body.get("text"));
+        if (text == null || text.isBlank()) throw new BusinessException(400, "记忆内容不能为空");
+        return Result.ok(deerFlow.updateMemoryFact(ownerId, id, text));
+    }
+
+    @DeleteMapping("/memory")
+    public Result<DeerFlowSessionClient.MemorySnapshot> clearMemory(@AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(deerFlow.clearMemory(requireUser(user)));
+    }
+
+    private static Long requireUser(AuthPrincipal user) {
+        if (user == null || user.userId() == null) {
+            throw new BusinessException(401, "未登录或令牌已过期");
+        }
+        return user.userId();
+    }
+
+    private static String strOrNull(Object o) {
+        return o == null ? null : String.valueOf(o);
+    }
+
+    private List<String> resolveAuthorizedTools(AuthPrincipal user) {
+        return toolRegistry.allDefinitions().stream()
+                .filter(def -> toolRegistry.hasHandler(def.name()))
+                .filter(def -> isToolAllowedForUser(user, def))
+                .map(ToolRegistry.ToolDefinition::name)
+                .toList();
+    }
+
+    public static boolean isToolAllowedForUser(AuthPrincipal user, ToolRegistry.ToolDefinition def) {
+        if (user == null) return false;
+        if (user.isAdmin()) return true;
+        if (user.hasPermission(def.permission())) return true;
+        String name = def.name();
+        String kind = def.kind() == null ? "read" : def.kind().toLowerCase(Locale.ROOT);
+        if ("read".equals(kind) || "draft".equals(kind) || "page".equals(kind) || name.startsWith("plan_")) {
+            return true;
+        }
+        if ("file".equals(kind)) {
+            return true;
+        }
+        if (user.hasRole("AUDITOR")) {
+            if ("form_audit".equals(name) || "portal_review_subscription".equals(name)) return true;
+        }
+        if (user.hasRole("OPERATOR")) {
+            if (!"portal_review_subscription".equals(name) && !"form_audit".equals(name)) {
+                return true;
+            }
+        }
+        // 普通用户允许个人自助操作（表单填报/指定审核、门户收藏订阅导出、个人应用管理、站内消息已读）
+        return Set.of(
+                "file_upload",
+                "form_submit", "form_submit_batch", "form_import_file", "form_audit",
+                "portal_toggle_favorite", "portal_apply_subscription", "portal_submit_async_export",
+                "service_create_app", "service_update_app", "service_delete_app",
+                "message_mark_read", "message_mark_all_read"
+        ).contains(name);
+    }
+
+    private static long parseFileResourceId(String resourceRef) {
+        String raw = resourceRef.startsWith("file:") ? resourceRef.substring(5).trim() : resourceRef;
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            throw new BusinessException(400, "无效的 resourceRef 格式（应为 file:<id>）: " + resourceRef);
+        }
+    }
+
+    private static void validateMimeAndName(String mime, String fileName) {
+        String lowerName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT).trim();
+        for (String ext : FORBIDDEN_EXTENSIONS) {
+            if (lowerName.endsWith(ext)) {
+                throw new BusinessException(400, "不支持上传可执行或脚本类型文件: " + ext);
+            }
+        }
+        String lowerMime = mime == null ? "" : mime.toLowerCase(Locale.ROOT).trim();
+        int semi = lowerMime.indexOf(';');
+        if (semi > 0) lowerMime = lowerMime.substring(0, semi).trim();
+        String finalMime = lowerMime;
+        boolean mimeOk = ALLOWED_UPLOAD_MIME_PREFIXES.stream().anyMatch(p ->
+                p.endsWith("/") ? finalMime.startsWith(p) : finalMime.equals(p));
+        if (!mimeOk) {
+            throw new BusinessException(400, "不支持的文件内容类型: " + mime);
+        }
+    }
+}

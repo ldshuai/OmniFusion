@@ -1,0 +1,29 @@
+-- PENDING: 严禁在完成备份、V17 前后对账、反向依赖扫描与恢复演练前放入 db/migration/！
+-- 依据 docs/25-数据治理助手分阶段详细实施方案/附录/数据库设计.md（P01 门禁）。
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM gis_drawing WHERE workspace_id IS NULL) THEN
+        RAISE EXCEPTION 'Refusing V18 cleanup: gis_drawing contains rows with NULL workspace_id';
+    END IF;
+    IF EXISTS (SELECT 1 FROM gis_watch_group WHERE workspace_id IS NULL) THEN
+        RAISE EXCEPTION 'Refusing V18 cleanup: gis_watch_group contains rows with NULL workspace_id';
+    END IF;
+    IF EXISTS (SELECT 1 FROM gis_alert_model WHERE workspace_id IS NULL) THEN
+        RAISE EXCEPTION 'Refusing V18 cleanup: gis_alert_model contains rows with NULL workspace_id';
+    END IF;
+    IF EXISTS (SELECT 1 FROM gis_alert_event WHERE workspace_id IS NULL) THEN
+        RAISE EXCEPTION 'Refusing V18 cleanup: gis_alert_event contains rows with NULL workspace_id';
+    END IF;
+    IF EXISTS (SELECT 1 FROM gis_scenario WHERE workspace_id IS NULL) THEN
+        RAISE EXCEPTION 'Refusing V18 cleanup: gis_scenario contains rows with NULL workspace_id';
+    END IF;
+    IF EXISTS (SELECT 1 FROM automate_rule WHERE workspace_id IS NULL) THEN
+        RAISE EXCEPTION 'Refusing V18 cleanup: automate_rule contains rows with NULL workspace_id';
+    END IF;
+END $$;
+
+-- 解除旧外键并清理旧列后，方可按归档清单 DROP 退役独占表：
+-- DROP TABLE IF EXISTS ont_sync_log, ont_mapping_task, ont_state_model, ont_action_type, ont_function,
+--   ont_link_instance, ont_link_type, ont_object_mirror, ont_shared_property, ont_group,
+--   ont_object_track, ont_object_instance, ont_object_type, ont_tag_tree, ont_ontology, mcp_call_log;

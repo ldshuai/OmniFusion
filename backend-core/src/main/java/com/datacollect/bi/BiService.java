@@ -4,7 +4,7 @@ import com.datacollect.common.BusinessException;
 import com.datacollect.common.PageResult;
 import com.datacollect.datasource.DataSourceConfigDto;
 import com.datacollect.datasource.DataSourceService;
-import com.datacollect.ontology.OntologyObjectService;
+import com.datacollect.workspace.WorkspaceService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -61,29 +61,32 @@ public class BiService {
         Long folderId = parseLong(body.get("folderId"));
         String name = reqStr(body, "name");
         String sourceKind = strOr(body, "sourceKind", "DATASOURCE").toUpperCase();
+        if ("ONTOLOGY".equals(sourceKind)) sourceKind = "WORKSPACE";
         Long datasourceId = parseLong(body.get("datasourceId"));
         String tableName = strOr(body, "tableName", "");
         String sqlText = strOr(body, "sqlText", "");
-        Long ontologyId = parseLong(body.get("ontologyId"));
-        Long objectTypeId = parseLong(body.get("objectTypeId"));
+        Long workspaceId = parseLong(body.get("workspaceId"));
+        if (workspaceId == null) workspaceId = parseLong(body.get("ontologyId"));
+        Long wsObjectTypeId = parseLong(body.get("wsObjectTypeId"));
+        if (wsObjectTypeId == null) wsObjectTypeId = parseLong(body.get("objectTypeId"));
 
         // 自动探测字段列表
         List<String> fields = new ArrayList<>();
         if (body.get("fields") instanceof List<?> fl && !fl.isEmpty()) {
             fl.forEach(x -> fields.add(String.valueOf(x)));
         } else {
-            fields.addAll(detectFields(sourceKind, datasourceId, tableName, ontologyId, objectTypeId));
+            fields.addAll(detectFields(sourceKind, datasourceId, tableName, workspaceId, wsObjectTypeId));
         }
 
         if (id == null) {
             return jdbc.queryForObject(
-                    "INSERT INTO bi_dataset (folder_id, name, source_kind, datasource_id, table_name, sql_text, ontology_id, object_type_id, fields_json, created_by) " +
+                    "INSERT INTO bi_dataset (folder_id, name, source_kind, datasource_id, table_name, sql_text, workspace_id, ws_object_type_id, fields_json, created_by) " +
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), ?) RETURNING id",
-                    Long.class, folderId, name, sourceKind, datasourceId, tableName, sqlText, ontologyId, objectTypeId, toJson(fields), userId);
+                    Long.class, folderId, name, sourceKind, datasourceId, tableName, sqlText, workspaceId, wsObjectTypeId, toJson(fields), userId);
         } else {
             jdbc.update(
-                    "UPDATE bi_dataset SET folder_id=?, name=?, source_kind=?, datasource_id=?, table_name=?, sql_text=?, ontology_id=?, object_type_id=?, fields_json=CAST(? AS JSONB), updated_at=NOW() WHERE id=?",
-                    folderId, name, sourceKind, datasourceId, tableName, sqlText, ontologyId, objectTypeId, toJson(fields), id);
+                    "UPDATE bi_dataset SET folder_id=?, name=?, source_kind=?, datasource_id=?, table_name=?, sql_text=?, workspace_id=?, ws_object_type_id=?, fields_json=CAST(? AS JSONB), updated_at=NOW() WHERE id=?",
+                    folderId, name, sourceKind, datasourceId, tableName, sqlText, workspaceId, wsObjectTypeId, toJson(fields), id);
             return id;
         }
     }
@@ -102,12 +105,14 @@ public class BiService {
         if (rows.isEmpty()) throw new BusinessException(404, "数据集不存在: " + id);
         Map<String, Object> src = rows.get(0);
         return jdbc.queryForObject(
-                "INSERT INTO bi_dataset (folder_id, name, source_kind, datasource_id, table_name, sql_text, ontology_id, object_type_id, fields_json, created_by) " +
+                "INSERT INTO bi_dataset (folder_id, name, source_kind, datasource_id, table_name, sql_text, workspace_id, ws_object_type_id, fields_json, created_by) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSONB), ?) RETURNING id",
                 Long.class,
-                src.get("folder_id"), src.get("name") + " - 副本", src.get("source_kind"),
+                src.get("folder_id"), src.get("name") + " - 副本",
+                "ONTOLOGY".equals(src.get("source_kind")) ? "WORKSPACE" : src.get("source_kind"),
                 src.get("datasource_id"), src.get("table_name"), src.get("sql_text"),
-                src.get("ontology_id"), src.get("object_type_id"),
+                src.get("workspace_id") != null ? src.get("workspace_id") : src.get("ontology_id"),
+                src.get("ws_object_type_id") != null ? src.get("ws_object_type_id") : src.get("object_type_id"),
                 src.get("fields_json") == null ? "[]" : src.get("fields_json").toString(), userId);
     }
 
@@ -266,12 +271,12 @@ public class BiService {
         Map<String, Object> ds = dsRows.get(0);
         String kind = String.valueOf(ds.get("source_kind")).toUpperCase();
 
-        if ("ONTOLOGY".equals(kind)) {
-            Long ontId = parseLong(ds.get("ontology_id"));
-            Long otId = parseLong(ds.get("object_type_id"));
+        if ("ONTOLOGY".equals(kind) || "WORKSPACE".equals(kind)) {
+            Long wsId = parseLong(ds.get("workspace_id") != null ? ds.get("workspace_id") : ds.get("ontology_id"));
+            Long otId = parseLong(ds.get("ws_object_type_id") != null ? ds.get("ws_object_type_id") : ds.get("object_type_id"));
             List<Map<String, Object>> insts = jdbc.queryForList(
-                    "SELECT pk_value, title, props_json, event_time FROM ont_object_instance WHERE ontology_id = ? AND object_type_id = ? LIMIT ?",
-                    ontId, otId, limit);
+                    "SELECT pk_value, title, props_json, event_time FROM ws_object_instance WHERE workspace_id = ? AND object_type_id = ? LIMIT ?",
+                    wsId, otId, limit);
             List<Map<String, Object>> out = new ArrayList<>();
             for (Map<String, Object> r : insts) {
                 Map<String, Object> flat = new LinkedHashMap<>();
@@ -293,8 +298,8 @@ public class BiService {
 
     private List<String> detectFields(String kind, Long datasourceId, String tableName, Long ontId, Long otId) {
         try {
-            if ("ONTOLOGY".equals(kind) && otId != null) {
-                List<Map<String, Object>> rows = jdbc.queryForList("SELECT properties_json FROM ont_object_type WHERE id = ?", otId);
+            if (("ONTOLOGY".equals(kind) || "WORKSPACE".equals(kind)) && otId != null) {
+                List<Map<String, Object>> rows = jdbc.queryForList("SELECT properties_json FROM ws_object_type WHERE id = ?", otId);
                 if (!rows.isEmpty()) {
                     return parseList(rows.get(0).get("properties_json")).stream()
                             .map(m -> String.valueOf(m.get("apiName"))).toList();
@@ -316,7 +321,7 @@ public class BiService {
             if (field.isBlank() || val == null || val.toString().isBlank()) continue;
             // 若当前数据集不包含该筛选字段则平滑忽略（支持多数据源大屏跨源联动）
             if (!row.containsKey(field)) continue;
-            if (!OntologyObjectService.matchesCondition(row.get(field), op, val)) return false;
+            if (!WorkspaceService.matchesCondition(row.get(field), op, val)) return false;
         }
         return true;
     }

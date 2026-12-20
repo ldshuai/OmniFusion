@@ -1,0 +1,66 @@
+services:
+  deerflow-gateway:
+    profiles: [ai, full]
+    image: omnifusion/deerflow-gateway:local
+    build:
+      context: ${DEERFLOW_DIR:-../../deer-flow-main}
+      dockerfile: ../OmniFusion/deploy/deerflow/Gateway.Dockerfile
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-not-configured}
+      AUTH_TRUSTED_PROXIES: deerflow
+      DEER_FLOW_PROJECT_ROOT: /app
+      DEER_FLOW_HOME: /app/backend/.deer-flow
+      DEER_FLOW_CONFIG_PATH: /app/backend/config.yaml
+      DEER_FLOW_EXTENSIONS_CONFIG_PATH: /app/backend/extensions_config.json
+      DEER_FLOW_INTERNAL_AUTH_TOKEN: ${DF_INTERNAL_TOKEN}
+      DEER_FLOW_CREDENTIALS_KEY: ${DF_CREDENTIALS_KEY}
+      OMNI_AI_DISCOVERY_TOKEN: ${OMNI_AI_DISCOVERY_TOKEN:?}
+    volumes:
+      - ./deerflow/initialize.py:/opt/initialize.py:ro
+      - ../integration/deerflow/agents/data-governance.deerflow-agent.json:/opt/agent.json:ro
+      - ./deerflow/config.yaml:/app/backend/config.yaml:ro
+      - ./deerflow/extensions_config.json:/app/backend/extensions_config.json:ro
+      - df_home:/app/backend/.deer-flow
+      - ${DEERFLOW_DIR:-../../deer-flow-main}/skills/public:/app/skills/public:ro
+      - ../integration/deerflow/agents/skills:/app/skills/custom:ro
+    networks:
+      default:
+        aliases: [gateway]
+    ports:
+      - "${LAN_IP:?}:${GATEWAY_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=4)"]
+      interval: 10s
+      retries: 12
+      start_period: 45s
+  frontend:
+    profiles: [ai, full]
+    image: omnifusion/deerflow-frontend:local
+    build:
+      context: ${DEERFLOW_DIR:-../../deer-flow-main}
+      dockerfile: frontend/Dockerfile
+      target: prod
+    environment:
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
+      DEER_FLOW_INTERNAL_GATEWAY_BASE_URL: http://deerflow-gateway:8001
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://frontend:3000/').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+      retries: 6
+      start_period: 20s
+  deerflow:
+    profiles: [ai, full]
+    image: nginx:latest
+    ports:
+      - "${LAN_IP:?set LAN_IP}:${DEERFLOW_PORT:-2026}:2026"
+    volumes:
+      - ${DEERFLOW_DIR:-../../deer-flow-main}/docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      frontend: {condition: service_healthy}
+      deerflow-gateway: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:2026/api/v1/auth/setup-status"]
+      interval: 15s
+      retries: 6
+volumes:
+  df_home: {}
