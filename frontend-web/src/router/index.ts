@@ -83,18 +83,6 @@ const router = createRouter({
           meta: { title: '数据服务开发', subtitle: '数据资源管理 · 接口封装开发 · 产品与标签发布 · 运行监控与治理' }
         },
         {
-          path: 'automate',
-          name: 'automate',
-          component: () => import('../views/AutomateView.vue'),
-          meta: { title: '自动化规则', subtitle: '事件监听、定时扫描、模拟触发与运行日志' }
-        },
-        {
-          path: 'bi/dashboard',
-          name: 'bi-dashboard',
-          component: () => import('../views/BiDashboardView.vue'),
-          meta: { title: '数据可视化 BI', subtitle: '多源数据集目录管理、指标聚合与看板' }
-        },
-        {
           path: 'gis/situation',
           name: 'gis-situation',
           component: () => import('../views/Situation3DView.vue'),

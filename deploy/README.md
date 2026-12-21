@@ -2,6 +2,21 @@
 
 以下 PowerShell 命令都在 OmniFusion 的 `deploy` 目录执行。使用 Docker Desktop 的 Linux 容器和支持 `include` 的 Docker Compose。根目录的离线 Compose 和早期 AI 示例无需叠加。默认项目名为 `omnifusion`，使用独立命名卷。
 
+## Linux 本机已有的 dc-* 容器
+
+在 `deploy/` 中先确认使用哪套环境。新版默认入口 `docker-compose.yml` 的项目名是 `omnifusion`，使用独立的数据卷。本机环境的项目名是 `deploy`，两套环境有端口冲突，请分开启用。切换入口不会迁移数据库或 DeerFlow 用户数据。
+
+| 本机环境操作 | 命令 |
+| --- | --- |
+| 查看现有容器 | `docker compose --env-file /dev/null -f compose.local.yml ps -a` |
+| 启动已有容器，保留原配置 | `bash start.sh` |
+| 暂停本机环境 | `docker compose --env-file /dev/null -f compose.local.yml stop` |
+| 校验离线包 | `sha256sum -c SHA256SUMS` |
+
+本机 `compose.local.yml` 使用单个 `platform-gateway`。OmniFusion 与 2026 原生管理页共用 `deploy_unified_home` 外部卷中的账号、智能体、技能、MCP 配置及会话。原 `dc-deerflow-gateway` 已停用，旧卷 `deploy_platform_home` 留作回退。看到孤立容器提示时保留旧容器，不执行 `--remove-orphans`。本机 Compose 含私有配置，请勿提交或分享。重建 Gateway 时同时重建 `deerflow-admin-nginx`，以刷新上游地址。
+
+`bash start.sh --offline` 使用 `compose.offline.local.yml` 和旧镜像安装演示环境，与本机环境共用容器名和卷。仅在独立的演示主机上使用，需另备 Flink、Elasticsearch 镜像、作业包和外部卷 `continew_open-place-originals`。请勿对已有业务库导入演示数据。
+
 ## 从 V21 或旧版部署升级
 
 保留当前运行的 Gateway，在 deploy 目录执行 `py -3 upgrade-env.py`。脚本补缺失的发现令牌、校正 DeerFlow 主体，并为旧智能体的空工具组启用 file:read 以读取技能文件。已有非空工具组保持原样，重复执行不轮换密钥。发现凭据与服务签名密钥必须独立。默认按平台 admin 的当前授权构建发现目录，可设置 OMNI_AI_DISCOVERY_USER。实际业务调用仍逐次核实登录主体、运行和权限。若管理员密码已改，先同步本地 DF_ADMIN_PASSWORD。新主机使用下方首次初始化步骤。
@@ -38,13 +53,13 @@ docker compose up -d --force-recreate --wait --wait-timeout 180 deerflow-gateway
 
 `deerflow/config.yaml` 把 OmniFusion 使用的模型名 `omnifusion` 映射到 `deepseek-flash`，地址为 `https://api.deepseek.com`。密钥只注入 Gateway。留空时服务可以启动，无法使用真实推理。启动和健康检查均不请求模型。实际问答会将模型上下文发送到外部服务。
 
-OmniFusion 保持原有登录。Java 后端用 `OMNI_AI_GATEWAY_AUTH_TOKEN` 访问内网 Gateway，调用 `data-governance`。DeerFlow 通过 `deerflow/extensions_config.json` 连接 `http://core-service:8080/mcp/governance`，使用请求上下文中的工具令牌和请求 ID。配置和技能只读挂载，知识库关闭。原生管理页面使用单独的 DeerFlow 管理员登录。
+OmniFusion 保持原有登录。Java 后端用 `OMNI_AI_GATEWAY_AUTH_TOKEN` 访问内网 Gateway，调用 `data-governance`。DeerFlow 通过 `deerflow/extensions_config.json` 连接 `http://core-service:8080/mcp/governance`，使用请求上下文中的工具令牌和请求 ID。知识库保持关闭。管理页使用平台访问令牌所属的 DeerFlow 管理账号。
 
 首次签发的个人访问令牌有效期 365 天，只授权智能体读取、会话和运行操作。到期前在 DeerFlow 中新建同等权限令牌（权限见 `deerflow/initialize.py`），更新本地 `OMNI_AI_GATEWAY_AUTH_TOKEN` 后执行 `docker compose up -d --force-recreate --wait core-service web`。记忆代理使用 Gateway 内部凭据和初始化返回的真实用户 ID。未绑定主体时不回退到固定账号。
 
 ## 新主机首次部署
 
-准备 Python 3.10+，将 `OmniFusion` 和 `deer-flow-main` 放在同一父目录。首次构建需要下载基础镜像和依赖。将下方地址换成本机实际的局域网 IPv4。已有初始化配置的主机跳过此节。
+准备 Python 3.10+，将 `OmniFusion` 和 `deer-flow-main` 放在同一父目录。首次构建需要下载基础镜像和依赖。初始化脚本按实际项目目录名生成 `GATEWAY_DOCKERFILE`，路径相对于 DeerFlow 构建目录。已有新版 `.env` 的主机若改过项目目录名，请同步修改此变量。将下方地址换成本机实际的局域网 IPv4。已有初始化配置的主机跳过此节。
 
 ```powershell
 py -3 init-env.py --ip 192.168.0.16
@@ -86,13 +101,12 @@ docker compose ps
 
 ## 验证边界
 
-当前目录含 218 个工具。发现范围取决于发现主体的有效授权。验证发现、运行和工具结果时分别核对目录、执行回执与业务结果。
+当前目录含 197 个工具。发现范围取决于发现主体的有效授权。验证发现、运行和工具结果时分别核对目录、执行回执与业务结果。
 
-Gateway 内的智能体位于 `/app/backend/.deer-flow/users/<用户ID>/agents/data-governance`，由 `df_home` 卷持久化。导入源文件挂载到 `/opt/agent.json`，15 个技能从 `integration/deerflow/agents/skills` 只读挂载到 `/app/skills/custom`。检查时可执行以下命令。
+标准部署的 `deerflow-gateway` 与本机的 `platform-gateway` 承担相同职责，每套环境只运行一个 Gateway。首次部署先执行上面的初始化步骤。管理页登录 `admin@omnifusion.example.com`，用「智能体 → 智能体设置」管理显示名、默认模型和插件与技能绑定，用「能力中心 → 技能 → 我的技能」编辑，进入「工具与集成 → 已安装」管理 `omni_platform`。普通与无记忆智能体分别保存绑定。平台指定的本轮模型优先。全局 MCP 配置影响所有账号，仅授权可信维护者管理。
 
-```powershell
-docker compose exec -T deerflow-gateway find /app/backend/.deer-flow/users -type d -name data-governance
-docker compose exec -T deerflow-gateway find /app/skills/custom -name SKILL.md
-```
+`deerflow/prepare.py` 在首次启动时复制扩展模板，在平台账号创建后将 13 个技能初始化到 `$DEER_FLOW_HOME/users/<平台用户ID>/skills/custom`。标准部署由 `DF_OWNER_USER_ID` 指定所属人，本机与 Java 的 `DC_AI_GATEWAY_OWNER_USER_ID` 一致。初始化标记 `.omni-native-skills-v1` 防止重启时恢复已删除的技能。MCP 的可写文件为 `$DEER_FLOW_HOME/config/extensions_config.json`，与 SQLite、智能体及记忆一起备份。初始化模板和公共技能只读。现有部署如已自定义扩展配置，切换前将生效文件复制到该路径并保留原凭据密钥。
+
+保留 `omni_platform` 的名称、前缀、内部地址、发现头和 `headers_from_context`，缺失动态凭据时应拒绝调用。原生页面直接聊天不会获得平台业务权限。升级后先核对原生页面，再从 OmniFusion 新发起一轮验证工具回执。
 
 使用 DeerFlow 管理员会话读取 `GET /api/agents/data-governance` 和 `GET /api/skills`，核对智能体的 `skills` 名单与已启用技能。平台令牌只需读取智能体，无需为此增加权限。

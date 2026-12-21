@@ -1,0 +1,5 @@
+# 空库首次启动时，让应用先登记默认数据源，再运行依赖该记录的 V7 迁移。
+services:
+  core-service:
+    environment:
+      SPRING_FLYWAY_TARGET: "6"

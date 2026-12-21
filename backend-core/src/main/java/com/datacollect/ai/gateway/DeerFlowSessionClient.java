@@ -120,12 +120,19 @@ public class DeerFlowSessionClient {
     }
 
     public String createThread(String threadId, Map<String, Object> metadata) {
+        return createThread(threadId, metadata, null);
+    }
+
+    public String createThread(String threadId, Map<String, Object> metadata, String projectId) {
         ensureEnabled();
         String base = baseUrl();
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             if (threadId != null && !threadId.isBlank()) {
                 body.put("thread_id", threadId.trim());
+            }
+            if (projectId != null && !projectId.isBlank()) {
+                body.put("project_id", projectId.trim());
             }
             body.put("if_exists", "do_nothing");
             Map<String, Object> safeMeta = new LinkedHashMap<>();
@@ -146,6 +153,9 @@ public class DeerFlowSessionClient {
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
                     .build();
             HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 404) {
+                throw new BusinessException(404, "目标项目不存在或已归档");
+            }
             if (resp.statusCode() >= 400) {
                 throw new BusinessException(502, "DeerFlow 创建线程失败，状态码: " + resp.statusCode());
             }
@@ -163,6 +173,34 @@ public class DeerFlowSessionClient {
         } catch (Exception e) {
             log.warn("DeerFlow createThread failed: {}", e.getClass().getSimpleName());
             throw new BusinessException(503, "DeerFlow 网关暂不可用，无法创建会话线程");
+        }
+    }
+
+    public void setThreadProject(String threadId, String projectId) {
+        ensureEnabled();
+        if (threadId == null || threadId.isBlank()) {
+            throw new BusinessException(400, "无效的线程标识");
+        }
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("project_id", (projectId == null || projectId.isBlank()) ? null : projectId.trim());
+            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId.trim()) + "/move")
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 404) {
+                throw new BusinessException(404, "目标项目或会话不存在");
+            }
+            if (resp.statusCode() >= 400) {
+                throw new BusinessException(502, "更新会话所属项目失败，状态码: " + resp.statusCode());
+            }
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("DeerFlow setThreadProject failed: {}", e.getClass().getSimpleName());
+            throw new BusinessException(503, "DeerFlow 网关暂不可用，无法更新会话所属项目");
         }
     }
 
@@ -302,6 +340,59 @@ public class DeerFlowSessionClient {
         }
     }
 
+    public String branchThread(String thread, String run, String title) {
+        ensureEnabled();
+        String path = baseUrl() + "/api/threads/" + enc(thread);
+        try {
+            List<String> ids = new ArrayList<>();
+            long cursor = 1;
+            while (true) {
+                var request = requestBuilder(path + "/runs/" + enc(run) + "/messages?limit=200&after_seq=" + cursor)
+                        .timeout(Duration.ofSeconds(12)).GET().build();
+                var response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() != 200) throw new BusinessException(409, "无法读取该轮检查点");
+                JsonNode page = objectMapper.readTree(response.body());
+                long previous = cursor;
+                for (JsonNode event : page.path("data")) {
+                    cursor = Math.max(cursor, event.path("seq").asLong());
+                    var msg = event.path("content");
+                    if (!"llm.ai.response".equals(event.path("event_type").asText())
+                            || !thread.equals(event.path("thread_id").asText())
+                            || msg.path("additional_kwargs").path("hide_from_ui").asBoolean()) continue;
+                    String id = msg.path("id").asText("");
+                    if (!id.isBlank()) ids.add(id);
+                }
+                if (!page.path("has_more").asBoolean()) break;
+                if (previous == cursor) throw new BusinessException(409, "无法定位分支节点");
+            }
+            if (ids.isEmpty()) throw new BusinessException(409, "此回复没有可用的分支检查点");
+            var body = Map.of("message_id", ids.get(ids.size()-1), "message_ids", ids, "title", title);
+            var req = requestBuilder(path + "/branches").timeout(Duration.ofSeconds(25))
+                    .header("Content-Type","application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body))).build();
+            var res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() >= 400) throw new BusinessException(409, "当前节点无法创建分支，请选择已完成的回复");
+            String child = objectMapper.readTree(res.body()).path("thread_id").asText("");
+            if (child.isBlank() || child.equals(thread)) throw new BusinessException(502, "未获得独立分支");
+            return child;
+        } catch (BusinessException e) { throw e; }
+        catch (Exception e) { throw new BusinessException(503, "分支服务暂不可用"); }
+    }
+
+    public MemorySnapshot deleteMemoryFact(Long ownerId, String factId) {
+        ensureEnabled();
+        try {
+            if (!factId.matches("[a-zA-Z0-9_-]{1,160}")) throw new BusinessException(400, "无效记忆编号");
+            var req = internalRequestBuilder(baseUrl()+"/api/memory/facts/"+enc(factId)
+                    +"?agent_name="+enc(properties.getAssistantId()), ownerId)
+                    .timeout(Duration.ofSeconds(10)).DELETE().build();
+            var res = httpClient.send(req,HttpResponse.BodyHandlers.discarding());
+            if (res.statusCode() >= 400) throw new BusinessException(502,"无法删除此条记忆");
+            return getMemory(ownerId);
+        } catch (BusinessException e) { throw e; }
+        catch (Exception e) { throw new BusinessException(503, "记忆服务暂不可用"); }
+    }
+
     public MemorySnapshot getMemory() {
         return getMemory(null);
     }
@@ -428,13 +519,16 @@ public class DeerFlowSessionClient {
 
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("model_name", modelId);
-        context.put("agent_name", properties.getAssistantId());
+        String agent = properties.getAssistantId();
+        if (pageContext != null && Boolean.TRUE.equals(pageContext.get("withoutMemory"))) agent += "-private";
+        context.put("agent_name", agent);
+        context.putAll(configurable);
         if (fileRefs != null && !fileRefs.isEmpty()) {
             context.put("file_refs", fileRefs);
         }
 
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("assistant_id", properties.getAssistantId());
+        body.put("assistant_id", agent);
         body.put("input", Map.of("messages", List.of(Map.of("role", "user", "content", userText))));
         body.put("config", config);
         body.put("context", context);
@@ -478,8 +572,11 @@ public class DeerFlowSessionClient {
     private HttpRequest.Builder internalRequestBuilder(String uri, Long omniOwnerId) {
         String intTok = properties.getGatewayInternalToken();
         if (intTok != null && !intTok.isBlank()) {
+            String csrfToken = UUID.randomUUID().toString().replace("-", "");
             HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(uri))
-                    .header("X-DeerFlow-Internal-Token", intTok.trim());
+                    .header("X-DeerFlow-Internal-Token", intTok.trim())
+                    .header("X-CSRF-Token", csrfToken)
+                    .header("Cookie", "csrf_token=" + csrfToken);
             String ownerUid = properties.getGatewayOwnerUserId();
             if (ownerUid == null || ownerUid.isBlank()) throw new com.datacollect.common.BusinessException(501, "尚未绑定 DeerFlow 记忆主体");
             b.header("X-DeerFlow-Owner-User-Id", ownerUid.trim());

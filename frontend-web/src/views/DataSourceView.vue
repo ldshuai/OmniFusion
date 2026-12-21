@@ -465,7 +465,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import {
   DatabaseOutlined,
@@ -772,11 +773,22 @@ const queryData = async (p = 1) => {
 }
 
 const pageRevision = ref(1)
+const sourceRoute = useRoute()
+watch([() => sourceRoute.query.id, list], ([id, rows]) => {
+  if (!id || sourceRoute.name !== 'datasources') return
+  const target = rows.find(row => String(row.id) === String(id))
+  if (target) {
+    categoryFilter.value = 'ALL'
+    keyword.value = target.name
+    pageRevision.value++
+  }
+})
+watch([keyword,categoryFilter,editId,modalOpen,form],()=>{pageRevision.value++},{deep:true})
 usePageAdapter({
   routeKey: 'source.list',
-  targetRef: () => editId.value ? `ds:${editId.value}` : 'source.list',
+  targetRef: () => modalOpen.value && editId.value ? `ds:${editId.value}` : sourceRoute.query.id ? `ds:${sourceRoute.query.id}` : 'source.list',
   revision: () => pageRevision.value,
-  capabilities: ['get_context', 'get_selection', 'get_form_state', 'highlight', 'open_dialog', 'show_result'],
+  capabilities: ['get_context', 'get_selection', 'get_form_state', 'highlight', 'open_dialog', 'apply_draft', 'show_result'],
   getContext: () => ({
     categoryFilter: categoryFilter.value,
     keyword: keyword.value,
@@ -791,8 +803,21 @@ usePageAdapter({
     if (action === 'get_form_state') {
       return { form: { name: form.name, dsType: form.dsType, host: form.host, port: form.port, databaseName: form.databaseName } }
     }
+    if (action === 'apply_draft') {
+      const draft = args?.draftPayload?.form ?? args?.draftPayload ?? args?.form ?? args?.draft
+      if (!draft || typeof draft !== 'object' || !['name','dsType','host','databaseName','port'].some(k=>k in draft)) return { status: 'unsupported' }
+      if (!modalOpen.value) openModal()
+      for (const key of ['name','dsType','host','databaseName'] as const) {
+        if (typeof draft[key] === 'string') form[key] = draft[key]
+      }
+      if (Number.isInteger(draft.port) && draft.port > 0 && draft.port < 65536) form.port = draft.port
+      return { applied: true, saved: false }
+    }
     if (action === 'open_dialog') {
-      modalOpen.value = true
+      const targetId = args?.id ?? args?.datasourceId
+      const target = list.value.find(row=>String(row.id)===String(targetId))
+      if (targetId && !target) return { status:'unsupported' }
+      openModal(target)
       pageRevision.value++
       return { opened: 'datasource-modal' }
     }

@@ -4,6 +4,9 @@ import java.util.List;
 import com.datacollect.common.BusinessException;
 
 public record AuthPrincipal(Long userId, String username, List<String> roles, List<String> permissions) {
+    public static final AuthPrincipal SHARED_WORKSPACE =
+            new AuthPrincipal(-1L, "shared-workspace", List.of("ADMIN", "WORKSPACE"), List.of());
+
     public boolean isAdmin() {
         return roles != null && (roles.contains("ADMIN") || roles.contains("WORKSPACE"));
     }

@@ -153,39 +153,4 @@ public class TaskSchedulerService {
             throw new BusinessException("清理历史映射调度失败: " + e.getMessage());
         }
     }
-
-    public void scheduleAutomateJob(Long ruleId, String scheduleExpr, boolean enabled) {
-        JobKey jobKey = JobKey.jobKey("auto-" + ruleId, "AUTOMATE");
-        TriggerKey triggerKey = TriggerKey.triggerKey("auto-trig-" + ruleId, "AUTOMATE");
-        try {
-            if (scheduler.checkExists(jobKey)) {
-                scheduler.deleteJob(jobKey);
-            }
-            if (!enabled || scheduleExpr == null || scheduleExpr.isBlank()) {
-                return;
-            }
-            JobDetail job = JobBuilder.newJob(com.datacollect.automate.AutomateQuartzJob.class)
-                    .withIdentity(jobKey)
-                    .usingJobData("ruleId", ruleId)
-                    .build();
-            String expr = scheduleExpr.trim();
-            Trigger trigger;
-            if (expr.matches("\\d+")) {
-                int sec = Math.max(10, Integer.parseInt(expr));
-                trigger = TriggerBuilder.newTrigger()
-                        .withIdentity(triggerKey)
-                        .startNow()
-                        .withSchedule(SimpleScheduleBuilder.simpleSchedule().withIntervalInSeconds(sec).repeatForever())
-                        .build();
-            } else {
-                trigger = TriggerBuilder.newTrigger()
-                        .withIdentity(triggerKey)
-                        .withSchedule(CronScheduleBuilder.cronSchedule(expr))
-                        .build();
-            }
-            scheduler.scheduleJob(job, trigger);
-        } catch (Exception e) {
-            throw new BusinessException("配置定时监控调度失败: " + e.getMessage());
-        }
-    }
 }

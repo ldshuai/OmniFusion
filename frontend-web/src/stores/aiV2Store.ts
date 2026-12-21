@@ -6,7 +6,6 @@ import {
   exportConversation,
   getMessages,
   getPlan,
-  listConversations,
   listModels,
   startRun,
   streamSse,
@@ -15,11 +14,19 @@ import {
   type MessageItem,
   type ModelOption,
   type PlanDetail,
-  type ToolActivity
+  type ToolActivity,
 } from '../api/aiV2'
 import { account } from '../api/session'
 import { getActivePageDescriptor } from '../assistant/PageRegistry'
+import {
+  aiProjectState,
+  findConversationInProjects,
+  loadProjectConversations,
+  loadProjects,
+  resetProjectState,
+} from './aiProjectStore'
 
+import http from '../api/http'
 export interface DraftAttachment {
   fileRef: string
   resourceRef: string
@@ -46,13 +53,56 @@ export const aiV2State = reactive({
 
   draftText: '',
   draftFiles: [] as DraftAttachment[],
-  initialized: false
+  initialized: false,
+  cursor: '',
+  loadingHistory: false,
+  sending: false,
+  pageEnabled: true,
+  tools: [] as { name: string; skill: string; description: string; kind: string }[],
+  withoutMemory: false,
+  refs: [] as string[],
+  skill: '',
+  regenerate: false,
+  pendingProjectId: '' as string,
 })
 
 export const activeConversation = computed(
-  () => aiV2State.conversations.find(c => c.id === aiV2State.activeId) || null
+  () =>
+    aiV2State.conversations.find((c) => c.id === aiV2State.activeId) ||
+    findConversationInProjects(aiV2State.activeId) ||
+    null,
 )
 
+const drafts = new Map<string, any>()
+let historyVersion = 0
+let listVersion = 0
+function switchDraft(id: string) {
+  const s = aiV2State
+  if (s.activeId === id) return
+  drafts.set(s.activeId, {
+    draftText: s.draftText,
+    draftFiles: s.draftFiles,
+    refs: s.refs,
+    skill: s.skill,
+    regenerate: s.regenerate,
+  })
+  Object.assign(s, drafts.get(id) ?? { draftText: '', draftFiles: [], refs: [], skill: '', regenerate: false })
+  s.activeId = id
+}
+export function blankChat() {
+  stopV2Sse()
+  historyVersion++
+  switchDraft('')
+  Object.assign(aiV2State, {
+    messages: [],
+    activities: [],
+    activePlan: null,
+    runId: '',
+    runState: 'idle',
+    connectionNotice: '',
+    loadingHistory: false,
+  })
+}
 let sseAbort: AbortController | null = null
 let reconnectTimer: number | undefined
 let reconnectAttempts = 0
@@ -71,6 +121,23 @@ export function stopV2Sse() {
 
 export function resetAllV2State() {
   stopV2Sse()
+  drafts.clear()
+  historyVersion++
+  listVersion++
+  Object.assign(aiV2State, {
+    refs: [],
+    skill: '',
+    regenerate: false,
+    withoutMemory: false,
+    pageEnabled: true,
+    tools: [],
+    models: [],
+    selectedModel: undefined,
+    showArchived: false,
+    searchText: '',
+    cursor: '',
+    loadingHistory: false,
+  })
   aiV2State.conversations = []
   aiV2State.activeId = ''
   aiV2State.messages = []
@@ -82,7 +149,9 @@ export function resetAllV2State() {
   aiV2State.connectionNotice = ''
   aiV2State.draftText = ''
   aiV2State.draftFiles = []
+  aiV2State.pendingProjectId = ''
   aiV2State.initialized = false
+  resetProjectState()
 }
 
 export async function loadModelsAndConversations() {
@@ -91,37 +160,67 @@ export async function loadModelsAndConversations() {
     aiV2State.models = []
     return
   }
+  const v = ++listVersion
   aiV2State.loadingList = true
   try {
-    const [m, c] = await Promise.all([
-      listModels().catch(() => []),
-      listConversations({
-        query: aiV2State.searchText.trim() || undefined,
-        archived: aiV2State.showArchived
-      }).catch(() => [])
+    const [models, tools, page] = await Promise.all([
+      aiV2State.initialized && aiV2State.models.length ? aiV2State.models : listModels().catch(() => []),
+      aiV2State.tools.length ? aiV2State.tools : http.get('/ai/v2/tools').catch(() => []),
+      conversationPage(''),
+      aiProjectState.projects.length ? Promise.resolve() : loadProjects().catch(() => {}),
     ])
-    aiV2State.models = m
-    if (!aiV2State.selectedModel && m.length > 0) {
-      aiV2State.selectedModel = (m.find(x => x.isDefault) || m[0]).modelId
-    }
-    aiV2State.conversations = c
+    if (v !== listVersion) return
+    aiV2State.models = models
+    aiV2State.tools = tools as any
+    aiV2State.selectedModel ||= (models.find((m) => m.isDefault) || models[0])?.modelId
+    aiV2State.conversations = page.items
+    aiV2State.cursor = page.nextCursor
     aiV2State.initialized = true
   } finally {
-    aiV2State.loadingList = false
+    if (v === listVersion) aiV2State.loadingList = false
   }
 }
 
+function conversationPage(cursor: string): Promise<any> {
+  const q = aiV2State.searchText.trim()
+  return http.get('/ai/v2/conversations', {
+    params: {
+      query: q,
+      archived: aiV2State.showArchived,
+      unassignedOnly: !q && !aiV2State.showArchived ? true : undefined,
+      cursor,
+      limit: 30,
+    },
+  })
+}
+export async function moreChats() {
+  const v = listVersion,
+    c = aiV2State.cursor
+  if (!c || aiV2State.loadingList) return
+  aiV2State.loadingList = true
+  try {
+    const page = await conversationPage(c)
+    if (v === listVersion) {
+      aiV2State.conversations.push(
+        ...page.items.filter((x: any) => !aiV2State.conversations.some((y) => y.id === x.id)),
+      )
+      aiV2State.cursor = page.nextCursor
+    }
+  } finally {
+    if (v === listVersion) aiV2State.loadingList = false
+  }
+}
 export async function ensureActiveConversationRestored() {
   if (!account.value) return
   if (!aiV2State.initialized) {
     await loadModelsAndConversations()
   }
-  if (aiV2State.activeId && aiV2State.conversations.some(c => c.id === aiV2State.activeId)) {
+  if (aiV2State.activeId) {
     return
   }
   try {
-    const saved = sessionStorage.getItem('omni_ai_active_conv')
-    if (saved && aiV2State.conversations.some(c => c.id === saved)) {
+    const saved = sessionStorage.getItem(activeStorageKey())
+    if (saved && !aiV2State.activeId) {
       await selectV2Conversation(saved)
     }
   } catch {
@@ -129,38 +228,30 @@ export async function ensureActiveConversationRestored() {
   }
 }
 
-export async function createNewV2Conversation(title = '新会话') {
-  stopV2Sse()
-  const created = await createConversation(title, aiV2State.selectedModel || undefined)
-  aiV2State.conversations.unshift(created)
-  aiV2State.activeId = created.id
-  aiV2State.selectedModel = created.modelId || aiV2State.selectedModel
-  aiV2State.messages = []
-  aiV2State.activities = []
-  aiV2State.activePlan = null
-  aiV2State.runId = ''
-  aiV2State.runState = 'idle'
-  aiV2State.connectionNotice = ''
-  return created
-}
-
 export async function selectV2Conversation(id: string) {
   stopV2Sse()
-  aiV2State.activeId = id
+  const version = ++historyVersion
+  switchDraft(id)
+  Object.assign(aiV2State, { messages: [], runId: '', runState: 'idle', loadingHistory: true })
   aiV2State.activities = []
   aiV2State.activePlan = null
   aiV2State.connectionNotice = ''
 
-  const matched = aiV2State.conversations.find(c => c.id === id)
+  const matched =
+    aiV2State.conversations.find((c) => c.id === id) || findConversationInProjects(id)
   if (matched?.modelId) {
     aiV2State.selectedModel = matched.modelId
   }
 
-  const res: any = await getMessages(id)
-  aiV2State.messages = res.items || []
-  if (Array.isArray(res.toolActivities) && res.toolActivities.length > 0) {
-    aiV2State.activities = res.toolActivities
+  let res: any
+  try {
+    res = await getMessages(id)
+  } finally {
+    if (version === historyVersion) aiV2State.loadingHistory = false
   }
+  if (version !== historyVersion) return
+  aiV2State.messages = res.items || []
+
   if (res.plan && res.plan.id) {
     aiV2State.activePlan = res.plan
   }
@@ -175,9 +266,9 @@ export async function selectV2Conversation(id: string) {
     if (!lastMsg || lastMsg.role !== 'assistant') {
       aiV2State.messages.push({
         id: 'resume-' + activeRunId,
-        ordinal: aiV2State.messages.length + 1,
+        ordinal: Number(aiV2State.messages[aiV2State.messages.length - 1]?.ordinal || 0) + 1,
         role: 'assistant',
-        body: res.activeRun.partialBody || ''
+        body: res.activeRun.partialBody || '',
       })
     }
     subscribeV2Run(activeRunId, lastSeq)
@@ -187,36 +278,59 @@ export async function selectV2Conversation(id: string) {
   }
 }
 
-export async function sendV2Message(explicitText?: string): Promise<boolean> {
+export async function sendV2Message(explicitText?: string, projectId?: string | null): Promise<boolean> {
+  const s = aiV2State
+  if (s.sending || s.loadingHistory) return false
+  s.sending = true
+  try {
+    return await submit(explicitText, projectId)
+  } finally {
+    s.sending = false
+  }
+}
+async function submit(explicitText?: string, explicitProjectId?: string | null): Promise<boolean> {
   const text = (explicitText ?? aiV2State.draftText).trim()
   if (!text || aiV2State.runState === 'running') return false
 
+  const before = historyVersion
+  const draft = aiV2State.draftText
+  const attachments = explicitText === undefined ? [...aiV2State.draftFiles] : []
+  const refs = explicitText === undefined ? [...aiV2State.refs] : []
+  const skill = explicitText === undefined ? aiV2State.skill : ''
+  const targetProjectId = explicitProjectId !== undefined ? explicitProjectId : aiV2State.pendingProjectId || null
   if (!aiV2State.activeId) {
-    const created = await createConversation(text.slice(0, 28), aiV2State.selectedModel || undefined)
-    aiV2State.conversations.unshift(created)
+    const created = await createConversation(text.slice(0, 28), aiV2State.selectedModel || undefined, targetProjectId)
+    if (before !== historyVersion) return false
+    drafts.delete('')
+    aiV2State.pendingProjectId = ''
+    if (created.projectId) {
+      const list = aiProjectState.projectConversations[created.projectId] || []
+      aiProjectState.projectConversations[created.projectId] = [created, ...list.filter((c) => c.id !== created.id)]
+    } else {
+      aiV2State.conversations.unshift(created)
+    }
     aiV2State.activeId = created.id
     if (created.modelId) aiV2State.selectedModel = created.modelId
   }
 
   const clientMessageId = 'm-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
-  const attachments = [...aiV2State.draftFiles]
+  const id = aiV2State.activeId
   const userMsg: MessageItem = {
     id: clientMessageId,
-    ordinal: aiV2State.messages.length + 1,
+    ordinal: Number(aiV2State.messages[aiV2State.messages.length - 1]?.ordinal || 0) + 1,
     role: 'user',
     body: text,
-    artifacts: attachments.length > 0 ? attachments.map(a => ({ kind: 'attachment', ...a })) : []
+    artifacts: attachments.length > 0 ? attachments.map((a) => ({ kind: 'attachment', ...a })) : [],
   }
   const assistantMsg: MessageItem = {
     id: 'a-' + clientMessageId,
-    ordinal: aiV2State.messages.length + 2,
+    ordinal: userMsg.ordinal + 1,
     role: 'assistant',
-    body: ''
+    body: '',
   }
+  aiV2State.runId = ''
   aiV2State.messages.push(userMsg, assistantMsg)
-  if (explicitText === undefined) {
-    aiV2State.draftText = ''
-  }
+
   aiV2State.activities = []
   aiV2State.connectionNotice = ''
   aiV2State.runState = 'running'
@@ -224,12 +338,20 @@ export async function sendV2Message(explicitText?: string): Promise<boolean> {
   try {
     const handle = await startRun(aiV2State.activeId, {
       clientMessageId,
-      text,
-      page: getActivePageDescriptor() || undefined,
-      fileRefs: attachments.map(f => f.fileRef),
-      modelId: aiV2State.selectedModel || undefined
+      text: [skill ? '请使用技能 ' + skill + '。' : '', refs.length ? '引用资源：' + refs.join('、') : '', text]
+        .filter(Boolean)
+        .join('\n'),
+      regenerate: aiV2State.regenerate,
+      page: {
+        ...(aiV2State.pageEnabled ? getActivePageDescriptor() : {}),
+        withoutMemory: aiV2State.withoutMemory,
+      },
+      fileRefs: attachments.map((f) => f.fileRef),
+      modelId: aiV2State.selectedModel || undefined,
     })
-    aiV2State.draftFiles = []
+    if (before !== historyVersion || id !== aiV2State.activeId) return true
+    if (explicitText === undefined && aiV2State.draftText === draft)
+      Object.assign(aiV2State, { draftText: '', draftFiles: [], refs: [], skill: '', regenerate: false })
     aiV2State.runId = handle.runId
     // 每次新运行按 runId 独立从 0 计数，彻底避免第 2 轮事件被上一轮 lastSeq 过滤
     aiV2State.lastSeqByRun[handle.runId] = 0
@@ -237,19 +359,38 @@ export async function sendV2Message(explicitText?: string): Promise<boolean> {
     subscribeV2Run(handle.runId, 0)
     return true
   } catch (err: any) {
+    if (before !== historyVersion) return false
     aiV2State.runState = 'failed'
-    assistantMsg.body = err?.message || '发送失败：请检查登录状态与 DeerFlow 服务连通性。'
+    aiV2State.messages.splice(-2)
+    aiV2State.connectionNotice = '发送失败，输入已保留。请检查连接后重试。'
     return false
   }
 }
 
+async function reconcile(run: string) {
+  const id = aiV2State.activeId
+  const result: any = await getMessages(id).catch(() => null)
+  if (!result || id !== aiV2State.activeId || aiV2State.runId !== run || aiV2State.runState === 'running') return
+  const first = result.items[0]?.ordinal ?? 1
+  aiV2State.messages = [...aiV2State.messages.filter((m) => m.ordinal < first), ...result.items]
+  aiV2State.activities = []
+  aiV2State.activePlan = result.plan
+  void loadModelsAndConversations()
+}
 export async function stopV2Run() {
   if (!aiV2State.runId) return
   const target = aiV2State.runId
   stopV2Sse()
-  await cancelRun(target).catch(() => {})
+  try {
+    await cancelRun(target)
+  } catch {
+    subscribeV2Run(target, aiV2State.lastSeqByRun[target] || 0)
+    return
+  }
+  if (target !== aiV2State.runId) return
   aiV2State.runState = 'idle'
   aiV2State.connectionNotice = '已停止生成'
+  void reconcile(target)
 }
 
 export function subscribeV2Run(targetRunId: string, afterSeq: number) {
@@ -265,7 +406,7 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
     signal: controller.signal,
     onEvent: (evt) => {
       // 只处理当前活动 run 的事件
-      if (aiV2State.runId && targetRunId !== aiV2State.runId) return
+      if (controller.signal.aborted || targetRunId !== aiV2State.runId) return
       const seqNum = Number(evt.id || evt.data?.seq || 0)
       if (seqNum > 0) {
         const prev = aiV2State.lastSeqByRun[targetRunId] ?? 0
@@ -280,9 +421,9 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
         if (!last || last.role !== 'assistant') {
           last = {
             id: 'stream-' + targetRunId,
-            ordinal: aiV2State.messages.length + 1,
+            ordinal: Number(aiV2State.messages[aiV2State.messages.length - 1]?.ordinal || 0) + 1,
             role: 'assistant',
-            body: ''
+            body: '',
           }
           aiV2State.messages.push(last)
         }
@@ -292,36 +433,50 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
           id: `${evt.data?.tool || 'tool'}-${seqNum}`,
           tool: String(evt.data?.tool || 'tool'),
           status: 'running',
-          expanded: false
+          expanded: false,
         })
       } else if (evt.event === 'tool.result') {
         const toolName = String(evt.data?.tool || '')
-        const existing = [...aiV2State.activities].reverse().find(a => a.tool === toolName && a.status === 'running')
+        const existing = [...aiV2State.activities]
+          .reverse()
+          .find((a) => a.tool === toolName && a.status === 'running')
         const st = (evt.data?.status || 'ok') as ToolActivity['status']
         if (existing) {
           existing.status = st
+          existing.data = evt.data?.data
           existing.operationId = evt.data?.operationId
           existing.summary = JSON.stringify(evt.data?.data ?? evt.data?.error ?? {}, null, 2)
         } else {
           aiV2State.activities.push({
             id: `${toolName}-${seqNum}`,
             tool: toolName,
+            data: evt.data?.data,
             status: st,
             operationId: evt.data?.operationId,
-            summary: JSON.stringify(evt.data?.data ?? evt.data?.error ?? {}, null, 2)
+            summary: JSON.stringify(evt.data?.data ?? evt.data?.error ?? {}, null, 2),
           })
         }
         // 若工具返回包含 planId，自动刷新任务计划面板
         const maybePlanId = evt.data?.data?.id || evt.data?.data?.planId
         if (toolName.startsWith('plan_') && typeof maybePlanId === 'string' && maybePlanId.length >= 32) {
-          void getPlan(maybePlanId).then(p => { aiV2State.activePlan = p }).catch(() => {})
+          void getPlan(maybePlanId)
+            .then((p) => {
+              aiV2State.activePlan = p
+            })
+            .catch(() => {})
         }
       } else if (evt.event === 'plan.step') {
         const planId = evt.data?.planId
         if (typeof planId === 'string' && planId) {
-          void getPlan(planId).then(p => { aiV2State.activePlan = p }).catch(() => {})
+          void getPlan(planId)
+            .then((p) => {
+              aiV2State.activePlan = p
+            })
+            .catch(() => {})
         } else if (aiV2State.activePlan && evt.data?.stepId) {
-          const step = aiV2State.activePlan.steps.find(s => s.stepKey === evt.data.stepId || s.id === evt.data.stepId)
+          const step = aiV2State.activePlan.steps.find(
+            (s) => s.stepKey === evt.data.stepId || s.id === evt.data.stepId,
+          )
           if (step && evt.data.status) {
             step.state = String(evt.data.status)
             if (evt.data.data?.instanceRef) step.instanceRef = String(evt.data.data.instanceRef)
@@ -336,12 +491,14 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
       } else if (evt.event === 'run.done') {
         aiV2State.runState = 'idle'
         stopV2Sse()
+        void reconcile(targetRunId)
       } else if (evt.event === 'run.failed') {
         aiV2State.runState = 'failed'
         aiV2State.connectionNotice = String(evt.data?.message || '运行失败')
         stopV2Sse()
+        void reconcile(targetRunId)
       }
-    }
+    },
   }).catch((err: any) => {
     if (controller.signal.aborted) return
     if (err?.message === 'SSE_EXPIRED') {
@@ -350,7 +507,11 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
       return
     }
     // 断线自动按 Last-Event-ID 重连，不重新发起新生成（P04-03）
-    if (aiV2State.runState === 'running' && aiV2State.runId === targetRunId && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
+    if (
+      aiV2State.runState === 'running' &&
+      aiV2State.runId === targetRunId &&
+      reconnectAttempts < MAX_RECONNECT_ATTEMPTS
+    ) {
       reconnectAttempts++
       aiV2State.connectionNotice = `连接中断，正在按序号恢复（第 ${reconnectAttempts} 次）…`
       const resumeSeq = aiV2State.lastSeqByRun[targetRunId] ?? 0
@@ -368,19 +529,21 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
 
 export async function updateV2ConversationMeta(
   id: string,
-  patch: Partial<Pick<ConversationItem, 'title' | 'pinned' | 'archived' | 'modelId'>> & { revision?: number }
+  patch: Partial<Pick<ConversationItem, 'title' | 'pinned' | 'archived' | 'modelId'>> & { revision?: number },
 ) {
   const updated = await updateConversation(id, patch)
-  const target = aiV2State.conversations.find(c => c.id === id)
+  const target = aiV2State.conversations.find((c) => c.id === id) || findConversationInProjects(id)
   if (target) Object.assign(target, updated)
   return updated
 }
 
 export async function deleteV2ConversationById(id: string) {
+  const existing = aiV2State.conversations.find((c) => c.id === id) || findConversationInProjects(id)
+  const prevProjectId = existing?.projectId
   await deleteConversation(id)
   if (aiV2State.activeId === id) {
-    stopV2Sse()
-    aiV2State.activeId = ''
+    blankChat()
+    drafts.delete(id)
     aiV2State.messages = []
     aiV2State.activities = []
     aiV2State.activePlan = null
@@ -388,6 +551,9 @@ export async function deleteV2ConversationById(id: string) {
     aiV2State.runState = 'idle'
   }
   await loadModelsAndConversations()
+  if (prevProjectId) {
+    await loadProjectConversations(prevProjectId)
+  }
 }
 
 export async function exportV2ConversationFile(format: 'md' | 'json', convId = aiV2State.activeId) {
@@ -403,19 +569,30 @@ export async function exportV2ConversationFile(format: 'md' | 'json', convId = a
   URL.revokeObjectURL(url)
 }
 
-watch(() => aiV2State.activeId, (val) => {
-  try {
-    if (val) sessionStorage.setItem('omni_ai_active_conv', val)
-    else sessionStorage.removeItem('omni_ai_active_conv')
-  } catch {
-    // ignore
-  }
-})
+function activeStorageKey() {
+  return account.value?.roles.includes('WORKSPACE')
+    ? 'omni_ai_workspace_' + account.value.id
+    : 'omni_ai_active_conv'
+}
+watch(
+  () => aiV2State.activeId,
+  (val) => {
+    try {
+      if (val) sessionStorage.setItem(activeStorageKey(), val)
+      else sessionStorage.removeItem(activeStorageKey())
+    } catch {
+      // ignore
+    }
+  },
+)
 
 // 换号或登出时彻底清空本地会话、草稿与活动引用（P04-T2）
-watch(() => account.value?.id, () => {
-  resetAllV2State()
-  if (account.value) {
-    void loadModelsAndConversations()
-  }
-})
+watch(
+  () => account.value?.id,
+  () => {
+    resetAllV2State()
+    if (account.value) {
+      void loadModelsAndConversations()
+    }
+  },
+)

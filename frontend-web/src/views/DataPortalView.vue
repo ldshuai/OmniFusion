@@ -1613,8 +1613,10 @@ const onWbViewChange = (v: any) => {
 
 const onAiOpenDataProduct = (evt: Event) => {
   const detail = (evt as CustomEvent).detail
-  if (!detail?.productId) return
-  openDetail(Number(detail.productId))
+  const id = Number(detail?.productId)
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  // 请求失败由 HTTP 拦截器提示。
+  void openProductDetail(id).catch(() => {})
 }
 
 onMounted(async () => {
@@ -1637,9 +1639,11 @@ usePageAdapter({
     productCount: portalProducts.value.length
   }),
   onCommand: async (action, args) => {
-    if (action === 'open_dialog' && args?.productId) {
-      window.dispatchEvent(new CustomEvent('omni:ai-open-data-product', { detail: { productId: Number(args.productId) } }))
-      return { opened: 'product-detail', productId: Number(args.productId) }
+    if (action === 'open_dialog') {
+      const productId = Number(args?.productId)
+      if (!Number.isSafeInteger(productId) || productId <= 0) throw new Error('无效的数据产品编号')
+      await openProductDetail(productId)
+      return { opened: 'product-detail', productId }
     }
     if (action === 'highlight' && args?.keyword !== undefined) {
       portalKw.value = String(args.keyword)

@@ -70,10 +70,10 @@ class AssistantDatabaseRegressionTest {
     @Test void activeRunRevocationAndLateCancel() {
         var auth=mock(AuthService.class);
         var access=new RunAccess(db,auth);
-        var ctx=new ToolRegistry.ToolCallContext(run.toString(),OWNER,"user:"+OWNER,"global",conv.toString(),Set.of("bi_delete_folder"),true);
+        var ctx=new ToolRegistry.ToolCallContext(run.toString(),OWNER,"user:"+OWNER,"global",conv.toString(),Set.of("portal_delete_tag"),true);
         var registry=new ToolRegistry(mapper);
         registry.loadCatalog();
-        var tool=registry.findDefinition("bi_delete_folder").orElseThrow();
+        var tool=registry.findDefinition("portal_delete_tag").orElseThrow();
         var admin=new AuthPrincipal(OWNER,"test",List.of("ADMIN"),List.of());
         when(auth.loadPrincipal(OWNER)).thenReturn(admin,new AuthPrincipal(OWNER,"test",List.of(),List.of()),admin);
         assertTrue(access.permits(ctx,tool));
@@ -85,7 +85,7 @@ class AssistantDatabaseRegressionTest {
     }
 
     @Test void orderOwnershipIdempotencyAndLateOutcome() {
-        String tool="bi_create_folder";
+        String tool="portal_create_tag";
         var plan=plans.createForRun(run,OWNER,conv,"two",List.of(
             Map.of("stepKey","a","intent",Map.of("tool",tool)),
             Map.of("stepKey","b","dependsOn",List.of("a"),"intent",Map.of("tool",tool))));
@@ -186,7 +186,7 @@ class AssistantDatabaseRegressionTest {
 
     @Test void busyTargetRollsBackContinuation() throws Exception {
         UUID plan=UUID.fromString(plans.createPlan(OWNER,conv,"resume",List.of(
-                Map.of("stepKey","a","intent",Map.of("tool","bi_create_folder")))).get("id").toString());
+                Map.of("stepKey","a","intent",Map.of("tool","portal_create_tag")))).get("id").toString());
         var gateway=mock(DeerFlowSessionClient.class);
         when(gateway.resolveAndValidateModel("omnifusion")).thenReturn("omnifusion");
         var conversations=new ConversationService(db,gateway,plans,mapper);

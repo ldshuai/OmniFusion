@@ -122,7 +122,7 @@ public class WorkspaceService {
     }
 
     /**
-     * 通用属性条件匹配（供 BI 筛选、自动化触发与告警评估复用）。
+     * 通用属性条件匹配（供告警评估使用）。
      */
     public static boolean matchesCondition(Object actual, String op, Object expected) {
         String normOp = op == null ? "eq" : op.trim().toLowerCase(Locale.ROOT);

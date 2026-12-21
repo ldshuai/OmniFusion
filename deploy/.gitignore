@@ -1,0 +1,7 @@
+# 旧版单机环境的凭据、会话、构建产物及离线包
+/deerflow-admin/
+/deerflow/*.orig
+/images/
+/flink-usrlib/
+/SHA256SUMS
+/compose.*.local.yml

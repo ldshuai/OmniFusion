@@ -40,8 +40,16 @@ public class SourceAndFileTools {
         registry.registerHandler("datasource_test", (ctx, args) ->
                 dataSourceService.testConnection(reqLong(args, "id")));
 
-        registry.registerHandler("datasource_list_tables", (ctx, args) ->
-                Map.of("tables", dataSourceService.listTables(reqLong(args, "id"))));
+        registry.registerHandler("datasource_list_tables", (ctx, args) -> {
+            int page = ((Number) args.getOrDefault("page", 1)).intValue();
+            int size = ((Number) args.getOrDefault("size", args.getOrDefault("limit", 50))).intValue();
+            List<String> tables = dataSourceService.listTables(reqLong(args, "id")).stream().sorted().toList();
+            int total = tables.size();
+            int start = (int) Math.min(total, (long) (page - 1) * size);
+            int end = start + Math.min(size, total - start);
+            return Map.of("tables", tables.subList(start, end), "page", page, "size", size,
+                    "total", total, "hasMore", end < total);
+        });
 
         registry.registerHandler("datasource_get_table_schema", (ctx, args) ->
                 Map.of("columns", dataSourceService.getTableSchema(reqLong(args, "id"), reqStr(args, "tableName"))));

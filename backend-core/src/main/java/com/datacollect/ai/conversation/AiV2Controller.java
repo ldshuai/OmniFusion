@@ -67,6 +67,26 @@ public class AiV2Controller {
         return Result.ok(Map.of("items", conversationService.listModels()));
     }
 
+    @GetMapping("/tools")
+    public Result<?> tools(@AuthenticationPrincipal AuthPrincipal user) {
+        requireUser(user);
+        return Result.ok(toolRegistry.allDefinitions().stream()
+                .filter(t -> toolRegistry.hasHandler(t.name()) && isToolAllowedForUser(user, t))
+                .map(t -> Map.of("name", t.name(), "description", t.description(), "kind", t.kind(),
+                        "skill", t.meta().getOrDefault("skill", ""))).toList());
+    }
+
+    @PostMapping("/conversations/{id}/branches/{message}")
+    public Result<?> branch(@AuthenticationPrincipal AuthPrincipal user, @PathVariable UUID id,
+                            @PathVariable UUID message) {
+        return Result.ok(conversationService.branch(requireUser(user), id, message));
+    }
+
+    @DeleteMapping("/memory/facts/{id}")
+    public Result<?> deleteFact(@AuthenticationPrincipal AuthPrincipal user, @PathVariable String id) {
+        return Result.ok(deerFlow.deleteMemoryFact(requireUser(user),id));
+    }
+
     @PostMapping("/conversations")
     public ResponseEntity<Result<Map<String, Object>>> createConversation(
             @AuthenticationPrincipal AuthPrincipal user,
@@ -75,8 +95,9 @@ public class AiV2Controller {
         Long ownerId = requireUser(user);
         String title = body == null ? null : strOrNull(body.get("title"));
         String modelId = body == null ? null : strOrNull(body.get("modelId"));
+        String projectId = body == null ? null : strOrNull(body.get("projectId"));
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(Result.ok(conversationService.createConversation(ownerId, title, modelId)));
+                .body(Result.ok(conversationService.createConversation(ownerId, title, modelId, projectId)));
     }
 
     @GetMapping("/conversations")
@@ -85,9 +106,23 @@ public class AiV2Controller {
             @RequestParam(required = false) String query,
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) Boolean archived,
+            @RequestParam(required = false) String projectId,
+            @RequestParam(required = false) Boolean unassignedOnly,
             @RequestParam(defaultValue = "50") int limit
     ) {
-        return Result.ok(conversationService.listConversations(requireUser(user), query, cursor, archived, limit));
+        return Result.ok(conversationService.listConversations(
+                requireUser(user), query, cursor, archived, projectId, unassignedOnly, limit
+        ));
+    }
+
+    @PatchMapping("/conversations/{id}/project")
+    public Result<Map<String, Object>> moveConversationToProject(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        String projectId = body == null ? null : strOrNull(body.get("projectId"));
+        return Result.ok(conversationService.moveConversationToProject(requireUser(user), id, projectId));
     }
 
     @GetMapping("/conversations/{id}/messages")
@@ -207,6 +242,10 @@ public class AiV2Controller {
                 ? l.stream().map(String::valueOf).toList() : List.of();
         String modelId = strOrNull(body.get("modelId"));
         List<String> scopes = resolveAuthorizedTools(user);
+        if (Boolean.TRUE.equals(body.get("regenerate"))) {
+            scopes = scopes.stream().filter(name -> toolRegistry.findDefinition(name)
+                    .map(t -> "read".equals(t.kind())).orElse(false)).toList();
+        }
         if (scopes.isEmpty()) {
             throw new BusinessException(403, "当前账号未授予任何可用的治理工具权限");
         }

@@ -7,11 +7,9 @@ import com.datacollect.ai.interaction.PageBridge;
 import com.datacollect.auth.AuthController;
 import com.datacollect.auth.AuthPrincipal;
 import com.datacollect.auth.AuthService;
-import com.datacollect.automate.AutomateService;
 import com.datacollect.common.BusinessException;
 import com.datacollect.etl.DagValidator;
 import com.datacollect.etl.GraphPatchService;
-import com.datacollect.scheduler.TaskSchedulerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -66,33 +64,6 @@ class GovernanceFixesRegressionTest {
         BusinessException wrongType = assertThrows(BusinessException.class,
                 () -> draftService.resolvePayload(1L, ref, "portal_create_tag"));
         assertEquals(400, wrongType.getCode());
-    }
-
-    @Test
-    void automateSimulateIsPureDryRunAndReturnsCommittedFalse() {
-        JdbcTemplate jdbc = mock(JdbcTemplate.class);
-        TaskSchedulerService scheduler = mock(TaskSchedulerService.class);
-        when(jdbc.queryForList(contains("FROM automate_rule WHERE id = ?"), eq(61L)))
-                .thenReturn(List.of(Map.of(
-                        "id", 61L,
-                        "trigger_type", "THRESHOLD_BREACH",
-                        "trigger_cfg", "{\"field\":\"value\",\"op\":\">=\",\"threshold\":100}",
-                        "filter_json", "{}",
-                        "listen_fields", "[]",
-                        "action_params", "{\"msg\":\"val={{after.value}}\"}"
-                )));
-
-        AutomateService service = new AutomateService(jdbc, scheduler, mapper);
-        Map<String, Object> res = service.simulateRule(61L, Map.of(
-                "changeType", "UPDATED",
-                "pkValue", "SIM-9",
-                "after", Map.of("value", 250)
-        ));
-        assertEquals(true, res.get("matched"));
-        assertEquals(false, res.get("committed"));
-        // 严禁写入 automate_run_log 或查询级联规则
-        verify(jdbc, never()).update(contains("automate_run_log"), any(Object[].class));
-        verify(jdbc, never()).queryForList(contains("depends_on_id"), any(Object[].class));
     }
 
     @Test

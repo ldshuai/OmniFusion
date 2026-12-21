@@ -1,0 +1,196 @@
+# OmniFusion 受限 DeerFlow Gateway 配置模板（无密钥，环境变量从 ./deerflow/.env 注入）
+config_version: 69
+log_level: info
+
+logging:
+  enhance:
+    enabled: false
+    format: text
+
+lead_prompt_overlay:
+  prepend: |
+    你是 OmniFusion 平台内置的受限只读 AI 助手。
+    你只能调用显式注册的 OmniFusion 业务工具，禁止假设未查询到的系统状态，禁止建议或执行写操作、任务重跑、任意 SQL 或外部网络访问。
+    回答请使用简洁中文，严格基于工具返回的脱敏结果。
+
+extensions:
+  middlewares:
+    - class: omnifusion_ai.egress_guard:OmniEgressGuardMiddleware
+      apply_to: lead
+      kwargs:
+        allowed_tools:
+          - etl_catalog
+          - ops_failure_summary
+          - ops_instance
+
+token_usage:
+  enabled: false
+
+token_budget:
+  enabled: true
+  max_tokens: 32000
+  warn_threshold: 0.8
+  hard_stop_threshold: 1.0
+
+recursion_limit: 100
+max_recursion_limit: 200
+
+models:
+  # 本地平台助手。默认按 OpenAI 兼容接口配置，凭据在同目录 .env 中填写。
+  - name: omnifusion
+    display_name: OmniFusion
+    use: langchain_openai:ChatOpenAI
+    model: $OMNI_AI_MODEL
+    base_url: $OMNI_AI_BASE_URL
+    api_key: $OMNI_AI_API_KEY
+    max_retries: 2
+
+knowledge_base:
+  enabled: false
+  scope_selection_enabled: false
+
+tool_groups:
+  - name: omnifusion
+
+tools:
+  - name: etl_catalog
+    group: omnifusion
+    use: omnifusion_ai.tools:etl_catalog_tool
+  - name: ops_failure_summary
+    group: omnifusion
+    use: omnifusion_ai.tools:ops_failure_summary_tool
+  - name: ops_instance
+    group: omnifusion
+    use: omnifusion_ai.tools:ops_instance_tool
+
+tool_search:
+  enabled: false
+
+tool_output:
+  enabled: false
+
+tool_artifacts:
+  enabled: false
+
+suggestions:
+  enabled: false
+
+input_polish:
+  enabled: false
+
+loop_detection:
+  enabled: true
+  warn_threshold: 3
+  hard_limit: 5
+  window_size: 12
+  max_tracked_threads: 50
+  tool_freq_warn: 10
+  tool_freq_hard_limit: 15
+
+pii_redaction:
+  enabled: false
+
+read_before_write:
+  enabled: false
+
+harness_guard:
+  enabled: false
+
+projects:
+  summaries_enabled: false
+
+safety_finish_reason:
+  enabled: true
+
+uploads:
+  max_files: 0
+  max_file_size: 0
+  max_total_size: 0
+  auto_convert_documents: false
+
+sandbox:
+  use: deerflow.sandbox.local:LocalSandboxProvider
+  prewarm: false
+  prewarm_max_concurrent: 1
+
+subagent_runtime:
+  checkpoint_enabled: false
+  max_running: 1
+  max_queued: 4
+  admission_policy: reject
+  queue_timeout_seconds: 30
+
+subagent_batches:
+  enabled: false
+
+verification:
+  receipts_enabled: false
+  judge_enabled: false
+
+hitl_approval:
+  enabled: false
+
+computer_use:
+  enabled: false
+
+title:
+  enabled: false
+
+task_continuity:
+  enabled: false
+
+summarization:
+  enabled: false
+
+memory:
+  enabled: false
+  injection_enabled: false
+
+blob_storage:
+  enabled: false
+  backend: local_fs
+  backend_config: {}
+
+agents_api:
+  enabled: false
+
+skill_evolution:
+  enabled: false
+
+database:
+  backend: sqlite
+  sqlite_dir: /tmp/deer-flow-runtime/data
+  pool_recycle: 300
+  command_timeout: 30
+  checkpoint_channel_mode: full
+
+run_events:
+  backend: memory
+  max_trace_content: 1
+  track_token_usage: false
+  producer_fencing: "off"
+
+agent_storage:
+  backend: file
+
+scheduler:
+  enabled: false
+  tool_enabled: false
+
+sidebar_run_status: false
+
+mcp_agent_auth: {}
+
+mcp_tasks:
+  enabled: false
+
+deployment:
+  multi_instance: false
+
+run_ownership:
+  lease_seconds: 30
+  grace_seconds: 10
+  heartbeat_enabled: false
+
+authorization:
+  enabled: false

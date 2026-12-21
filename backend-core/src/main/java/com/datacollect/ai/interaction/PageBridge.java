@@ -21,7 +21,7 @@ public class PageBridge {
             "source.list", "file.browser", "pipeline.hub",
             "etl.canvas", "realtime.canvas", "spider.canvas",
             "form.workbench", "quality.dashboard", "service.dev",
-            "portal.product", "bi.dashboard", "automation.rules",
+            "portal.product",
             "assistant.home"
     );
 

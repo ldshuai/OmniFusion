@@ -4,25 +4,28 @@ services:
     image: omnifusion/deerflow-gateway:local
     build:
       context: ${DEERFLOW_DIR:-../../deer-flow-main}
-      dockerfile: ../OmniFusion/deploy/deerflow/Gateway.Dockerfile
+      dockerfile: ${GATEWAY_DOCKERFILE:-../OmniFusion/deploy/deerflow/Gateway.Dockerfile}
     environment:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-not-configured}
       AUTH_TRUSTED_PROXIES: deerflow
       DEER_FLOW_PROJECT_ROOT: /app
+      OMNI_AGENT_OWNER: ${DF_OWNER_USER_ID:-}
       DEER_FLOW_HOME: /app/backend/.deer-flow
       DEER_FLOW_CONFIG_PATH: /app/backend/config.yaml
-      DEER_FLOW_EXTENSIONS_CONFIG_PATH: /app/backend/extensions_config.json
+      DEER_FLOW_EXTENSIONS_CONFIG_PATH: /app/backend/.deer-flow/config/extensions_config.json
       DEER_FLOW_INTERNAL_AUTH_TOKEN: ${DF_INTERNAL_TOKEN}
       DEER_FLOW_CREDENTIALS_KEY: ${DF_CREDENTIALS_KEY}
       OMNI_AI_DISCOVERY_TOKEN: ${OMNI_AI_DISCOVERY_TOKEN:?}
+    command: ["python", "/opt/prepare.py"]
     volumes:
+      - ./deerflow/prepare.py:/opt/prepare.py:ro
       - ./deerflow/initialize.py:/opt/initialize.py:ro
       - ../integration/deerflow/agents/data-governance.deerflow-agent.json:/opt/agent.json:ro
       - ./deerflow/config.yaml:/app/backend/config.yaml:ro
-      - ./deerflow/extensions_config.json:/app/backend/extensions_config.json:ro
+      - ./deerflow/extensions_config.json:/opt/extensions.seed.json:ro
       - df_home:/app/backend/.deer-flow
       - ${DEERFLOW_DIR:-../../deer-flow-main}/skills/public:/app/skills/public:ro
-      - ../integration/deerflow/agents/skills:/app/skills/custom:ro
+      - ../integration/deerflow/agents/skills:/opt/skills.seed:ro
     networks:
       default:
         aliases: [gateway]

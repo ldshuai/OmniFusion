@@ -1,6 +1,6 @@
 <template>
   <div class="app-shell">
-    <header class="app-header">
+    <header v-if="route.name !== 'assistant'" class="app-header">
       <div class="header-brand">
         <span class="brand-logo">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -12,7 +12,7 @@
             <path d="M5.2 19.2c2.1-1.1 3.9-1.1 6 0s3.9 1.1 7.6 0" opacity="0.9" />
           </svg>
         </span>
-        <h1 title="OmniFusion 数据采集与治理平台">OmniFusion 数据采集与治理平台</h1>
+        <h1 title="数据采集与治理平台">数据采集与治理平台</h1>
       </div>
 
       <div class="header-actions">
@@ -60,7 +60,7 @@
     </header>
 
     <a-layout class="app-workspace" :class="{ 'with-assistant': aiStore.sidebarOpen }">
-      <a-layout-sider
+      <a-layout-sider v-if="route.name !== 'assistant'"
         v-model:collapsed="collapsed"
         collapsible
         breakpoint="lg"
@@ -113,16 +113,6 @@
           <a-menu-item key="portal">
             <template #icon><AppstoreOutlined /></template>
             <span>数据门户</span>
-          </a-menu-item>
-
-          <a-menu-item key="bi-dashboard">
-            <template #icon><BarChartOutlined /></template>
-            <span>数据分析 BI</span>
-          </a-menu-item>
-
-          <a-menu-item key="automate">
-            <template #icon><ThunderboltOutlined /></template>
-            <span>自动化规则</span>
           </a-menu-item>
 
           <a-menu-divider />
@@ -193,11 +183,11 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { notification } from 'ant-design-vue'
+import { notification, message } from 'ant-design-vue'
 import {
   DatabaseOutlined, FolderOpenOutlined, ApartmentOutlined, FormOutlined,
   SafetyCertificateOutlined, AppstoreOutlined, ApiOutlined,
-  SettingOutlined, BellOutlined, RobotOutlined, BarChartOutlined, ThunderboltOutlined
+  SettingOutlined, BellOutlined, RobotOutlined
 } from '@ant-design/icons-vue'
 import { registerPageAdapter, setPageNavigator, unregisterPageAdapter, type RouteKey } from '../assistant/PageRegistry'
 import http from '../api/http'
@@ -319,8 +309,6 @@ async function navigateByRouteKey(routeKey: RouteKey, targetRef?: string) {
     case 'quality.dashboard': await router.push(id ? { path: '/quality', query: { id } } : '/quality'); break
     case 'service.dev': await router.push(id ? { path: '/service-dev', query: { id } } : '/service-dev'); break
     case 'portal.product': await router.push(id ? { path: '/portal', query: { id } } : '/portal'); break
-    case 'bi.dashboard': await router.push(id ? { path: '/bi/dashboard', query: { id } } : '/bi/dashboard'); break
-    case 'automation.rules': await router.push(id ? { path: '/automate', query: { id } } : '/automate'); break
     default: throw new Error(`未登记的路由键: ${routeKey}`)
   }
   if (routeKey !== 'assistant.home' && aiStore.capabilities.enabled) {

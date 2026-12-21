@@ -1,6 +1,9 @@
 package com.datacollect.governance.mcp;
 
+import com.datacollect.auth.AuthPrincipal;
 import com.datacollect.auth.AuthService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import com.datacollect.ai.conversation.AiV2Controller;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -10,6 +13,17 @@ import java.util.UUID;
 public class RunAccess {
     private final JdbcTemplate jdbc;
     private final AuthService auth;
+    private boolean sharedWorkspace;
+
+    @Autowired
+    void configureWorkspace(Environment environment) {
+        sharedWorkspace = environment.matchesProfiles("shared-workspace");
+    }
+
+    // V11 reserves this non-login identity for the shared workspace security chain.
+    boolean isWorkspaceOwner(Long ownerId) {
+        return sharedWorkspace && AuthPrincipal.SHARED_WORKSPACE.userId().equals(ownerId);
+    }
 
     public RunAccess(JdbcTemplate jdbc, AuthService auth) {
         this.jdbc = jdbc;
@@ -35,8 +49,10 @@ public class RunAccess {
                 SELECT EXISTS(SELECT 1 FROM ai_run r JOIN ai_conversation c ON c.id=r.conversation_id
                     WHERE r.id=? AND r.state='running' AND c.owner_id=? AND c.id=? AND c.deleted_at IS NULL)
                 """, Boolean.class, id, ctx.ownerId(), UUID.fromString(ctx.scopeRef()));
-            return Boolean.TRUE.equals(active) &&
-                    AiV2Controller.isToolAllowedForUser(auth.loadPrincipal(ctx.ownerId()), tool);
+            if (!Boolean.TRUE.equals(active)) return false;
+            AuthPrincipal actor = isWorkspaceOwner(ctx.ownerId())
+                    ? AuthPrincipal.SHARED_WORKSPACE : auth.loadPrincipal(ctx.ownerId());
+            return AiV2Controller.isToolAllowedForUser(actor, tool);
         } catch (RuntimeException invalid) {
             return false;
         }

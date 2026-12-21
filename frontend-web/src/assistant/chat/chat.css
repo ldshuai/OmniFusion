@@ -1,0 +1,995 @@
+.govern {
+  --ink: var(--color-foreground);
+  --blue: var(--color-info);
+  --line: var(--color-border);
+  --muted: var(--color-text-muted);
+  color-scheme: dark;
+  display: flex;
+  background: var(--color-background);
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  color: var(--ink);
+  font:
+    14px/1.55 system-ui,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  text-align: left;
+}
+.govern:not(.compact) {
+  height: 100dvh;
+}
+.govern * {
+  box-sizing: border-box;
+}
+.govern button,
+.choices button:not(.ant-btn) {
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  background: transparent;
+  padding: 0;
+}
+.govern button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.govern :is(button, a):focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.govern button:not(:disabled):hover,
+.govern a:hover {
+  color: var(--blue);
+}
+.govern .ic,
+.govern .subtle,
+.govern .actions button,
+.govern .tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--muted);
+  border-radius: 8px;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.govern .ic {
+  font-size: 17px;
+  width: 32px;
+  flex-shrink: 0;
+}
+.govern :is(.ic, .subtle, .actions button, .tabs button):hover {
+  background: var(--color-surface-3);
+}
+.govern small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.govern .rail {
+  background: var(--rail-bg);
+  border-right: 1px solid var(--rail-border);
+  display: flex;
+  flex-direction: column;
+  width: 244px;
+  flex: none;
+  padding: 0 14px 12px;
+}
+.govern .brand,
+.govern .topline {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 64px;
+  flex: none;
+}
+.govern .brand {
+  font-size: 16px;
+  font-weight: 650;
+  padding-left: 5px;
+}
+.govern .brand button {
+  margin-left: auto;
+}
+.govern .orbit {
+  width: 29px;
+  flex: none;
+}
+.govern .start,
+.govern .search,
+.govern .railfoot > * {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 0 12px;
+  height: 40px;
+  flex: none;
+  border-radius: 10px;
+  color: var(--color-text-dim);
+}
+.govern .start {
+  background: var(--brand-soft);
+  color: var(--color-info);
+  font-weight: 600;
+  margin: 7px 0 10px;
+}
+.govern .start:hover {
+  background: var(--color-surface-3);
+}
+.govern .rail .anticon {
+  font-size: 16px;
+}
+.govern .search {
+  background: var(--color-surface-2);
+  border: 1px solid var(--line);
+  height: 36px;
+}
+.govern .search:focus-within {
+  border-color: var(--color-ring);
+}
+.govern .search input {
+  color: var(--ink);
+  outline: none;
+  border: none;
+  background: none;
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+}
+.govern .hist {
+  flex: 1;
+  overflow: auto;
+  margin: 12px -4px;
+  padding: 0 4px;
+  scrollbar-width: thin;
+}
+.govern .hist small {
+  display: block;
+  padding: 12px 10px 5px;
+}
+.govern .historyrow {
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  margin: 2px 0;
+}
+.govern .historyrow > button:first-child {
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  text-align: left;
+  padding: 9px 0 9px 11px;
+  font-size: 13.5px;
+}
+.govern .historyrow .ic {
+  opacity: 0;
+}
+.govern .historyrow:is(:hover, :focus-within, .chosen) .ic {
+  opacity: 1;
+}
+.govern .historyrow:hover,
+.govern .railfoot > *:hover {
+  background: var(--rail-bg-hover);
+}
+.govern .chosen {
+  background: var(--brand-soft);
+  color: var(--color-info);
+}
+.govern .railfoot {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.govern .stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: var(--gradient-page);
+  overflow: hidden;
+}
+.govern .topline {
+  padding: 0 22px;
+  min-height: 60px;
+  gap: 6px;
+}
+.govern .topline b {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 600;
+}
+.govern .viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding: 12px;
+}
+.govern .column,
+.govern .composer {
+  width: min(840px, calc(100% - 72px));
+  margin: 0 auto;
+}
+.govern .column {
+  padding: 28px 0 20px;
+}
+.govern .composer {
+  position: relative;
+  padding: 10px 0 12px;
+  flex: none;
+}
+.govern .hint {
+  display: block;
+  text-align: center;
+  margin-top: 9px;
+  color: var(--color-text-muted);
+}
+.govern .empty {
+  overflow: auto;
+}
+.govern .empty .topline {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface-1);
+  z-index: 2;
+}
+.govern .welcome {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+  margin: auto 0 20px;
+  padding-top: 45px;
+}
+.govern .welcome .orbit {
+  width: 52px;
+}
+.govern .welcome h1 {
+  font-size: 30px;
+  font-weight: 620;
+  line-height: 1.4;
+  letter-spacing: -0.7px;
+  margin: 0;
+  color: var(--color-foreground);
+}
+.govern .empty .composer {
+  width: min(736px, calc(100% - 64px));
+  margin-bottom: auto;
+  padding-bottom: 8vh;
+}
+.govern .entry {
+  border: 1px solid var(--color-border-strong);
+  border-radius: 20px;
+  background: var(--color-surface-2);
+  padding: 13px 13px 11px;
+  box-shadow:
+    0 5px 22px #0003,
+    0 1px 3px #0002;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+.govern .entry:focus-within,
+.govern .entry.drag {
+  border-color: var(--color-ring);
+  box-shadow:
+    0 5px 24px #0003,
+    0 0 0 2px #689fff28;
+}
+.govern .entry textarea {
+  display: block;
+  resize: none;
+  outline: none;
+  border: none;
+  background: none;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.65;
+  width: 100%;
+  padding: 2px 6px;
+  min-height: 54px;
+  max-height: 184px;
+}
+.govern ::placeholder {
+  color: var(--color-text-muted);
+}
+.govern .entrybar,
+.govern .chips,
+.govern .tabs,
+.govern .actions,
+.govern .follow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.govern .entrybar {
+  margin-top: 8px;
+}
+.govern .entrybar .add {
+  background: var(--color-surface-3);
+  border-radius: 50%;
+}
+.govern .model {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding-left: 6px;
+}
+.govern .send {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  font-size: 19px;
+  margin-left: auto;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.govern .send:not(:disabled):hover {
+  background: var(--color-primary-hover);
+  color: var(--color-on-primary);
+}
+.govern .stop span {
+  background: var(--color-on-primary);
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+.govern .chips {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.govern .chips > * {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: var(--brand-soft);
+  color: var(--color-info);
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 4px 7px;
+  margin-bottom: 5px;
+}
+.govern .chips span > button + button {
+  margin-left: 6px;
+}
+.govern .examples {
+  margin: 23px 7px 0;
+}
+.govern .tabs {
+  overflow: auto;
+  padding-bottom: 9px;
+  gap: 4px;
+  scrollbar-width: none;
+}
+.govern .tabs button {
+  font-size: 13px;
+  padding: 0 11px;
+}
+.govern .tabs .on {
+  background: var(--brand-soft);
+  color: var(--color-info);
+  font-weight: 550;
+}
+.govern .suggest,
+.govern .follow button {
+  display: flex;
+  gap: 12px;
+  text-align: left;
+  align-items: center;
+  padding: 11px 12px;
+  width: 100%;
+  color: var(--color-text-dim);
+  border-radius: 9px;
+}
+.govern .suggest .anticon {
+  color: var(--color-text-muted);
+}
+.govern .suggest .anticon:last-child,
+.govern .follow .anticon {
+  margin-left: auto;
+}
+.govern .suggest:hover,
+.govern .follow button:hover {
+  background: var(--color-surface-3);
+}
+.govern article {
+  margin: 0 0 18px;
+  overflow-wrap: anywhere;
+}
+.govern .user {
+  text-align: right;
+}
+.govern .bubble {
+  display: inline-block;
+  max-width: 85%;
+  padding: 12px 18px;
+  background: var(--color-surface-3);
+  border-radius: 20px 20px 5px 20px;
+  text-align: left;
+  white-space: pre-wrap;
+  font-size: 16px;
+  line-height: 1.7;
+}
+.govern .actions {
+  gap: 1px;
+  margin-top: 5px;
+  flex-wrap: wrap;
+}
+.govern .user .actions {
+  justify-content: flex-end;
+  opacity: 0;
+}
+.govern .user:hover .actions,
+.govern .user:focus-within .actions {
+  opacity: 1;
+}
+.govern .actions button {
+  font-size: 12px;
+  height: 28px;
+}
+.govern .actions .anticon {
+  font-size: 14px;
+}
+.govern .by {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-dim);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.govern .by .orbit {
+  width: 23px;
+}
+.govern .prose {
+  font-size: 16px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.govern .prose :is(h1, h2, h3, h4) {
+  line-height: 1.45;
+  font-size: 1.12em;
+  margin: 1.3em 0 0.6em;
+  font-weight: 650;
+}
+.govern .prose :is(h1, h2) {
+  font-size: 1.24em;
+}
+.govern .prose p {
+  margin: 0.6em 0;
+}
+.govern .prose :is(ul, ol) {
+  padding-left: 1.5em;
+}
+.govern .prose blockquote {
+  border-left: 3px solid var(--color-border-strong);
+  padding: 1px 14px;
+  color: var(--color-text-dim);
+  margin: 12px 0;
+}
+.govern .prose :not(pre) > code {
+  font:
+    0.87em ui-monospace,
+    monospace;
+  color: var(--color-info);
+  border-radius: 5px;
+  background: var(--color-surface-3);
+  padding: 2px 5px;
+}
+.govern .scrolltable {
+  max-width: 100%;
+  overflow: auto;
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.govern table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 14px;
+}
+.govern th,
+.govern td {
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  min-width: 90px;
+  max-width: 420px;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.govern th {
+  background: var(--color-surface-3);
+  white-space: nowrap;
+}
+.govern .codebar {
+  display: flex;
+  background: var(--color-surface-3);
+  font-size: 12px;
+  gap: 14px;
+  justify-content: flex-end;
+  padding: 8px 14px;
+  border-radius: 10px 10px 0 0;
+}
+.govern pre {
+  background: var(--color-background);
+  color: var(--ink);
+  overflow: auto;
+  padding: 14px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.govern pre.short {
+  max-height: 255px;
+}
+.govern .activity {
+  text-align: left;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 6px 0 -4px;
+}
+.govern .summary,
+.govern .timeline button,
+.govern .result {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 0;
+}
+.govern .timeline {
+  border-left: 1px solid var(--color-border-strong);
+  margin: 3px 5px 10px;
+  padding-left: 15px;
+}
+.govern .timeline button {
+  width: 100%;
+  text-align: left;
+}
+.govern .timeline .anticon-check {
+  color: var(--color-success);
+}
+.govern .timeline .anticon:last-child {
+  font-size: 11px;
+}
+.govern .result,
+.govern .progress {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  max-width: 100%;
+  padding: 12px 15px;
+  color: var(--color-text-dim);
+  margin: 10px 0;
+  cursor: pointer;
+  text-align: left;
+}
+.govern .result .anticon {
+  color: var(--blue);
+  font-size: 16px;
+}
+.govern .notice {
+  background: rgb(251 191 36 / 10%);
+  color: var(--color-warning);
+  border-radius: 8px;
+  padding: 9px 13px;
+  margin-bottom: 7px;
+  font-size: 13px;
+}
+.govern .notice button {
+  color: var(--blue);
+  margin-left: 5px;
+}
+.govern .latest {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--color-surface-2);
+  color: var(--blue);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 10px #0005;
+  border-radius: 20px;
+  padding: 6px 13px;
+  font-size: 13px;
+}
+.govern .pulse {
+  color: var(--blue);
+  font-size: 13px;
+}
+.govern .follow {
+  flex-wrap: wrap;
+}
+.govern .follow button {
+  padding: 6px 10px;
+  width: auto;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+}
+.govern .inspector {
+  flex: none;
+  position: relative;
+  background: var(--color-surface-1);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  z-index: 5;
+}
+.govern .detailbody {
+  overflow: auto;
+  padding: 0 22px 28px;
+  overflow-wrap: anywhere;
+}
+.govern .detailbody h3 {
+  margin: 22px 0 10px;
+  font-weight: 600;
+}
+.govern .detailbody details {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.govern .detailbody summary {
+  cursor: pointer;
+  font-weight: 550;
+  margin-bottom: 6px;
+}
+.govern .detailbody pre {
+  white-space: pre-wrap;
+}
+.govern .resize {
+  position: absolute;
+  inset: 0 auto 0 -4px;
+  width: 9px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.govern .resize:hover {
+  background: #689fff55;
+}
+.govern.wide .inspector,
+.govern.compact .inspector {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+}
+.govern .codeedit {
+  color: var(--ink);
+  background: var(--color-background);
+  border: 1px solid var(--line);
+  padding: 10px;
+  width: 100%;
+  height: 55vh;
+  font: 13px/1.6 monospace;
+}
+.govern progress {
+  display: block;
+  width: 100%;
+  accent-color: var(--blue);
+  height: 7px;
+  margin-top: 8px;
+}
+/* Ant Design mounts the picker outside .govern. Use the platform variables directly. */
+.resource-modal .ant-input::placeholder {
+  color: var(--color-text-muted);
+}
+.choices .ant-btn-link {
+  color: var(--color-info);
+}
+.choices > div:is(:hover, :focus-within) .ant-btn-link {
+  color: var(--color-foreground);
+}
+.choices {
+  max-height: 52vh;
+  overflow: auto;
+  margin-top: 12px;
+}
+.choices > div {
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+}
+.choices button:not(.ant-btn) {
+  color: var(--color-foreground);
+  display: block;
+  padding: 10px;
+  text-align: left;
+  flex: 1;
+  width: 100%;
+  border-radius: 8px;
+}
+.choices small {
+  display: block;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.choices > div:is(:hover, :focus-within),
+.choices > button:not(.ant-btn):is(:hover, :focus-visible) {
+  background: var(--color-border);
+}
+.choices button:is(:hover, :focus-visible) small {
+  color: var(--color-text-dim);
+}
+.choices button:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -2px;
+}
+.govern.compact .topline {
+  padding: 0 10px;
+  min-height: 48px;
+  gap: 2px;
+}
+.govern.compact .welcome {
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.govern.compact .welcome h1 {
+  font-size: 18px;
+}
+.govern.compact .column,
+.govern.compact .composer {
+  width: calc(100% - 24px);
+}
+.govern.compact .prose,
+.govern.compact .bubble {
+  font-size: 14px;
+}
+.govern.compact .examples {
+  margin: 12px 0;
+}
+.govern.compact .suggest {
+  font-size: 13px;
+  padding: 7px;
+}
+.govern.compact .user .actions {
+  opacity: 1;
+}
+.govern.compact .hint,
+.govern.compact .resize {
+  display: none;
+}
+@media (max-width: 1023px) {
+  .govern .inspector {
+    position: absolute;
+    right: 0;
+    inset-block: 0;
+    box-shadow: -8px 0 24px #0004;
+  }
+  .govern .rail {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 7;
+  }
+  .govern .shade {
+    position: absolute;
+    inset: 0;
+    background: #03091599;
+    z-index: 6;
+  }
+  .govern .column,
+  .govern .composer,
+  .govern .empty .composer {
+    width: calc(100% - 32px);
+  }
+  .govern .user .actions,
+  .govern .historyrow .ic {
+    opacity: 1;
+  }
+}
+@media (max-width: 767px) {
+  .govern .topline {
+    min-height: 50px;
+    padding: 0 10px;
+  }
+  .govern .topline .subtle span:not(.anticon) {
+    display: none;
+  }
+  .govern .welcome {
+    flex-direction: column;
+    margin: 32px 0 14px;
+    padding-top: 0;
+  }
+  .govern .welcome h1 {
+    font-size: 23px;
+  }
+  .govern .examples {
+    margin: 16px 0;
+  }
+  .govern .inspector {
+    width: 100% !important;
+  }
+  .govern .resize,
+  .govern .hint {
+    display: none;
+  }
+  .govern .entry textarea {
+    font-size: 16px;
+  }
+  .govern .composer {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .govern .bubble {
+    max-width: 93%;
+  }
+  .govern .suggest {
+    font-size: 13px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .govern * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+.govern .inspector .topline {
+  border-bottom: 1px solid var(--line);
+  padding: 0 16px 0 22px;
+}
+.govern .panel-tabs {
+  display: flex;
+  align-self: stretch;
+  flex: 1;
+  gap: 20px;
+}
+.govern .panel-tabs button {
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  padding-top: 2px;
+}
+.govern .panel-tabs button[aria-selected='true'] {
+  font-weight: 600;
+  color: var(--blue);
+  border-color: currentColor;
+}
+.govern .inspector h2 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+}
+.govern .detailbody h2 {
+  margin-top: 20px;
+  margin-bottom: 12px;
+}
+.govern .memory-body {
+  overflow: auto;
+  padding: 22px;
+  overflow-wrap: anywhere;
+}
+.govern .memory-content {
+  max-width: 720px;
+  margin: auto;
+}
+.govern .memory-row,
+.govern .memory-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.govern .memory-switch {
+  width: 36px;
+  height: 21px;
+  padding: 3px;
+  background: var(--color-border-strong);
+  border-radius: 12px;
+}
+.govern .memory-switch::before {
+  content: '';
+  display: block;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--color-on-primary);
+}
+.govern .memory-switch[aria-checked='true'] {
+  background: var(--color-primary);
+}
+.govern .memory-switch[aria-checked='true']::before {
+  margin-left: auto;
+}
+.govern .memory-note {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 6px 0 0;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.govern .memory-heading {
+  margin: 14px 0 10px;
+}
+.govern .memory-heading small {
+  margin-left: 4px;
+  font-weight: 400;
+}
+.govern .memory-status,
+.govern .memory-fact {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+  margin-top: 12px;
+}
+.govern .memory-status {
+  text-align: center;
+  color: var(--muted);
+  border-style: dashed;
+}
+.govern .memory-fact p {
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+.govern .memory-actions {
+  margin: 10px -6px -6px 0;
+  justify-content: flex-end;
+}
+.govern .memory-actions small {
+  margin-right: auto;
+}
+.govern .memory-body .subtle {
+  font-size: 12px;
+  height: 28px;
+  padding: 0 6px;
+}
+.govern .memory-body .danger:not(:disabled):hover {
+  color: var(--color-destructive);
+  background: rgb(248 113 113 / 12%);
+}
+.govern .memory-body .save,
+.govern .memory-body .save:not(:disabled):hover {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  padding: 0 14px;
+}
+.govern .memory-fact {
+  background: var(--color-surface-2);
+  margin-bottom: 0;
+}
+.govern .memory-fact textarea {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  resize: vertical;
+  font: inherit;
+  color: var(--ink);
+  background: var(--color-background);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.govern .memory-fact textarea:focus {
+  outline: 1px solid var(--blue);
+}
+.govern .memory-confirm {
+  font-size: 13px;
+}
+.govern .memory-content > .memory-confirm {
+  padding: 12px;
+  background: var(--color-surface-3);
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.govern .memory-confirm .danger {
+  color: var(--color-destructive);
+}

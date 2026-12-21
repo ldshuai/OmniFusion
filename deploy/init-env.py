@@ -14,4 +14,6 @@ for line in (p/'.env.example').read_text().splitlines():
  elif k=='DC_SM4_KEY':v=secrets.token_hex(16)
  elif sep and not v and k not in ('DF_OWNER_USER_ID','DEEPSEEK_API_KEY','OMNI_AI_GATEWAY_AUTH_TOKEN'):v=secrets.token_hex(24)
  lines.append(k+sep+v)
+# Compose resolves dockerfile relative to the sibling DeerFlow build context.
+lines.append(f"GATEWAY_DOCKERFILE=../{p.parent.name}/deploy/deerflow/Gateway.Dockerfile")
 with (p/'.env').open('x',encoding='utf8',newline='\n') as f:f.write('\n'.join(lines)+'\n')

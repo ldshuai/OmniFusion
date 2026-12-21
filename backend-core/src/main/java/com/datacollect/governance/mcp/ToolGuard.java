@@ -93,7 +93,7 @@ public class ToolGuard {
         }
 
         Long ownerId = parseOwnerId(claims.sessionDigest());
-        if (ownerId == null || ownerId <= 0) {
+        if (ownerId == null || (ownerId <= 0 && !runAccess.isWorkspaceOwner(ownerId))) {
             auditLogger.record(requestId, claims.sessionDigest(), "mcp.auth", "-", "governance", "DENY", 0, "OWNER_MISSING");
             return GuardDecision.deny(401, "OWNER_MISSING", "服务凭据缺少有效业务主体");
         }

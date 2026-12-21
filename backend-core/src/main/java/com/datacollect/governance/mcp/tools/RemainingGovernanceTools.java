@@ -30,7 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
- * 补齐最后 30 项 MCP 治理工具，实现 218 / 218 全量绑定（零桩函数、直连真实业务 Service）。
+ * 为其余 MCP 治理工具绑定业务服务。
  */
 @Component
 public class RemainingGovernanceTools {

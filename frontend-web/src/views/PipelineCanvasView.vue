@@ -845,7 +845,7 @@ import {
   undoLastEtlAiApplyOnCanvas
 } from '../stores/aiAssistant'
 import { notifyPageRevision, registerPageAdapter, unregisterPageAdapter, type RouteKey } from '../assistant/PageRegistry'
-import { ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
+import { ref, type Ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow, MarkerType, Position, type Node, type Edge, type Connection } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
@@ -896,11 +896,12 @@ const stageRef = ref<HTMLElement | null>(null)
 let pollTimer: number | null = null
 let noticeTimer: number | null = null
 
-const vfNodes = ref<Node[]>([])
-const vfEdges = ref<Edge[]>([])
+const vfNodes: Ref<Node[]> = ref([])
+const vfEdges: Ref<Edge[]> = ref([])
 
 const {
   onConnect,
+  getSelectedNodes,
   onNodesInitialized,
   fitView,
   zoomIn,
@@ -950,7 +951,7 @@ const drawerHeight = ref(240)
 const minimapOpen = ref(true)
 
 const contextMenu = ref<{ x: number; y: number; nodeId?: string } | null>(null)
-const clipboard = ref<{ nodes: Node[]; edges: Edge[] } | null>(null)
+const clipboard: Ref<{ nodes: Node[]; edges: Edge[] } | null> = ref(null)
 
 // Selection
 const selectedNodeId = ref<string | null>(null)
@@ -1323,8 +1324,7 @@ const buildVfNode = (id: string, keyOrType: string, label: string, x: number, y:
         color: meta?.color || '#0f4c81',
         inPorts: keyOrType === 'START' ? 0 : 1,
         outPorts: keyOrType === 'END' ? 0 : 1,
-        params: mode.value === 'realtime' && keyOrType === 'clean_add_col'
-        ? { valueMode: 'CONSTANT', ...params } : { ...params },
+        params: { ...params },
         runResult: null,
         hasValidationError: false
       }
@@ -1678,7 +1678,9 @@ const deleteSelected = () => {
 }
 
 const copySelection = () => {
-  const selNodes = vfNodes.value.filter((n) => n.selected || n.id === selectedNodeId.value)
+  const selection = new Set(getSelectedNodes.value.map(node => node.id))
+  if (!selection.size && selectedNodeId.value) selection.add(selectedNodeId.value)
+  const selNodes = vfNodes.value.filter(node => selection.has(node.id))
   if (!selNodes.length) return
   const ids = new Set(selNodes.map((n) => n.id))
   const selEdges = vfEdges.value.filter((e) => ids.has(e.source) && ids.has(e.target))

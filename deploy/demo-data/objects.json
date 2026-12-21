@@ -1,0 +1,202 @@
+[
+  {
+    "id": 2,
+    "name": "过航事件时间线.csv",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/2/过航事件时间线.csv",
+    "size": 541,
+    "mime": "text/csv",
+    "sha256": "a1434ff65631944d602830ea25d104d3260397714f919eb4fb005cb0dd816dba"
+  },
+  {
+    "id": 3,
+    "name": "区域气象水文档案目录.csv",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/3/区域气象水文档案目录.csv",
+    "size": 354,
+    "mime": "text/csv",
+    "sha256": "907b2e7e0490a6c48817e1cba82d7090238376b6a0f2bdf4718a10d700412d27"
+  },
+  {
+    "id": 4,
+    "name": "过航专题资料说明.txt",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/4/过航专题资料说明.txt",
+    "size": 517,
+    "mime": "text/plain",
+    "sha256": "dd0ed2657ef84ae4f9ecbd2c51cb53c5edc3f448f269874c44fc0b25e1e53654"
+  },
+  {
+    "id": 5,
+    "name": "舰机基本档案.csv",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/5/舰机基本档案.csv",
+    "size": 462,
+    "mime": "text/csv",
+    "sha256": "05608c6d0d59822df7325e508979338bab0a318dbc0ba0beff99935b4b1a491a"
+  },
+  {
+    "id": 52,
+    "name": "Avocado.glb",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/52/Avocado.glb",
+    "size": 8110040,
+    "mime": "model/gltf-binary",
+    "sha256": "ccc9c3ce56423720b09399c2351537207cd5a65f859f9e6e2f30922762f3abd4"
+  },
+  {
+    "id": 53,
+    "name": "simplestyles.geojson",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/53/simplestyles.geojson",
+    "size": 45246,
+    "mime": "application/geo+json",
+    "sha256": "75e5dd069158bc3363a417cb8675c8c39a97029d20f86dc6e32e326a4315cf9b"
+  },
+  {
+    "id": 54,
+    "name": "lines.geojson",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/54/lines.geojson",
+    "size": 1804,
+    "mime": "application/geo+json",
+    "sha256": "a949a7a987f5242adc0d14d816e0a663c90297fb1fb9cb5e46a3f6c96d009a2d"
+  },
+  {
+    "id": 55,
+    "name": "polygons.geojson",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/55/polygons.geojson",
+    "size": 2772,
+    "mime": "application/geo+json",
+    "sha256": "eb639457240ecc579c1c464792e26d893bc8aad2e5885ff874a7bd916c6dae0f"
+  },
+  {
+    "id": 56,
+    "name": "Cesium-3DTiles-RequestVolume.zip",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/56/Cesium-3DTiles-RequestVolume.zip",
+    "size": 2677686,
+    "mime": "application/zip",
+    "sha256": "a85fbd241b572fe5a35f824d358f0d467bb7af168d5aed987bb078979b34bf93"
+  },
+  {
+    "id": 57,
+    "name": "数据来源与使用说明.txt",
+    "folder": "/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/57/数据来源与使用说明.txt",
+    "size": 1425,
+    "mime": "text/plain",
+    "sha256": "7d216a65f0adb6ea55e68c77f369b57e4ce2ebbf7926e4452cbc8d4afe7d5713"
+  },
+  {
+    "id": 58,
+    "name": "README.md",
+    "folder": "/3D Tiles-RequestVolume/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/58/README.md",
+    "size": 557,
+    "mime": "text/markdown",
+    "sha256": "f7651dc7a9f29e21dae547da372c350de9f119dedd0818d151fd8ec41a907e26"
+  },
+  {
+    "id": 59,
+    "name": "building.b3dm",
+    "folder": "/3D Tiles-RequestVolume/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/59/building.b3dm",
+    "size": 3665368,
+    "mime": "application/octet-stream",
+    "sha256": "2efac889fb9076e7bfba1703bc9315c03363a7a6738c3db72fdf559c792164f3"
+  },
+  {
+    "id": 60,
+    "name": "ll.b3dm",
+    "folder": "/3D Tiles-RequestVolume/city/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/60/ll.b3dm",
+    "size": 9700,
+    "mime": "application/octet-stream",
+    "sha256": "1239e2504634f97497192a4a1af6dd1321636da7421bea3d243eff1e025aa9cc"
+  },
+  {
+    "id": 61,
+    "name": "lr.b3dm",
+    "folder": "/3D Tiles-RequestVolume/city/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/61/lr.b3dm",
+    "size": 9704,
+    "mime": "application/octet-stream",
+    "sha256": "c33e26647f7d44623eae6049a7e093fe20a57a4bf42a3191b208abf5bdbdcb77"
+  },
+  {
+    "id": 62,
+    "name": "tileset.json",
+    "folder": "/3D Tiles-RequestVolume/city/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/62/tileset.json",
+    "size": 1574,
+    "mime": "application/json",
+    "sha256": "fbd40810298879b840206254f28802522ce2c0693e7790a086674296db811097"
+  },
+  {
+    "id": 63,
+    "name": "ul.b3dm",
+    "folder": "/3D Tiles-RequestVolume/city/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/63/ul.b3dm",
+    "size": 9684,
+    "mime": "application/octet-stream",
+    "sha256": "601ba49e4547f7680dcd28b7848221a86e804f46c0b4c6577f082349e5f7665c"
+  },
+  {
+    "id": 64,
+    "name": "ur.b3dm",
+    "folder": "/3D Tiles-RequestVolume/city/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/64/ur.b3dm",
+    "size": 9688,
+    "mime": "application/octet-stream",
+    "sha256": "2381d07524f621e6b5c093a17df9539eeb11323ebc13d87fa766221efaed0e1d"
+  },
+  {
+    "id": 65,
+    "name": "points.pnts",
+    "folder": "/3D Tiles-RequestVolume/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/65/points.pnts",
+    "size": 1875124,
+    "mime": "application/octet-stream",
+    "sha256": "826099886bc1fe5e6394dbad673678ce7eee1944249c8550bee0fe2a283eafb6"
+  },
+  {
+    "id": 66,
+    "name": "screenshot.gif",
+    "folder": "/3D Tiles-RequestVolume/screenshot/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/66/screenshot.gif",
+    "size": 284397,
+    "mime": "image/gif",
+    "sha256": "458d3930645f7bf865948601758cfb55085cf27c224a2b0674b8a237238f511a"
+  },
+  {
+    "id": 67,
+    "name": "tileset.json",
+    "folder": "/3D Tiles-RequestVolume/",
+    "bucket": "datacollect-files",
+    "key": "offline-demo/v1/67/tileset.json",
+    "size": 2303,
+    "mime": "application/json",
+    "sha256": "f4651aab6ee4485798f9dfa857874b94e7e4af771eae5cc9a26ab42d83a23394"
+  }
+]

@@ -47,7 +47,7 @@ public class SecurityConfig {
     @Order(2)
     @Profile("shared-workspace")
     public SecurityFilterChain workspaceFilterChain(HttpSecurity http) throws Exception {
-        AuthPrincipal workspace = new AuthPrincipal(-1L, "shared-workspace", List.of("ADMIN", "WORKSPACE"), List.of());
+        AuthPrincipal workspace = AuthPrincipal.SHARED_WORKSPACE;
         return http
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

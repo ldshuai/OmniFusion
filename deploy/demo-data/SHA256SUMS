@@ -1,0 +1,5 @@
+fe97d8dd2aa1c5fad2c076caafb11b4626978c4c14ef2831414626f223fefab3  demo-data/records.sql
+e8cb62e3cb40464f554545ed6b12e45d5891d3e3dcf87793e5df750b15ddf336  demo-data/objects.json
+7c8d98b73bf594f37473e4ea3cfb803d19c45fdb28e13439e02565511129aa8e  demo-data/objects.tar.gz
+e69e76415eea548d335e9c3e380049d78493a52efcdff41d782cdcb8fa975e4b  demo-data/restore_objects.py
+9bfb1f66585727dd130fc665e485090f022f4f633da230ad30fd3134266252b6  demo-data/install.sh

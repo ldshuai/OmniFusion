@@ -66,38 +66,67 @@ public class ConversationService {
     }
 
     public Map<String, Object> createConversation(Long ownerId, String title, String modelId) {
+        return createConversation(ownerId, title, modelId, null);
+    }
+
+    public Map<String, Object> createConversation(Long ownerId, String title, String modelId, String projectId) {
         String validModel = deerFlow.resolveAndValidateModel(modelId);
+        String cleanProjectId = (projectId == null || projectId.isBlank()) ? null : projectId.trim();
         String threadId = "omni-" + UUID.randomUUID();
         // 后端先建线程，失败时不展示可用会话（P04 契约）
-        String confirmedThreadId = deerFlow.createThread(threadId, Map.of("owner_id", ownerId));
+        String confirmedThreadId = deerFlow.createThread(threadId, Map.of("owner_id", ownerId), cleanProjectId);
         UUID id = UUID.randomUUID();
         String safeTitle = (title == null || title.isBlank()) ? "新会话" : truncate(title.trim(), 80);
 
         jdbc.update(
-                "INSERT INTO ai_conversation (id, owner_id, thread_id, agent, model, title, revision, pinned, archived) " +
-                "VALUES (?, ?, ?, 'data-governance', ?, ?, 1, false, false)",
-                id, ownerId, confirmedThreadId, validModel, safeTitle
+                "INSERT INTO ai_conversation (id, owner_id, thread_id, agent, model, title, revision, pinned, archived, project_id) " +
+                "VALUES (?, ?, ?, 'data-governance', ?, ?, 1, false, false, ?)",
+                id, ownerId, confirmedThreadId, validModel, safeTitle, cleanProjectId
         );
-        return Map.of("id", id.toString(), "title", safeTitle, "modelId", validModel, "revision", 1L);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", id.toString());
+        out.put("title", safeTitle);
+        out.put("modelId", validModel);
+        out.put("revision", 1L);
+        out.put("projectId", cleanProjectId);
+        return out;
     }
 
     public Map<String, Object> listConversations(Long ownerId, String query, Boolean archived, int limit) {
-        return listConversations(ownerId, query, null, archived, limit);
+        return listConversations(ownerId, query, null, archived, null, null, limit);
     }
 
     public Map<String, Object> listConversations(Long ownerId, String query, String cursor, Boolean archived, int limit) {
+        return listConversations(ownerId, query, cursor, archived, null, null, limit);
+    }
+
+    public Map<String, Object> listConversations(
+            Long ownerId,
+            String query,
+            String cursor,
+            Boolean archived,
+            String projectId,
+            Boolean unassignedOnly,
+            int limit
+    ) {
         int offset = 0;
         if (cursor != null && !cursor.isBlank()) {
             try { offset = Math.max(0, Integer.parseInt(cursor.trim())); } catch (NumberFormatException ignored) {}
         }
         StringBuilder sql = new StringBuilder(
-                "SELECT id, title, model, revision, pinned, archived, created_at, updated_at " +
+                "SELECT id, title, model, revision, pinned, archived, project_id, created_at, updated_at " +
                 "FROM ai_conversation WHERE owner_id = ? AND deleted_at IS NULL ");
         List<Object> params = new ArrayList<>();
         params.add(ownerId);
         if (archived != null) {
             sql.append("AND archived = ? ");
             params.add(archived);
+        }
+        if (projectId != null && !projectId.isBlank()) {
+            sql.append("AND project_id = ? ");
+            params.add(projectId.trim());
+        } else if (Boolean.TRUE.equals(unassignedOnly)) {
+            sql.append("AND project_id IS NULL ");
         }
         if (query != null && !query.isBlank()) {
             sql.append("AND (title ILIKE ? OR EXISTS (SELECT 1 FROM ai_message m WHERE m.conversation_id = ai_conversation.id AND m.body ILIKE ?)) ");
@@ -116,6 +145,54 @@ public class ConversationService {
         List<Map<String, Object>> items = pageRows.stream().map(this::toPublicConversation).toList();
         String nextCursor = hasMore ? String.valueOf(offset + safeLimit) : "";
         return Map.of("items", items, "nextCursor", nextCursor);
+    }
+
+    public Map<String, Object> moveConversationToProject(Long ownerId, UUID conversationId, String projectId) {
+        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        String cleanProjectId = (projectId == null || projectId.isBlank()) ? null : projectId.trim();
+        String threadId = String.valueOf(conv.get("thread_id"));
+        deerFlow.setThreadProject(threadId, cleanProjectId);
+        long newRev = ((Number) conv.get("revision")).longValue() + 1;
+        jdbc.update(
+                "UPDATE ai_conversation SET project_id = ?, revision = ?, updated_at = NOW() WHERE id = ? AND owner_id = ?",
+                cleanProjectId, newRev, conversationId, ownerId
+        );
+        return toPublicConversation(requireOwnedConversation(ownerId, conversationId));
+    }
+
+    public void detachConversationsByProject(String projectId) {
+        if (projectId == null || projectId.isBlank()) return;
+        jdbc.update(
+                "UPDATE ai_conversation SET project_id = NULL, revision = revision + 1, updated_at = NOW() WHERE project_id = ?",
+                projectId.trim()
+        );
+    }
+
+    public String findOwnedThreadId(Long ownerId, UUID conversationId) {
+        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        return String.valueOf(conv.get("thread_id"));
+    }
+
+    public Map<String, Map<String, Object>> mapThreadIdsToConversations(Long ownerId, Collection<String> threadIds) {
+        if (threadIds == null || threadIds.isEmpty()) return Map.of();
+        List<String> ids = threadIds.stream().filter(s -> s != null && !s.isBlank()).distinct().toList();
+        if (ids.isEmpty()) return Map.of();
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        List<Object> params = new ArrayList<>();
+        params.add(ownerId);
+        params.addAll(ids);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, thread_id, title, project_id FROM ai_conversation WHERE owner_id = ? AND deleted_at IS NULL AND thread_id IN (" + placeholders + ")",
+                params.toArray()
+        );
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        for (Map<String, Object> r : rows) {
+            out.put(String.valueOf(r.get("thread_id")), Map.of(
+                    "conversationId", String.valueOf(r.get("id")),
+                    "title", r.get("title") == null ? "新会话" : String.valueOf(r.get("title"))
+            ));
+        }
+        return out;
     }
 
     @org.springframework.transaction.annotation.Transactional(readOnly=true, isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -148,6 +225,51 @@ public class ConversationService {
             item.put("artifacts", parseJsonList(r.get("artifacts")));
             item.put("createdAt", r.get("created_at") == null ? "" : r.get("created_at").toString());
             items.add(item);
+        }
+
+        // Attach activity to the originating user message, including failed runs without an answer.
+        if (!ordered.isEmpty()) {
+            var turns = jdbc.queryForList("""
+                    SELECT r.id, r.basis_message_id, r.state,
+                      extract(epoch FROM (r.updated_at-r.created_at))*1000 AS duration,
+                      (SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'data',e.payload) ORDER BY e.seq)
+                       FROM ai_event e WHERE e.run_id=r.id AND e.kind IN
+                       ('tool.started','tool.result','artifact','run.failed','plan.step')) AS events,
+                      (SELECT jsonb_agg(jsonb_build_object('tool',o.tool,'state',o.state,'id',o.id,
+                           'target',o.target_ref,'instanceRef',o.receipt->>'instanceRef') ORDER BY o.created_at)
+                       FROM ai_operation o WHERE o.run_id=r.id AND o.owner_id=?) AS operations
+                    FROM ai_run r JOIN ai_message m ON m.id=r.basis_message_id
+                    WHERE r.conversation_id=? AND m.conversation_id=? AND m.ordinal BETWEEN ? AND ?
+                    """,ownerId,conversationId,conversationId,ordered.get(0).get("ordinal"),
+                    ordered.get(ordered.size()-1).get("ordinal"));
+            Map<String,Map<String,Object>> byMessage = new HashMap<>();
+            for (var item:items) byMessage.put(item.get("id").toString(),item);
+            for (var row:turns) {
+                var item=byMessage.get(row.get("basis_message_id").toString());
+                if(item!=null) item.put("turn",Map.of("state",row.get("state"),"duration",row.get("duration"),
+                        "events",parseJsonList(row.get("events")),"operations",parseJsonList(row.get("operations"))));
+            }
+        }
+
+        if (items.stream().anyMatch(m -> !((List<?>)m.get("artifacts")).isEmpty())) {
+            var files = jdbc.queryForList("""
+                    SELECT a.id,a.resource_ref,f.name FROM ai_attachment a
+                    JOIN ds_file_resource f ON a.resource_ref='file:'||f.id::text
+                    WHERE a.owner_id=? AND a.conversation_id=?
+                    """,ownerId,conversationId);
+            Map<String,Map<String,Object>> byId = new HashMap<>();
+            for (var file:files) byId.put(file.get("id").toString(),file);
+            for (var item:items) {
+                var attachments = parseJsonList(toJson(item.get("artifacts")));
+                for (var a:attachments) {
+                    var file = byId.get(a.get("fileRef"));
+                    if(file!=null) {
+                        a.put("resourceRef",file.get("resource_ref"));
+                        a.put("name",file.get("name"));
+                    }
+                }
+                item.put("artifacts",attachments);
+            }
         }
 
         List<Map<String, Object>> latestRuns = jdbc.queryForList(
@@ -210,6 +332,33 @@ public class ConversationService {
         out.put("plan", latestPlan);
         out.put("toolActivities", toolSummaries);
         return out;
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public Map<String,Object> branch(Long ownerId, UUID conversationId, UUID message) {
+        var parent = requireOwnedConversation(ownerId, conversationId);
+        var rows = jdbc.queryForList("""
+                SELECT a.ordinal,r.upstream_run_id FROM ai_message a
+                JOIN ai_message u ON u.conversation_id=a.conversation_id AND u.ordinal=a.ordinal-1
+                JOIN ai_run r ON r.basis_message_id=u.id AND r.conversation_id=a.conversation_id
+                WHERE a.conversation_id=? AND a.id=? AND a.role='assistant' AND r.state='done'
+                  AND r.upstream_run_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM ai_run WHERE conversation_id=a.conversation_id AND state='running')
+                """, conversationId, message);
+        if (rows.size()!=1) throw new BusinessException(409, "请从原会话内已完成的回答创建分支");
+        String title = truncate("分支 · " + parent.get("title"),80);
+        String thread = deerFlow.branchThread(parent.get("thread_id").toString(),
+                rows.get(0).get("upstream_run_id").toString(), title);
+        UUID child = UUID.randomUUID();
+        Object parentProjectId = parent.get("project_id");
+        jdbc.update("INSERT INTO ai_conversation (id,owner_id,thread_id,model,title,project_id) VALUES (?,?,?,?,?,?)",
+                child,ownerId,thread,parent.get("model"),title,parentProjectId);
+        jdbc.update("""
+                INSERT INTO ai_message(id,conversation_id,ordinal,role,body,created_at)
+                SELECT gen_random_uuid(),?,ordinal,role,body,created_at FROM ai_message
+                WHERE conversation_id=? AND ordinal<=? ORDER BY ordinal
+                """, child,conversationId,rows.get(0).get("ordinal"));
+        return toPublicConversation(requireOwnedConversation(ownerId,child));
     }
 
     public Map<String, Object> updateConversation(Long ownerId, UUID conversationId, Map<String, Object> patch) {
@@ -279,6 +428,7 @@ public class ConversationService {
         List<Map<String, Object>> items = new ArrayList<>();
         for (Map<String, Object> m : rawItems) {
             Map<String, Object> safe = new LinkedHashMap<>(m);
+            safe.remove("turn");
             safe.put("body", sanitizeExportText(String.valueOf(m.getOrDefault("body", ""))));
             items.add(safe);
         }
@@ -730,6 +880,7 @@ public class ConversationService {
         out.put("revision", row.get("revision"));
         out.put("pinned", row.get("pinned"));
         out.put("archived", row.get("archived"));
+        out.put("projectId", row.get("project_id"));
         out.put("updatedAt", row.get("updated_at") == null ? "" : row.get("updated_at").toString());
         // 明确不返回 thread_id / upstream_run_id
         return out;
@@ -746,6 +897,9 @@ public class ConversationService {
      */
     @SuppressWarnings("unchecked")
     public static List<ParsedStreamItem> parseGatewayEvent(String eventType, String rawData, ObjectMapper mapper) {
+        if ("gap".equals(eventType)) {
+            return List.of(new ParsedStreamItem("error", Map.of("message", "回复流不完整，请核对已执行步骤后继续")));
+        }
         if ("error".equals(eventType) || "run.error".equals(eventType) || "run.failed".equals(eventType)) {
             return List.of(new ParsedStreamItem("error",Map.of("message","DeerFlow 运行中断，请核对已完成步骤")));
         }
@@ -757,6 +911,9 @@ public class ConversationService {
                 || "artifact".equals(eventType)) {
             try {
                 Map<String, Object> m = mapper.readValue(rawData, new TypeReference<>() {});
+                if ("tool.result".equals(eventType)) {
+                    m = ToolResultDetails.directEvent(m, mapper);
+                }
                 return List.of(new ParsedStreamItem(eventType, m));
             } catch (Exception e) {
                 return List.of();
@@ -814,10 +971,12 @@ public class ConversationService {
                     Map<String, Object> res = new LinkedHashMap<>();
                     res.put("tool", name);
                     res.put("status", status);
-                    String content = extractTextContent(msg.get("content"));
-                    if (!content.isEmpty()) {
-                        res.put("data", Map.of("summary", content.length() > 800 ? content.substring(0, 800) : content));
+                    Object content = msg.get("content");
+                    if (content instanceof List<?> parts && !parts.isEmpty() && parts.stream().allMatch(part ->
+                            part instanceof String || part instanceof Map<?, ?> block && block.get("text") instanceof String)) {
+                        content = extractTextContent(content);
                     }
+                    if (content != null) ToolResultDetails.populate(res, content, mapper, true);
                     out.add(new ParsedStreamItem("tool.result", res));
                 }
                 return out;

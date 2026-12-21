@@ -65,8 +65,10 @@ class GovernanceMcpControllerTest {
     }
 
     @Test
-    void loadsFullCatalogOf218Tools() {
-        assertEquals(218, registry.allDefinitions().size());
+    void loadsFullCatalogOf197Tools() {
+        assertEquals(197, registry.allDefinitions().size());
+        assertTrue(registry.allDefinitions().stream().noneMatch(tool ->
+                tool.name().startsWith("bi_") || tool.name().startsWith("automation_")));
     }
 
     @Test
@@ -156,19 +158,19 @@ class GovernanceMcpControllerTest {
     @Test
     void replaysCompletedWriteOperationWithoutReexecutingHandler() {
         int[] calls = {0};
-        registry.registerHandler("bi_delete_folder", (ctx, args) -> {
+        registry.registerHandler("portal_delete_tag", (ctx, args) -> {
             calls[0]++;
             return Map.of("id", args.get("id"), "deleted", true);
         });
         UUID opId = UUID.randomUUID();
         String cachedJson = "{\"requestId\":\"req-w1\",\"status\":\"ok\",\"data\":{\"id\":9,\"deleted\":true},\"operationId\":\"" + opId + "\"}";
-        when(operationLedger.claim(eq(1L), isNull(), isNull(), eq("null:bi_delete_folder:abc123"), eq("bi_delete_folder"), eq("id:9"), any(), isNull()))
+        when(operationLedger.claim(eq(1L), isNull(), isNull(), eq("null:portal_delete_tag:abc123"), eq("portal_delete_tag"), eq("id:9"), any(), isNull()))
                 .thenReturn(new OperationLedger.ClaimResult(opId, false, "succeeded", cachedJson));
 
-        String token = tokenManager.issueToken("req-w1", "user:1", "global", "", List.of("bi_delete_folder"));
+        String token = tokenManager.issueToken("req-w1", "user:1", "global", "", List.of("portal_delete_tag"));
         ResponseEntity<Map<String, Object>> resp = controller.handleRpc(token, "req-w1", null,
                 Map.of("jsonrpc", "2.0", "id", 20, "method", "tools/call",
-                        "params", Map.of("name", "bi_delete_folder", "arguments", Map.of("id", 9))));
+                        "params", Map.of("name", "portal_delete_tag", "arguments", Map.of("id", 9))));
         @SuppressWarnings("unchecked")
         Map<String, Object> res = (Map<String, Object>) resp.getBody().get("result");
         @SuppressWarnings("unchecked")
@@ -181,18 +183,18 @@ class GovernanceMcpControllerTest {
     @Test
     void blocksPendingOrUnknownDuplicateWriteWithoutReexecutingHandler() {
         int[] calls = {0};
-        registry.registerHandler("bi_delete_folder", (ctx, args) -> {
+        registry.registerHandler("portal_delete_tag", (ctx, args) -> {
             calls[0]++;
             return Map.of("id", args.get("id"), "deleted", true);
         });
         UUID opId = UUID.randomUUID();
-        when(operationLedger.claim(eq(1L), isNull(), isNull(), eq("null:bi_delete_folder:abc123"), eq("bi_delete_folder"), eq("id:5"), any(), isNull()))
+        when(operationLedger.claim(eq(1L), isNull(), isNull(), eq("null:portal_delete_tag:abc123"), eq("portal_delete_tag"), eq("id:5"), any(), isNull()))
                 .thenReturn(new OperationLedger.ClaimResult(opId, false, "unknown", "{}"));
 
-        String token = tokenManager.issueToken("req-u1", "user:1", "global", "", List.of("bi_delete_folder"));
+        String token = tokenManager.issueToken("req-u1", "user:1", "global", "", List.of("portal_delete_tag"));
         ResponseEntity<Map<String, Object>> resp = controller.handleRpc(token, "req-u1", null,
                 Map.of("jsonrpc", "2.0", "id", 21, "method", "tools/call",
-                        "params", Map.of("name", "bi_delete_folder", "arguments", Map.of("id", 5), "_meta", Map.of("actionKey", "dup-unknown"))));
+                        "params", Map.of("name", "portal_delete_tag", "arguments", Map.of("id", 5), "_meta", Map.of("actionKey", "dup-unknown"))));
         @SuppressWarnings("unchecked")
         Map<String, Object> res = (Map<String, Object>) resp.getBody().get("result");
         @SuppressWarnings("unchecked")

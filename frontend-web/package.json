@@ -19,7 +19,12 @@
     "ant-design-vue": "^4.2.6",
     "axios": "^1.7.9",
     "cesium": "^1.147.0",
+    "dompurify": "^3.5.2",
     "echarts": "^6.1.0",
+    "highlight.js": "^11.13.0",
+    "marked": "^15.0.12",
+    "papaparse": "^5.7.2",
+    "read-excel-file": "^5.8.8",
     "three": "0.187.0",
     "tslib": "^2.9.1",
     "vite-plugin-static-copy": "^4.1.1",
@@ -27,8 +32,11 @@
     "vue-router": "^4.4.5"
   },
   "devDependencies": {
+    "@types/papaparse": "^5.5.3",
     "@vitejs/plugin-vue": "^5.2.1",
+    "playwright-core": "^1.66.1",
     "typescript": "^5.6.3",
-    "vite": "^6.0.3"
+    "vite": "^6.0.3",
+    "vue-tsc": "^3.4.4"
   }
 }

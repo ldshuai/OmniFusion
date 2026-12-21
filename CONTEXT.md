@@ -16,8 +16,8 @@
 
 本期数据治理范围采用以下清单，优先于旧版功能指标、架构图和实施包。项目需求、页面设计、Skills、工具目录与验收用例统一按此清单编制。旧资料中的其他对象建模与关系网络分析模块不再进入建设范围。数据血缘与 ETL 拓扑仍保留。
 
-- 治理 MCP 覆盖数据源、非结构化文件、采集、整编、填报、质量、数据服务、门户、运维、血缘、BI 和自动化。GIS 与地名治理不接入本轮 MCP，既有业务继续保留。
-- 治理 MCP Server 嵌入 `backend-core` 的 Spring MVC 进程（`/mcp/governance`，遵循 MCP Streamable HTTP JSON-RPC 2.0，独立 `X-AI-Discovery-Token` 只读发现与逐请求 `X-AI-Service-Token` 验签），不另设进程。一个入口按需发现 218 项业务工具和页面工具，支持结构化变更集、页面读取、导航、定位、预览、草稿应用和反馈。
+- 治理 MCP 覆盖数据源、非结构化文件、采集、整编、填报、质量、数据服务、门户、运维和血缘。GIS 与地名治理不接入本轮 MCP，既有业务继续保留。
+- 治理 MCP Server 嵌入 `backend-core` 的 Spring MVC 进程（`/mcp/governance`，遵循 MCP Streamable HTTP JSON-RPC 2.0，独立 `X-AI-Discovery-Token` 只读发现与逐请求 `X-AI-Service-Token` 验签），不另设进程。一个入口按需发现 197 项业务工具和页面工具，支持结构化变更集、页面读取、导航、定位、预览、草稿应用和反馈。
 - 明确的用户指令或针对具体问题的明确答复即为本次操作依据。创建就保存，执行就运行，要求创建并执行则依次完成。目标或必要参数无法确定时才追问。不额外设置逐步确认流程。OmniFusion 保留现有业务权限、必要审批、校验与审计。
 - 普通问答和简单查询直接处理。复杂、多步骤、长时间或涉及业务变更的任务由 DeerFlow 规划，OmniFusion 保存步骤及执行回执，跟踪异步状态，支持失败恢复与跨会话继续。简单写操作只需记录指令与回执，无需用户审阅计划。
 - 旧模块清理覆盖前后端实现、接口、运行依赖、历史业务数据和废弃数据库表。已完成退役包/路由移除及 `V16`/`V17`/`V21`/`V22` 工作空间迁移与 `reconcile_v17.sql` 对账脚本；`V18` 删表迁移仍保留在 `docs/evidence/migrations/` 待克隆库核验后发布，历史 `V1–V15` 迁移保持原样。
@@ -32,7 +32,7 @@
 
 | 菜单与路由 | 页面 | 用户能完成的操作 | 后端包与主要接口 |
 | --- | --- | --- | --- |
-| 数据治理助手 `/assistant` | `AiChatView.vue`、`AiAssistantSidebar.vue` | 统一问答、跨页共享会话、工具回执、任务计划恢复、文件附件、原生记忆管理与双向页面交互 | `ai`、`governance.mcp` · `/api/ai/v2/*`、`/mcp/governance` |
+| 数据治理助手 `/assistant` | `AiChatView.vue`、`AiAssistantSidebar.vue` | 统一问答、项目分组（项目指令/记忆/规则变更审核/文档架/回收站/平台文件导入）、跨页共享会话、工具回执、任务计划恢复、文件附件、原生记忆管理与双向页面交互 | `ai`、`governance.mcp` · `/api/ai/v2/*`（含 `/projects/*`、`/trash/*`）、`/mcp/governance` |
 | 数据源管理 `/datasources` | `DataSourceView.vue` | 登记连接、测试连通性、浏览表结构、筛选记录、统计字段 | `datasource` · `/api/datasources` |
 | 非结构化文件 `/files` | `FileManageView.vue` | 管理目录，上传、预览、下载、解压文件，查看 GIS 数据 | `datasource` · `/api/files` |
 | 数据采集整编 `/pipelines` | `PipelineHubView.vue`、`PipelineCanvasView.vue` | 在统一画布编排离线 ETL、实时流和网络爬虫，调试并运行任务 | `etl`、`realtime`、`spider` · `/api/etl`、`/api/realtime`、`/api/spider` |

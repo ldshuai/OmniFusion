@@ -50,3 +50,8 @@ auth:
 database:
   backend: sqlite
   sqlite_dir: /app/backend/.deer-flow/data
+
+# 每次运行保留足够的流事件，避免长回答在平台写入期间丢失后半段。
+stream_bridge:
+  type: memory
+  queue_maxsize: 4096

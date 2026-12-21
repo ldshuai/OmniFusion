@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 治理 MCP 工具注册表（P03）。
- * 从 classpath:mcp/mcp-tools.json 加载 218 项契约定义，严格执行 Schema 入参校验与白名单分发。
+ * 从 classpath:mcp/mcp-tools.json 加载契约定义，严格执行 Schema 入参校验与白名单分发。
  */
 @Component
 public class ToolRegistry {

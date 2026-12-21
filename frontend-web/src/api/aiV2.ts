@@ -13,6 +13,7 @@ export interface ConversationItem {
   revision: number
   pinned: boolean
   archived: boolean
+  projectId?: string | null
   updatedAt: string
 }
 
@@ -21,6 +22,7 @@ export interface MessageItem {
   ordinal: number
   role: 'user' | 'assistant' | string
   body: string
+  turn?: any
   artifacts?: any[]
   createdAt?: string
 }
@@ -32,6 +34,7 @@ export interface ToolActivity {
   operationId?: string
   summary?: string
   expanded?: boolean
+  data?: any
 }
 
 export interface PlanStep {
@@ -84,13 +87,30 @@ export async function listModels(): Promise<ModelOption[]> {
   return res?.items || []
 }
 
-export async function createConversation(title?: string, modelId?: string): Promise<ConversationItem> {
-  return (await http.post('/ai/v2/conversations', { title, modelId })) as any
+export async function createConversation(
+  title?: string,
+  modelId?: string,
+  projectId?: string | null
+): Promise<ConversationItem> {
+  return (await http.post('/ai/v2/conversations', { title, modelId, projectId: projectId || undefined })) as any
 }
 
-export async function listConversations(params?: { query?: string; archived?: boolean; limit?: number }): Promise<ConversationItem[]> {
+export async function listConversations(params?: {
+  query?: string
+  archived?: boolean
+  projectId?: string
+  unassignedOnly?: boolean
+  limit?: number
+}): Promise<ConversationItem[]> {
   const res: any = await http.get('/ai/v2/conversations', { params })
   return res?.items || []
+}
+
+export async function moveConversationToProject(
+  conversationId: string,
+  projectId: string | null
+): Promise<ConversationItem> {
+  return (await http.patch(`/ai/v2/conversations/${conversationId}/project`, { projectId })) as any
 }
 
 export async function getMessages(conversationId: string, before?: number, limit = 100): Promise<{
@@ -117,6 +137,7 @@ export async function exportConversation(conversationId: string, format: 'md' | 
 }
 
 export async function startRun(conversationId: string, payload: {
+  regenerate?: boolean
   clientMessageId: string
   text: string
   page?: Record<string, any>
@@ -145,12 +166,13 @@ export async function continuePlan(planId: string, payload: {
 
 export async function uploadAttachmentFile(
   file: File,
-  conversationId?: string
+  conversationId?: string, progress?: (pct:number)=>void
 ): Promise<{ fileRef: string; resourceRef: string; status: string }> {
   const form = new FormData()
   form.append('file', file)
   if (conversationId) form.append('conversationId', conversationId)
   return (await http.post('/ai/v2/files', form, {
+    onUploadProgress: e=>progress?.(Math.round(100*e.loaded/(e.total || file.size))),
     headers: { 'Content-Type': 'multipart/form-data' }
   })) as any
 }
@@ -210,13 +232,13 @@ export async function streamSse(
     const { value, done } = await reader.read()
     if (done) break
     buf += decoder.decode(value, { stream: true })
-    const blocks = buf.split('\n\n')
+    const blocks = buf.split(/\r?\n\r?\n/)
     buf = blocks.pop() || ''
     for (const block of blocks) {
       let id = ''
       let event = 'message'
       const dataLines: string[] = []
-      for (const line of block.split('\n')) {
+      for (const line of block.split(/\r?\n/)) {
         if (line.startsWith('id:')) id = line.slice(3).trim()
         else if (line.startsWith('event:')) event = line.slice(6).trim()
         else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
@@ -228,4 +250,5 @@ export async function streamSse(
       options.onEvent({ id, event, data: parsed })
     }
   }
+  if (!options.signal?.aborted && url.includes('/runs/')) throw new Error('SSE_EOF')
 }
