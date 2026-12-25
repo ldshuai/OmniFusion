@@ -124,6 +124,10 @@ public class DeerFlowSessionClient {
     }
 
     public String createThread(String threadId, Map<String, Object> metadata, String projectId) {
+        return createThread(threadId, metadata, projectId, extractOwnerId(metadata));
+    }
+
+    public String createThread(String threadId, Map<String, Object> metadata, String projectId, Long omniOwnerId) {
         ensureEnabled();
         String base = baseUrl();
         try {
@@ -147,7 +151,7 @@ public class DeerFlowSessionClient {
             }
             body.put("metadata", safeMeta);
 
-            HttpRequest req = requestBuilder(base + "/api/threads")
+            HttpRequest req = internalRequestBuilder(base + "/api/threads", omniOwnerId)
                     .timeout(Duration.ofSeconds(15))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
@@ -177,6 +181,10 @@ public class DeerFlowSessionClient {
     }
 
     public void setThreadProject(String threadId, String projectId) {
+        setThreadProject(threadId, projectId, null);
+    }
+
+    public void setThreadProject(String threadId, String projectId, Long omniOwnerId) {
         ensureEnabled();
         if (threadId == null || threadId.isBlank()) {
             throw new BusinessException(400, "无效的线程标识");
@@ -184,7 +192,7 @@ public class DeerFlowSessionClient {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("project_id", (projectId == null || projectId.isBlank()) ? null : projectId.trim());
-            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId.trim()) + "/move")
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId.trim()) + "/move", omniOwnerId)
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
@@ -205,9 +213,13 @@ public class DeerFlowSessionClient {
     }
 
     public void deleteThread(String threadId) {
+        deleteThread(threadId, null);
+    }
+
+    public void deleteThread(String threadId, Long omniOwnerId) {
         if (threadId == null || threadId.isBlank() || !properties.isEnabled()) return;
         try {
-            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId))
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId), omniOwnerId)
                     .timeout(Duration.ofSeconds(10))
                     .DELETE()
                     .build();
@@ -215,6 +227,28 @@ public class DeerFlowSessionClient {
         } catch (Exception e) {
             log.warn("DeerFlow deleteThread best-effort failed for threadId={}: {}", threadId, e.getClass().getSimpleName());
         }
+    }
+
+    public Map<String, Object> getThreadTokenUsage(String threadId, Long omniOwnerId) {
+        if (threadId == null || threadId.isBlank() || !properties.isEnabled()) {
+            return Map.of();
+        }
+        try {
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId.trim()) + "/token-usage", omniOwnerId)
+                    .timeout(Duration.ofSeconds(8))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 200 && resp.body() != null && !resp.body().isBlank()) {
+                return objectMapper.readValue(resp.body(), new TypeReference<>() {});
+            }
+            if (resp.statusCode() != 404) {
+                log.warn("DeerFlow getThreadTokenUsage returned status={} for threadId={}", resp.statusCode(), threadId);
+            }
+        } catch (Exception e) {
+            log.warn("DeerFlow getThreadTokenUsage failed for threadId={}: {}", threadId, e.getClass().getSimpleName());
+        }
+        return Map.of();
     }
 
     /**
@@ -249,10 +283,10 @@ public class DeerFlowSessionClient {
                 scopeRef,
                 toolScopes
         );
-        Map<String, Object> payload = buildStreamPayload(requestId, validatedModel, userText, pageContext, fileRefs, toolToken);
+        Map<String, Object> payload = buildStreamPayload(requestId, validatedModel, userText, pageContext, fileRefs, toolToken, toolScopes);
         long startNs = System.nanoTime();
         try {
-            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/stream")
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/stream", parseOwnerIdFromDigest(ownerDigest))
                     .timeout(Duration.ofSeconds(Math.max(30, properties.getGatewayTimeoutSeconds())))
                     .header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
@@ -298,7 +332,7 @@ public class DeerFlowSessionClient {
         }
         long startNs = System.nanoTime();
         try {
-            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/" + enc(upstreamRunId) + "/stream")
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/" + enc(upstreamRunId) + "/stream", parseOwnerIdFromDigest(ownerDigest))
                     .timeout(Duration.ofSeconds(Math.max(30, properties.getGatewayTimeoutSeconds())))
                     .header("Accept", "text/event-stream")
                     .header("X-AI-Request-Id", requestId == null ? "" : requestId)
@@ -327,9 +361,13 @@ public class DeerFlowSessionClient {
     }
 
     public void cancelRun(String threadId, String upstreamRunId) {
+        cancelRun(threadId, upstreamRunId, null);
+    }
+
+    public void cancelRun(String threadId, String upstreamRunId, Long omniOwnerId) {
         if (!properties.isEnabled() || isBlank(threadId) || isBlank(upstreamRunId)) return;
         try {
-            HttpRequest req = requestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/" + enc(upstreamRunId) + "/cancel")
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/" + enc(upstreamRunId) + "/cancel", omniOwnerId)
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8))
@@ -341,13 +379,17 @@ public class DeerFlowSessionClient {
     }
 
     public String branchThread(String thread, String run, String title) {
+        return branchThread(thread, run, title, null);
+    }
+
+    public String branchThread(String thread, String run, String title, Long omniOwnerId) {
         ensureEnabled();
         String path = baseUrl() + "/api/threads/" + enc(thread);
         try {
             List<String> ids = new ArrayList<>();
             long cursor = 1;
             while (true) {
-                var request = requestBuilder(path + "/runs/" + enc(run) + "/messages?limit=200&after_seq=" + cursor)
+                var request = internalRequestBuilder(path + "/runs/" + enc(run) + "/messages?limit=200&after_seq=" + cursor, omniOwnerId)
                         .timeout(Duration.ofSeconds(12)).GET().build();
                 var response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() != 200) throw new BusinessException(409, "无法读取该轮检查点");
@@ -367,16 +409,46 @@ public class DeerFlowSessionClient {
             }
             if (ids.isEmpty()) throw new BusinessException(409, "此回复没有可用的分支检查点");
             var body = Map.of("message_id", ids.get(ids.size()-1), "message_ids", ids, "title", title);
-            var req = requestBuilder(path + "/branches").timeout(Duration.ofSeconds(25))
+            var req = internalRequestBuilder(path + "/branches", omniOwnerId).timeout(Duration.ofSeconds(25))
                     .header("Content-Type","application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body))).build();
             var res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() >= 400) throw new BusinessException(409, "当前节点无法创建分支，请选择已完成的回复");
+            if (res.statusCode() >= 400) {
+                throw new BusinessException(res.statusCode() == 404 ? 404 : 409, formatBranchError(res.body()));
+            }
             String child = objectMapper.readTree(res.body()).path("thread_id").asText("");
             if (child.isBlank() || child.equals(thread)) throw new BusinessException(502, "未获得独立分支");
             return child;
         } catch (BusinessException e) { throw e; }
         catch (Exception e) { throw new BusinessException(503, "分支服务暂不可用"); }
+    }
+
+    private String formatBranchError(String body) {
+        String fallback = "当前节点无法创建分支，请选择已完成的回复";
+        if (body == null || body.isBlank()) return fallback;
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            String detail = root.path("detail").asText("").trim();
+            if (detail.isBlank()) detail = root.path("message").asText("").trim();
+            if (detail.isBlank()) return fallback;
+            String lower = detail.toLowerCase(Locale.ROOT);
+            if (lower.contains("work in flight")) {
+                return "当前会话仍有运行中的任务，请等待完成后再创建分支";
+            }
+            if (lower.contains("only available in the main conversation")) {
+                return "仅支持在主会话中创建分支";
+            }
+            if (lower.contains("can no longer be branched from")) {
+                return "该轮对话的检查点已失效（可能因历史摘要压缩或检查点清理），无法从此节点创建分支";
+            }
+            if (lower.contains("not found")) {
+                return "原会话或目标检查点不存在，无法创建分支";
+            }
+            String safe = detail.length() > 160 ? detail.substring(0, 160) + "…" : detail;
+            return "当前节点无法创建分支：" + safe;
+        } catch (Exception ignored) {
+            return fallback;
+        }
     }
 
     public MemorySnapshot deleteMemoryFact(Long ownerId, String factId) {
@@ -497,6 +569,11 @@ public class DeerFlowSessionClient {
             List<String> fileRefs,
             String omniToolToken
     ) {
+        return buildStreamPayload(requestId, modelId, userText, pageContext, fileRefs, omniToolToken, List.of());
+    }
+
+    Map<String, Object> buildStreamPayload(String requestId, String modelId, String userText,
+            Map<String,Object> pageContext, List<String> fileRefs, String omniToolToken, List<String> scopes) {
         Map<String, Object> configurable = new LinkedHashMap<>();
         if (pageContext != null) {
             for (String key : List.of("pageRef","tabId","revision","dirty","selection")) {
@@ -512,6 +589,14 @@ public class DeerFlowSessionClient {
         Map<String, Object> secrets = new LinkedHashMap<>();
         secrets.put("omni_request_id", requestId);
         secrets.put("omni_tool_token", omniToolToken);
+        // This is only the per-run discovery ceiling. Core still checks the signed token and current ACL.
+        boolean internal = pageContext != null && pageContext.get("gisEvent") instanceof UUID;
+        if (scopes != null && "data-governance".equals(properties.getAssistantId())) {
+            String gis = scopes.stream().filter(name -> name.startsWith("sandbox_"))
+                    .collect(java.util.stream.Collectors.joining(","));
+            if (!gis.isEmpty()) secrets.put("omni_gis_scope", gis);
+            if (internal) secrets.put("omni_gis_resume", "true");
+        }
 
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("configurable", configurable);
@@ -522,6 +607,9 @@ public class DeerFlowSessionClient {
         String agent = properties.getAssistantId();
         if (pageContext != null && Boolean.TRUE.equals(pageContext.get("withoutMemory"))) agent += "-private";
         context.put("agent_name", agent);
+        if (properties.isSqlAnalystEnabled()) {
+            context.put("subagent_enabled", true);
+        }
         context.putAll(configurable);
         if (fileRefs != null && !fileRefs.isEmpty()) {
             context.put("file_refs", fileRefs);
@@ -529,7 +617,8 @@ public class DeerFlowSessionClient {
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("assistant_id", agent);
-        body.put("input", Map.of("messages", List.of(Map.of("role", "user", "content", userText))));
+        // Only a server-created UUID (never a JSON string supplied by a client) denotes an internal turn.
+        body.put("input", Map.of("messages", List.of(Map.of("role", internal ? "system" : "user", "content", userText))));
         body.put("config", config);
         body.put("context", context);
         body.put("stream_mode", List.of("messages-tuple", "values"));
@@ -578,7 +667,7 @@ public class DeerFlowSessionClient {
                     .header("X-CSRF-Token", csrfToken)
                     .header("Cookie", "csrf_token=" + csrfToken);
             String ownerUid = properties.getGatewayOwnerUserId();
-            if (ownerUid == null || ownerUid.isBlank()) throw new com.datacollect.common.BusinessException(501, "尚未绑定 DeerFlow 记忆主体");
+            if (ownerUid == null || ownerUid.isBlank()) throw new com.datacollect.common.BusinessException(501, "尚未绑定 DeerFlow 主体用户");
             b.header("X-DeerFlow-Owner-User-Id", ownerUid.trim());
             if (omniOwnerId != null) {
                 b.header("X-Omni-Owner-Id", String.valueOf(omniOwnerId));
@@ -608,6 +697,33 @@ public class DeerFlowSessionClient {
 
     private String baseUrl() {
         return properties.getGatewayUrl().replaceAll("/+$", "");
+    }
+
+    private static Long extractOwnerId(Map<String, Object> metadata) {
+        if (metadata == null) return null;
+        Object raw = metadata.get("owner_id");
+        if (raw instanceof Number n) return n.longValue();
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return Long.parseLong(s.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Long parseOwnerIdFromDigest(String ownerDigest) {
+        if (ownerDigest == null || ownerDigest.isBlank()) return null;
+        String trimmed = ownerDigest.trim();
+        if (trimmed.startsWith("user:")) {
+            trimmed = trimmed.substring(5).trim();
+        }
+        try {
+            return Long.parseLong(trimmed);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static boolean isSensitiveKey(String key) {

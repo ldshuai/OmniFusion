@@ -134,7 +134,7 @@
         @pane-context-menu="onPaneContextMenu"
         @node-context-menu="onNodeContextMenu"
       >
-        <Background variant="dots" :gap="18" :size="1.15" pattern-color="#263f66" />
+        <Background variant="dots" :gap="18" :size="1.15" pattern-color="#2c2e38" />
 
         <template #node-pipeline="nodeProps">
           <PipelineNode v-bind="nodeProps" />
@@ -148,7 +148,7 @@
           v-if="minimapOpen && !drawerOpen"
           position="bottom-right"
           :node-color="minimapNodeColor"
-          mask-color="rgba(10, 16, 34, 0.65)"
+          mask-color="rgba(15, 16, 18, 0.72)"
           pannable
           zoomable
           class="pf-minimap"
@@ -450,7 +450,7 @@
                         <a-form-item label="保存为变量" :html-for="`extractor-name-${idx}`"><a-input :id="`extractor-name-${idx}`" v-model:value="ext.name" placeholder="如 titles" @change="dirty = true" /></a-form-item>
                         <a-form-item label="提取方式" :html-for="`extractor-mode-${idx}`">
                           <a-select :default-open="false" :id="`extractor-mode-${idx}`" v-model:value="ext.mode" @change="dirty = true">
-                            <a-select-option value="CSS">CSS 选择器</a-select-option><a-select-option value="XPATH">XPath</a-select-option><a-select-option value="JSONPATH">JSONPath</a-select-option><a-select-option value="REGEX">正则表达式</a-select-option>
+                            <a-select-option value="CSS">CSS 选择器</a-select-option><a-select-option value="XPATH">XPath</a-select-option><a-select-option value="TABLE">表格逻辑列</a-select-option><a-select-option value="JSONPATH">JSONPath</a-select-option><a-select-option value="REGEX">正则表达式</a-select-option>
                           </a-select>
                         </a-form-item>
                       </div>
@@ -844,7 +844,8 @@ import {
   syncEtlCanvasState,
   undoLastEtlAiApplyOnCanvas
 } from '../stores/aiAssistant'
-import { notifyPageRevision, registerPageAdapter, unregisterPageAdapter, type RouteKey } from '../assistant/PageRegistry'
+import { aiV2State } from '../stores/aiV2Store'
+import { notifyPageRevision, registerPageAdapter, setLocalPageRevision, unregisterPageAdapter, type RouteKey } from '../assistant/PageRegistry'
 import { ref, type Ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow, MarkerType, Position, type Node, type Edge, type Connection } from '@vue-flow/core'
@@ -1199,7 +1200,7 @@ const nodeConnections = computed(() => {
     })
   return { upstream: collect(true), downstream: collect(false) }
 })
-const extractorPlaceholder = (mode: string) => ({ CSS: '如 .news-title::text', XPATH: '如 //h1/text()', JSONPATH: '如 $.data.items[*].title', REGEX: '如 <title>(.*?)</title>' }[mode] || '填写提取表达式')
+const extractorPlaceholder = (mode: string) => ({ TABLE: '如 table.wikitable | 2 | text，列号从1开始，可选 text、href、label', CSS: '如 .news-title::text', XPATH: '如 //h1/text()', JSONPATH: '如 $.data.items[*].title', REGEX: '如 <title>(.*?)</title>' }[mode] || '填写提取表达式')
 
 // Keep unfinished JSON drafts with their node so switching nodes never loses edits.
 const variableDrafts = reactive<Record<string, string>>({})
@@ -2056,11 +2057,11 @@ const bumpAiCanvasRevision = () => {
   pushAiCanvasSync()
 }
 
-watch([taskName, dirty, () => vfNodes.value.map((n) => [n.id, Math.round(n.position.x), Math.round(n.position.y)])], () => {
+watch(taskName, () => {
   if (!suppressAiRevisionBump && mode.value === 'etl') {
     bumpAiCanvasRevision()
   }
-}, { deep: true })
+})
 
 const openEtlAiDraft = () => {
   if (mode.value !== 'etl') return
@@ -2178,6 +2179,7 @@ const saveTask = async () => {
       await http.put(`/spider/flows/${taskId.value}`, { name: taskName.value, description: taskDesc.value, flow: data })
     }
     dirty.value = false
+    void notifyPageRevision(Math.max(1, aiCanvasRevision.value), `${mode.value}:${taskId.value}`, { immediate: true })
     if (!running.value) message.success('已保存')
     return true
   } finally {
@@ -2655,7 +2657,7 @@ onMounted(async () => {
               beforeSnapshot, beforeDirty, beforeSelectedNodeId
             }
           }
-          void notifyPageRevision(aiCanvasRevision.value, `${mode.value}:${taskId.value}`)
+          void notifyPageRevision(aiCanvasRevision.value, `${mode.value}:${taskId.value}`, { immediate: true })
           return { applied: true, persisted: false, revision: aiCanvasRevision.value }
         }
         if (action === 'open_dialog' && args?.panel === 'schedule' && mode.value !== 'realtime') {
@@ -2678,7 +2680,17 @@ onMounted(async () => {
   }
   mountCanvasAdapter()
   watch(aiCanvasRevision, (rev) => {
-    void notifyPageRevision(Math.max(1, rev), `${mode.value}:${taskId.value}`)
+    const safeRev = Math.max(1, rev)
+    const targetRef = `${mode.value}:${taskId.value}`
+    setLocalPageRevision(safeRev, targetRef)
+    if (aiStore.sidebarOpen || aiV2State.runState === 'running') {
+      void notifyPageRevision(safeRev, targetRef)
+    }
+  })
+  watch(() => aiStore.sidebarOpen, (open) => {
+    if (open) {
+      void notifyPageRevision(Math.max(1, aiCanvasRevision.value), `${mode.value}:${taskId.value}`, { immediate: true })
+    }
   })
   watch([() => mode.value, () => taskId.value], () => {
     mountCanvasAdapter()
@@ -2707,7 +2719,7 @@ onUnmounted(() => {
 .canvas-shell {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - var(--header-height, 60px));
+  height: calc(100vh - var(--header-height, 56px));
   background: var(--color-background);
   border: none;
   border-radius: 0;
@@ -2718,13 +2730,12 @@ onUnmounted(() => {
 
 .canvas-topbar {
   height: 48px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--color-border);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: linear-gradient(180deg, rgba(14, 27, 52, 0.94), rgba(10, 18, 34, 0.94));
-  backdrop-filter: blur(12px);
+  background: var(--color-surface-1);
   z-index: 15;
 }
 
@@ -2740,7 +2751,7 @@ onUnmounted(() => {
 }
 
 .topbar-back-btn:hover {
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
 .topbar-divider {
@@ -2754,32 +2765,30 @@ onUnmounted(() => {
   width: 240px;
   font-weight: 600;
   font-size: 14px;
-  color: #edf2ff;
+  color: var(--text-primary);
   padding: 2px 8px;
   border-radius: 6px;
 }
 
 .inline-title-input:hover,
 .inline-title-input:focus {
-  background: rgba(104, 159, 255, 0.12);
+  background: var(--color-surface-2);
 }
 
 .dirty-dot {
   font-size: 11px;
   color: var(--color-warning);
   font-weight: 500;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(251, 191, 36, 0.12);
-  border: 1px solid rgba(251, 191, 36, 0.25);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(229, 160, 13, 0.1);
+  border: 1px solid rgba(229, 160, 13, 0.24);
 }
 
 .canvas-stage {
   flex: 1;
   position: relative;
-  background:
-    radial-gradient(circle at 48% 38%, rgba(22, 93, 255, 0.065), transparent 44%),
-    var(--color-background);
+  background: var(--color-background);
   min-height: 0;
   overflow: hidden;
 }
@@ -2794,10 +2803,10 @@ onUnmounted(() => {
   bottom: 0;
   width: 164px;
   height: 102px;
-  border: 1px solid rgba(104, 159, 255, 0.22);
+  border: 1px solid var(--color-border-strong);
   border-radius: 10px;
-  background: rgba(10, 18, 34, 0.92);
-  box-shadow: 0 10px 28px rgba(2, 6, 18, 0.4);
+  background: var(--color-surface-0);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 .canvas-notice {
@@ -2805,19 +2814,18 @@ onUnmounted(() => {
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(12, 24, 48, 0.92);
-  border: 1px solid rgba(104, 159, 255, 0.28);
-  color: var(--color-info);
-  font-size: 11.5px;
-  padding: 5px 14px;
-  border-radius: 999px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
+  color: var(--text-primary);
+  font-size: 12px;
+  padding: 6px 14px;
+  border-radius: 8px;
   z-index: 30;
   pointer-events: none;
-  box-shadow: 0 8px 24px rgba(2, 6, 18, 0.36);
-  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-/* 左侧居中竖向图标轨（对齐 ontology_v1-master） */
+/* 左侧居中竖向图标轨 */
 .canvas-rail {
   position: absolute;
   left: 14px;
@@ -2827,13 +2835,12 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 6px 5px;
-  border: 1px solid rgba(104, 159, 255, 0.2);
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--color-border-strong);
   border-radius: 12px;
-  background: rgba(12, 24, 48, 0.92);
-  box-shadow: 0 12px 32px rgba(2, 6, 18, 0.42);
-  backdrop-filter: blur(12px);
+  background: var(--color-surface-1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 .rail-btn {
@@ -2848,18 +2855,18 @@ onUnmounted(() => {
   color: var(--text-muted);
   font-size: 15px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), border-color 150ms var(--ease-out);
 }
 
 .rail-btn:hover {
-  background: rgba(104, 159, 255, 0.14);
-  color: #ffffff;
+  background: var(--color-surface-3);
+  color: var(--text-primary);
 }
 
 .rail-btn.active {
-  border-color: rgba(104, 159, 255, 0.36);
-  background: rgba(22, 93, 255, 0.24);
-  color: #cfe0ff;
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-3);
+  color: var(--color-secondary);
 }
 
 .rail-divider {
@@ -2869,7 +2876,7 @@ onUnmounted(() => {
   background: var(--color-border);
 }
 
-/* 左下角缩放胶囊 */
+/* 左下角缩放控件 */
 .canvas-zoom {
   position: absolute;
   left: 14px;
@@ -2878,12 +2885,11 @@ onUnmounted(() => {
   align-items: center;
   gap: 2px;
   padding: 4px;
-  border: 1px solid rgba(104, 159, 255, 0.2);
-  border-radius: 9px;
-  background: rgba(12, 24, 48, 0.92);
-  box-shadow: 0 10px 28px rgba(2, 6, 18, 0.36);
-  backdrop-filter: blur(10px);
-  transition: bottom 0.18s ease;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+  background: var(--color-surface-1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  transition: bottom 180ms var(--ease-out);
 }
 
 .canvas-zoom button {
@@ -2901,8 +2907,8 @@ onUnmounted(() => {
 }
 
 .canvas-zoom button:hover {
-  background: rgba(104, 159, 255, 0.14);
-  color: #ffffff;
+  background: var(--color-surface-3);
+  color: var(--text-primary);
 }
 
 .canvas-zoom .zoom-value {
@@ -2911,18 +2917,17 @@ onUnmounted(() => {
   padding: 0 4px;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--color-text-dim);
+  color: var(--text-secondary);
 }
 
 .float-palette {
   position: absolute;
   width: 272px;
   max-height: calc(100% - 88px);
-  background: rgba(12, 24, 48, 0.96);
-  backdrop-filter: blur(14px);
-  border: 1px solid rgba(104, 159, 255, 0.24);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-strong);
   border-radius: 12px;
-  box-shadow: 0 18px 44px rgba(2, 6, 18, 0.55);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   z-index: 24;
@@ -2932,12 +2937,11 @@ onUnmounted(() => {
 .pf-context-menu {
   position: absolute;
   min-width: 176px;
-  background: rgba(13, 27, 52, 0.98);
-  border: 1px solid rgba(104, 159, 255, 0.24);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
   border-radius: 10px;
-  padding: 5px;
-  box-shadow: 0 18px 44px rgba(2, 6, 18, 0.55);
-  backdrop-filter: blur(14px);
+  padding: 4px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
   z-index: 35;
   display: flex;
   flex-direction: column;
@@ -2949,8 +2953,8 @@ onUnmounted(() => {
   background: transparent;
   padding: 7px 10px;
   border-radius: 6px;
-  font-size: 12px;
-  color: var(--color-text-dim);
+  font-size: 12.5px;
+  color: var(--text-secondary);
   text-align: left;
   cursor: pointer;
   display: flex;
@@ -2959,22 +2963,22 @@ onUnmounted(() => {
 }
 
 .ctx-item:hover {
-  background: rgba(104, 159, 255, 0.12);
-  color: #ffffff;
+  background: var(--color-surface-3);
+  color: var(--text-primary);
 }
 
 .ctx-item.danger {
-  color: #fca5a5;
+  color: #e57376;
 }
 .ctx-item.danger:hover {
-  background: rgba(248, 113, 113, 0.12);
-  color: #f87171;
+  background: rgba(229, 72, 77, 0.12);
+  color: var(--color-destructive);
 }
 
 .ctx-sep {
   height: 1px;
   background: var(--color-border);
-  margin: 3px 4px;
+  margin: 4px;
 }
 
 .float-inspector {
@@ -2986,10 +2990,9 @@ onUnmounted(() => {
   max-height: calc(100% - 28px);
   min-height: 144px;
   background: var(--color-surface-1);
-  backdrop-filter: blur(14px);
-  border: 1px solid rgba(104, 159, 255, 0.24);
+  border: 1px solid var(--color-border-strong);
   border-radius: 12px;
-  box-shadow: 0 18px 44px rgba(2, 6, 18, 0.55);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   z-index: 27;
@@ -3007,7 +3010,7 @@ onUnmounted(() => {
 .float-title {
   font-weight: 600;
   font-size: 13px;
-  color: #edf2ff;
+  color: var(--text-primary);
 }
 
 .palette-body {
@@ -3166,21 +3169,21 @@ onUnmounted(() => {
 }
 
 .op-item {
-  padding: 7px 9px;
-  background: rgba(17, 31, 58, 0.85);
+  padding: 8px 10px;
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 12.5px;
   display: flex;
   align-items: center;
-  gap: 7px;
-  transition: all 0.12s ease;
+  gap: 8px;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .op-item:hover {
-  border-color: var(--color-secondary);
-  background: rgba(22, 93, 255, 0.16);
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-3);
 }
 
 .op-dot {
@@ -3203,42 +3206,41 @@ onUnmounted(() => {
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(12, 24, 48, 0.97);
-  backdrop-filter: blur(14px);
-  border-top: 1px solid rgba(104, 159, 255, 0.24);
-  box-shadow: 0 -10px 30px rgba(2, 6, 18, 0.5);
+  background: var(--color-surface-1);
+  border-top: 1px solid var(--color-border-strong);
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
   z-index: 26;
-  transition: height 0.18s ease;
+  transition: height 180ms var(--ease-out);
 }
 
 .palette-empty { color: var(--text-secondary); padding: 12px; font-size: 13px; }
 .op-item:focus-visible { outline: 2px solid var(--color-ring); outline-offset: -2px; }
 .drawer-bar {
   height: 42px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--color-border);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  background: rgba(17, 31, 58, 0.78);
+  background: var(--color-surface-2);
 }
 
 .drawer-content {
   flex: 1;
   overflow: auto;
-  padding: 10px 14px;
+  padding: 12px 16px;
 }
 
 .terminal-log-box {
   flex: 1;
   overflow-y: auto;
-  background: #071021;
+  background: var(--color-surface-0);
   border: 1px solid var(--color-border);
-  color: #c8d6e5;
+  color: var(--text-secondary);
   border-radius: 8px;
-  padding: 8px 12px;
+  padding: 10px 12px;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
@@ -3246,9 +3248,9 @@ onUnmounted(() => {
 
 .json-preview-box {
   margin: 0;
-  background: #071021;
+  background: var(--color-surface-0);
   border: 1px solid var(--color-border);
-  color: #cfe0ff;
+  color: var(--text-primary);
   border-radius: 8px;
   padding: 10px 12px;
   font-family: var(--font-mono);
@@ -3304,20 +3306,20 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid var(--color-border);
-  background: rgba(10, 18, 36, 0.7);
+  background: var(--color-surface-2);
   color: var(--text-secondary);
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .validation-item:hover {
-  border-color: rgba(251, 113, 133, 0.45);
-  background: rgba(248, 113, 113, 0.08);
+  border-color: rgba(229, 72, 77, 0.45);
+  background: rgba(229, 72, 77, 0.08);
   color: var(--text-primary);
 }
 
@@ -3365,9 +3367,9 @@ onUnmounted(() => {
 }
 
 .rt-metric-card {
-  padding: 8px 9px;
+  padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(10, 18, 36, 0.72);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;

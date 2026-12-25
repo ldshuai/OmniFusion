@@ -10,6 +10,10 @@ p = Path(".env")
 lines = p.read_text(encoding="utf8").splitlines()
 values = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
 updates = {}
+if not values.get("GIS_RUNNER_TOKEN"):
+    updates["GIS_RUNNER_TOKEN"] = secrets.token_hex(32)
+if not values.get("DEER_FLOW_HOST_BASE_DIR"):
+    updates["DEER_FLOW_HOST_BASE_DIR"] = "/opt/omnifusion/runtime/deerflow-home"
 if not values.get("OMNI_AI_DISCOVERY_TOKEN"):
     updates["OMNI_AI_DISCOVERY_TOKEN"] = secrets.token_hex(32)
 if values.get("OMNI_AI_GATEWAY_AUTH_TOKEN"):

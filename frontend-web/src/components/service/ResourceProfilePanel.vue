@@ -148,8 +148,8 @@ const formatEnumVal = (val: any) => {
 }
 
 const darkTooltip = {
-  backgroundColor: 'rgba(10, 18, 36, 0.96)',
-  borderColor: '#355585',
+  backgroundColor: '#1c1e23',
+  borderColor: '#2e313b',
   borderWidth: 1,
   textStyle: { color: '#e9eff8', fontSize: 12 }
 }
@@ -177,14 +177,14 @@ const renderNullChart = () => {
     xAxis: {
       type: 'category',
       data: cols.map((c) => c.column),
-      axisLine: { lineStyle: { color: '#263f66' } },
+      axisLine: { lineStyle: { color: '#2a2d36' } },
       axisLabel: { color: '#c8d6e5', fontSize: 10, rotate: 20, width: 72, overflow: 'truncate' }
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
       axisLabel: { color: '#8ea3c2', fontSize: 10 },
-      splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.48)' } }
+      splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)' } }
     },
     series: [{
       name: '缺失行数',
@@ -192,7 +192,7 @@ const renderNullChart = () => {
       barMaxWidth: 22,
       data: cols.map((c) => ({
         value: Number(c.nullCount || 0),
-        itemStyle: { color: Number(c.nullCount || 0) > 0 ? '#fbbf24' : '#34d399', borderRadius: [4, 4, 0, 0] }
+        itemStyle: { color: Number(c.nullCount || 0) > 0 ? '#e5a00d' : '#4cc38a', borderRadius: [4, 4, 0, 0] }
       }))
     }]
   })
@@ -214,12 +214,12 @@ const renderEnumChart = () => {
       type: 'value',
       minInterval: 1,
       axisLabel: { color: '#8ea3c2', fontSize: 10 },
-      splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.48)' } }
+      splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)' } }
     },
     yAxis: {
       type: 'category',
       data: rows.map((r: any) => String(r.val ?? '')),
-      axisLine: { lineStyle: { color: '#263f66' } },
+      axisLine: { lineStyle: { color: '#2a2d36' } },
       axisLabel: { color: '#c8d6e5', fontSize: 11, width: 84, overflow: 'truncate' }
     },
     series: [{
@@ -267,7 +267,7 @@ onUnmounted(() => {
 .prof-kpi {
   padding: 10px 12px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.85);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
@@ -291,7 +291,7 @@ onUnmounted(() => {
 .prof-chart-card {
   padding: 12px 14px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.78);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
 }
 

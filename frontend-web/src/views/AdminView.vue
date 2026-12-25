@@ -1,20 +1,39 @@
 <template>
-  <div class="page-card">
-    <a-tabs>
+  <div class="workspace-frame admin-workspace">
+    <a-tabs class="dc-workspace-tabs">
       <a-tab-pane key="users" tab="用户管理">
-        <div style="margin-bottom: 16px">
+        <div class="workspace-toolbar">
+          <span class="toolbar-desc">平台账号与角色绑定，共 {{ users.length }} 个账号</span>
           <a-button type="primary" @click="modalOpen = true">新增用户</a-button>
         </div>
-        <a-table :dataSource="users" :columns="userCols" rowKey="id" :pagination="false">
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'roles'">
-              <a-tag v-for="r in record.roles" :key="r" color="blue">{{ r }}</a-tag>
+        <div class="admin-table-wrap">
+          <a-table :dataSource="users" :columns="userCols" rowKey="id" :pagination="false">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'roles'">
+                <div class="role-badge-list">
+                  <span v-for="r in record.roles" :key="r" class="dc-badge tone-blue">{{ r }}</span>
+                </div>
+              </template>
+              <template v-else-if="column.dataIndex === 'created_at'">
+                <span class="mono-text muted-cell">{{ record.created_at }}</span>
+              </template>
             </template>
-          </template>
-        </a-table>
+          </a-table>
+        </div>
       </a-tab-pane>
       <a-tab-pane key="roles" tab="角色列表">
-        <a-table :dataSource="roles" :columns="roleCols" rowKey="id" :pagination="false" />
+        <div class="workspace-toolbar">
+          <span class="toolbar-desc">RBAC 角色定义，共 {{ roles.length }} 项</span>
+        </div>
+        <div class="admin-table-wrap">
+          <a-table :dataSource="roles" :columns="roleCols" rowKey="id" :pagination="false">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'code'">
+                <span class="dc-code-chip">{{ record.code }}</span>
+              </template>
+            </template>
+          </a-table>
+        </div>
       </a-tab-pane>
     </a-tabs>
 
@@ -72,3 +91,30 @@ const createUser = async () => {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.admin-workspace {
+  min-height: calc(100vh - var(--header-height, 56px));
+}
+
+.toolbar-desc {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.admin-table-wrap {
+  padding: 0;
+}
+
+.role-badge-list {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.muted-cell {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+</style>

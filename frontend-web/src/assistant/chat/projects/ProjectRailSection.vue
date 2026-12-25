@@ -376,7 +376,7 @@ async function handleConvAction(key: string, c: ConversationItem) {
 .proj-children {
   margin: 1px 0 4px 16px;
   padding-left: 8px;
-  border-left: 1px solid rgba(104, 159, 255, 0.12);
+  border-left: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
   gap: 1px;

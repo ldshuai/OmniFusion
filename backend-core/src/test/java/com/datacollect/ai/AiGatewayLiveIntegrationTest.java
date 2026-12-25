@@ -39,7 +39,7 @@ class AiGatewayLiveIntegrationTest {
     }
 
     @Test
-    void mcpEndpointDiscovers197ToolsAndRejectsUnboundRun() throws Exception {
+    void mcpEndpointDiscovers198ToolsAndRejectsUnboundRun() throws Exception {
         String coreUrl = env("IT_CORE_URL", "http://192.168.0.16:18081");
         String secret = env("OMNI_AI_SERVICE_SECRET", "");
         String discovery = env("OMNI_AI_DISCOVERY_TOKEN", "");
@@ -52,12 +52,12 @@ class AiGatewayLiveIntegrationTest {
         props.setDiscoveryToken(discovery);
         AiServiceTokenManager tokenManager = new AiServiceTokenManager(props, objectMapper);
 
-        // 1. Discovery lists all 197 bound tools
+        // 1. Discovery lists all 198 bound tools
         HttpResponse<String> listResp = postMcp(coreUrl, null, null, discovery,
                 Map.of("jsonrpc", "2.0", "id", 1, "method", "tools/list", "params", Map.of()));
         assertEquals(200, listResp.statusCode());
         JsonNode tools = objectMapper.readTree(listResp.body()).path("result").path("tools");
-        assertEquals(197, tools.size(), "Expected 197 bound governance MCP tools");
+        assertEquals(198, tools.size(), "Expected 198 bound governance MCP tools");
 
         // 2. Call etl_list_operators via X-AI-Service-Token
         String reqId = "live-it-" + System.currentTimeMillis();

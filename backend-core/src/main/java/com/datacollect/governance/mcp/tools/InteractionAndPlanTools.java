@@ -71,13 +71,17 @@ public class InteractionAndPlanTools {
                 pageBridge.show(ctx.ownerId(), optStr(args, "pageRef"), ctx.requestId(), args));
 
         registry.registerHandler("draft_describe", (ctx, args) -> {
-            String toolName = String.valueOf(args.getOrDefault("tool", "")).trim();
+            String toolName = DraftService.normalizeToolKey(String.valueOf(args.getOrDefault("tool", "")));
             Optional<ToolRegistry.ToolDefinition> defOpt = registry.findDefinition(toolName);
             if (defOpt.isPresent()) {
                 if (!ctx.allowedTools().contains(toolName)) {
                     throw new BusinessException(403, "无权查看未授权工具的参数契约: " + toolName);
                 }
                 ToolRegistry.ToolDefinition def = defOpt.get();
+                if (Set.of("spider_debug", "spider_create", "spider_update").contains(toolName)) {
+                    return Map.of("tool", def.name(), "description", def.description(),
+                            "inputSchema", def.inputSchema(), "fields", draftService.describe(toolName).get("fields"));
+                }
                 return Map.of(
                         "tool", def.name(),
                         "description", def.description(),
@@ -88,7 +92,7 @@ public class InteractionAndPlanTools {
         });
 
         registry.registerHandler("draft_prepare", (ctx, args) -> {
-            String toolName = String.valueOf(args.getOrDefault("tool", "")).trim();
+            String toolName = DraftService.normalizeToolKey(String.valueOf(args.getOrDefault("tool", "")));
             if (registry.findDefinition(toolName).isPresent() && !ctx.allowedTools().contains(toolName)) {
                 throw new BusinessException(403, "无权为未授权工具暂存草稿: " + toolName);
             }

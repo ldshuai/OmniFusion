@@ -3485,7 +3485,7 @@ let statsResizeRaf: number | null = null
 
 const darkChartTooltip = {
   backgroundColor: 'rgba(11, 22, 48, 0.96)',
-  borderColor: '#355585',
+  borderColor: '#2e313b',
   borderWidth: 1,
   textStyle: { color: '#e9eff8', fontSize: 12 },
   extraCssText: 'box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); border-radius: 8px;'
@@ -3513,7 +3513,7 @@ const statsStatusColor = (status?: string) => {
   if (s === 'PARTIAL_APPROVED') return '#f59e0b'
   if (s === 'IMPORT_FAILED') return '#f87171'
   if (s === 'REJECTED') return '#fb7185'
-  if (s === 'IMPORTING') return '#689fff'
+  if (s === 'IMPORTING') return '#6aa1ff'
   return '#8ea3c2'
 }
 
@@ -3521,7 +3521,7 @@ const statsModeColor = (mode?: string) => {
   const m = String(mode || '').toUpperCase()
   if (m === 'EXCEL_IMPORT') return '#a78bfa'
   if (m === 'OFFLINE_HTML' || m === 'OFFLINE') return '#38bdf8'
-  return '#689fff'
+  return '#6aa1ff'
 }
 
 const renderStatsCharts = () => {
@@ -3541,7 +3541,7 @@ const renderStatsCharts = () => {
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
-        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(104, 159, 255, 0.08)' } },
+        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(255, 255, 255, 0.04)' } },
         ...darkChartTooltip,
         formatter: (params: any[]) => {
           if (!params?.length) return ''
@@ -3566,7 +3566,7 @@ const renderStatsCharts = () => {
       xAxis: {
         type: 'category',
         data: periods,
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
         axisLabel: { color: '#8ea3c2', fontSize: 11 }
       },
@@ -3576,7 +3576,7 @@ const renderStatsCharts = () => {
           name: '数据条',
           nameTextStyle: { color: '#7286a8', fontSize: 10, padding: [0, 20, 0, 0] },
           axisLabel: { color: '#8ea3c2', fontSize: 11 },
-          splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } }
+          splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } }
         },
         {
           type: 'value',
@@ -3596,7 +3596,7 @@ const renderStatsCharts = () => {
           itemStyle: {
             borderRadius: [4, 4, 0, 0],
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: '#689fff' },
+              { offset: 0, color: '#6aa1ff' },
               { offset: 1, color: 'rgba(22, 93, 255, 0.35)' }
             ])
           }
@@ -3609,7 +3609,7 @@ const renderStatsCharts = () => {
           symbol: 'circle',
           symbolSize: 6,
           data: batches,
-          itemStyle: { color: '#38bdf8', borderColor: '#0c1830', borderWidth: 1.5 },
+          itemStyle: { color: '#38bdf8', borderColor: '#16171b', borderWidth: 1.5 },
           lineStyle: { width: 2.2, color: '#38bdf8' },
           areaStyle: {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
@@ -3673,14 +3673,14 @@ const renderStatsCharts = () => {
         radius: ['52%', '74%'],
         center: ['50%', '44%'],
         padAngle: 2,
-        itemStyle: { borderColor: '#111f3a', borderWidth: 2, borderRadius: 4 },
+        itemStyle: { borderColor: '#16171b', borderWidth: 2, borderRadius: 4 },
         label: {
           show: true,
           color: '#c8d6e5',
           fontSize: 11,
           formatter: '{b}\n{d}%'
         },
-        labelLine: { length: 10, length2: 8, lineStyle: { color: '#355585' } },
+        labelLine: { length: 10, length2: 8, lineStyle: { color: '#3a3e4a' } },
         data: pieData
       }]
     })
@@ -3724,7 +3724,7 @@ const renderStatsCharts = () => {
           type: 'pie',
           radius: ['20%', '39%'],
           center: ['50%', '43%'],
-          itemStyle: { borderColor: '#111f3a', borderWidth: 2 },
+          itemStyle: { borderColor: '#16171b', borderWidth: 2 },
           label: { show: false },
           data: innerData
         },
@@ -3734,14 +3734,14 @@ const renderStatsCharts = () => {
           radius: ['48%', '66%'],
           center: ['50%', '43%'],
           padAngle: 2,
-          itemStyle: { borderColor: '#111f3a', borderWidth: 2, borderRadius: 4 },
+          itemStyle: { borderColor: '#16171b', borderWidth: 2, borderRadius: 4 },
           label: {
             color: '#c8d6e5',
             fontSize: 11,
             lineHeight: 14,
             formatter: '{b}\n{d}%'
           },
-          labelLine: { length: 6, length2: 6, lineStyle: { color: '#355585' } },
+          labelLine: { length: 6, length2: 6, lineStyle: { color: '#3a3e4a' } },
           data: outerData
         }
       ]
@@ -3757,7 +3757,7 @@ const renderStatsCharts = () => {
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
-        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(104, 159, 255, 0.08)' } },
+        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(255, 255, 255, 0.04)' } },
         ...darkChartTooltip
       },
       legend: {
@@ -3771,14 +3771,14 @@ const renderStatsCharts = () => {
       xAxis: {
         type: 'category',
         data: rows.map((r: any) => r.domain),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
         axisLabel: { color: '#c8d6e5', fontSize: 11, interval: 0, rotate: rows.length > 5 ? 16 : 0 }
       },
       yAxis: {
         type: 'value',
         axisLabel: { color: '#8ea3c2', fontSize: 11 },
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } }
       },
       series: [
         {
@@ -3809,8 +3809,8 @@ const renderStatsCharts = () => {
           symbol: 'diamond',
           symbolSize: 7,
           data: rows.map((r: any) => Number(r.submitted_records || 0)),
-          itemStyle: { color: '#689fff' },
-          lineStyle: { width: 2, type: 'solid', color: '#689fff' }
+          itemStyle: { color: '#6aa1ff' },
+          lineStyle: { width: 2, type: 'solid', color: '#6aa1ff' }
         }
       ]
     })
@@ -3831,7 +3831,7 @@ const renderStatsCharts = () => {
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
-        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(104, 159, 255, 0.08)' } },
+        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(255, 255, 255, 0.04)' } },
         ...darkChartTooltip,
         formatter: (params: any[]) => {
           if (!params?.length) return ''
@@ -3847,12 +3847,12 @@ const renderStatsCharts = () => {
       xAxis: {
         type: 'value',
         axisLabel: { color: '#8ea3c2', fontSize: 10 },
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } }
       },
       yAxis: {
         type: 'category',
         data: labels,
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
         axisLabel: { color: '#c8d6e5', fontSize: 11 }
       },
@@ -4016,7 +4016,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: rgba(22, 93, 255, 0.22);
   color: #93c5fd;
-  border: 1px solid rgba(104, 159, 255, 0.28);
+  border: 1px solid var(--color-border-strong);
 }
 
 .nav-right-hint {
@@ -4056,7 +4056,7 @@ onUnmounted(() => {
   padding: 0 11px;
   border-radius: 999px;
   border: 1px solid var(--color-border);
-  background: rgba(17, 31, 58, 0.72);
+  background: var(--color-surface-2);
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
@@ -4078,7 +4078,7 @@ onUnmounted(() => {
 
 .wb-filter-pill.active {
   color: #ffffff;
-  border-color: rgba(104, 159, 255, 0.55);
+  border-color: var(--color-secondary);
   background: rgba(22, 93, 255, 0.26);
 }
 
@@ -4196,12 +4196,12 @@ onUnmounted(() => {
 .designer-topbar {
   height: 48px;
   padding: 0 14px;
-  border-bottom: 1px solid rgba(104, 159, 255, 0.16);
+  border-bottom: 1px solid var(--color-border);
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  background: rgba(10, 18, 34, 0.9);
+  background: var(--color-surface-1);
   backdrop-filter: blur(10px);
   z-index: 35;
   flex-shrink: 0;
@@ -4230,21 +4230,21 @@ onUnmounted(() => {
   height: 32px;
   padding: 0 2px 0 8px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.78);
-  border: 1px solid rgba(104, 159, 255, 0.22);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 
 .tpl-combo-box:hover,
 .tpl-combo-box.is-open {
-  border-color: rgba(104, 159, 255, 0.42);
+  border-color: var(--color-secondary);
   background: rgba(20, 38, 70, 0.88);
 }
 
 .tpl-combo-box:focus-within,
 .tpl-combo-box.is-open {
   border-color: var(--color-secondary);
-  box-shadow: 0 0 0 3px rgba(22, 93, 255, 0.18);
+  box-shadow: 0 0 0 2px rgba(106, 161, 255, 0.22);
 }
 
 .tpl-switcher-dropdown {
@@ -4255,9 +4255,9 @@ onUnmounted(() => {
   z-index: 60;
   padding: 10px;
   border-radius: 12px;
-  background: rgba(12, 24, 48, 0.98);
-  border: 1px solid rgba(104, 159, 255, 0.28);
-  box-shadow: 0 18px 44px rgba(2, 6, 18, 0.62);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.62);
   backdrop-filter: blur(14px);
 }
 
@@ -4269,7 +4269,7 @@ onUnmounted(() => {
   border-radius: 4px;
   color: #7fb0ff;
   background: rgba(22, 93, 255, 0.22);
-  border: 1px solid rgba(104, 159, 255, 0.34);
+  border: 1px solid var(--color-border-strong);
   white-space: nowrap;
 }
 
@@ -4293,7 +4293,7 @@ onUnmounted(() => {
 .combo-sep {
   width: 1px;
   height: 16px;
-  background: rgba(104, 159, 255, 0.2);
+  background: var(--color-border-strong);
   margin: 0 2px;
 }
 
@@ -4313,7 +4313,7 @@ onUnmounted(() => {
 }
 
 .combo-dropdown-btn:hover {
-  background: rgba(104, 159, 255, 0.16);
+  background: var(--color-border);
   color: #ffffff;
 }
 
@@ -4339,8 +4339,8 @@ onUnmounted(() => {
   height: 30px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid rgba(104, 159, 255, 0.2);
-  background: rgba(12, 24, 48, 0.8);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-2);
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
@@ -4408,19 +4408,19 @@ onUnmounted(() => {
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid transparent;
-  background: rgba(12, 24, 48, 0.55);
+  background: var(--color-surface-2);
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .tpl-switcher-item:hover {
   background: rgba(22, 93, 255, 0.14);
-  border-color: rgba(104, 159, 255, 0.28);
+  border-color: var(--color-border-strong);
 }
 
 .tpl-switcher-item.active {
   background: rgba(22, 93, 255, 0.2);
-  border-color: rgba(104, 159, 255, 0.45);
+  border-color: var(--color-secondary);
 }
 
 .tpl-item-main {
@@ -4525,8 +4525,7 @@ onUnmounted(() => {
   overflow: hidden;
   background-color: var(--color-background);
   background-image:
-    radial-gradient(circle at 48% 34%, rgba(22, 93, 255, 0.08), transparent 46%),
-    radial-gradient(rgba(104, 159, 255, 0.17) 1.1px, transparent 1.1px);
+    radial-gradient(rgba(255, 255, 255, 0.08) 1.1px, transparent 1.1px);
   background-size: 100% 100%, 20px 20px;
 }
 
@@ -4535,15 +4534,15 @@ onUnmounted(() => {
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(12, 24, 48, 0.94);
-  border: 1px solid rgba(104, 159, 255, 0.3);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
   color: var(--color-info);
   font-size: 11.5px;
   padding: 5px 14px;
   border-radius: 999px;
   z-index: 30;
   pointer-events: none;
-  box-shadow: 0 8px 24px rgba(2, 6, 18, 0.4);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   backdrop-filter: blur(10px);
 }
 
@@ -4559,10 +4558,10 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   padding: 6px 5px;
-  border: 1px solid rgba(104, 159, 255, 0.2);
+  border: 1px solid var(--color-border-strong);
   border-radius: 12px;
-  background: rgba(12, 24, 48, 0.92);
-  box-shadow: 0 12px 32px rgba(2, 6, 18, 0.44);
+  background: var(--color-surface-2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
   backdrop-filter: blur(12px);
 }
 
@@ -4582,7 +4581,7 @@ onUnmounted(() => {
 }
 
 .rail-btn:hover:not(:disabled) {
-  background: rgba(104, 159, 255, 0.14);
+  background: var(--color-border);
   color: #ffffff;
 }
 
@@ -4592,7 +4591,7 @@ onUnmounted(() => {
 }
 
 .rail-btn.active {
-  border-color: rgba(104, 159, 255, 0.38);
+  border-color: var(--color-border-strong);
   background: rgba(22, 93, 255, 0.24);
   color: #cfe0ff;
 }
@@ -4621,11 +4620,11 @@ onUnmounted(() => {
   top: 14px;
   bottom: 14px;
   width: 256px;
-  background: rgba(17, 31, 58, 0.97);
+  background: var(--color-surface-2);
   backdrop-filter: blur(14px);
   border: 1px solid var(--color-border-strong);
   border-radius: 12px;
-  box-shadow: 0 18px 44px rgba(2, 6, 18, 0.58);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.58);
   display: flex;
   flex-direction: column;
   z-index: 24;
@@ -4656,7 +4655,7 @@ onUnmounted(() => {
 
 .palette-search {
   padding: 8px 10px;
-  border-bottom: 1px solid rgba(38, 63, 102, 0.7);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .palette-body {
@@ -4688,7 +4687,7 @@ onUnmounted(() => {
   gap: 9px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.84);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
   cursor: grab;
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
@@ -4756,8 +4755,8 @@ onUnmounted(() => {
   font-size: 11px;
   color: var(--color-faint);
   text-align: center;
-  border-top: 1px solid rgba(38, 63, 102, 0.7);
-  background: rgba(10, 18, 34, 0.65);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-1);
 }
 
 /* ==================== 中央主画布（带平滑安全避让） ==================== */
@@ -4800,8 +4799,8 @@ onUnmounted(() => {
   margin-bottom: 14px;
   padding: 6px 12px;
   border-radius: 10px;
-  background: rgba(12, 24, 48, 0.74);
-  border: 1px solid rgba(104, 159, 255, 0.16);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
   backdrop-filter: blur(8px);
 }
 
@@ -4837,8 +4836,8 @@ onUnmounted(() => {
   gap: 3px;
   padding: 2px;
   border-radius: 7px;
-  background: rgba(7, 16, 33, 0.65);
-  border: 1px solid rgba(104, 159, 255, 0.16);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border);
 }
 
 .col-pill {
@@ -4879,7 +4878,7 @@ onUnmounted(() => {
   margin-top: 14px;
   height: 52px;
   border-radius: 10px;
-  border: 1.5px dashed rgba(104, 159, 255, 0.36);
+  border: 1.5px dashed var(--color-border-strong);
   background: rgba(22, 93, 255, 0.06);
   display: flex;
   align-items: center;
@@ -4891,24 +4890,24 @@ onUnmounted(() => {
 }
 
 .drop-tail-zone.active {
-  border-color: #689fff;
+  border-color: #6aa1ff;
   background: rgba(22, 93, 255, 0.18);
   color: #ffffff;
 }
 
 /* 空态画布引导 */
 .studio-empty {
-  border: 1.5px dashed rgba(104, 159, 255, 0.32);
+  border: 1.5px dashed var(--color-border-strong);
   border-radius: 14px;
   padding: 64px 24px;
   text-align: center;
-  background: rgba(12, 24, 48, 0.62);
+  background: var(--color-surface-2);
   backdrop-filter: blur(8px);
   transition: border-color 0.16s ease, background 0.16s ease;
 }
 
 .studio-empty.is-drag-over {
-  border-color: #689fff;
+  border-color: #6aa1ff;
   background: rgba(22, 93, 255, 0.14);
 }
 
@@ -4922,7 +4921,7 @@ onUnmounted(() => {
   font-size: 22px;
   color: var(--color-secondary);
   background: rgba(22, 93, 255, 0.15);
-  border: 1px solid rgba(104, 159, 255, 0.28);
+  border: 1px solid var(--color-border-strong);
 }
 
 .empty-title {
@@ -4944,11 +4943,11 @@ onUnmounted(() => {
   top: 14px;
   bottom: 14px;
   width: 336px;
-  background: rgba(17, 31, 58, 0.97);
+  background: var(--color-surface-2);
   backdrop-filter: blur(14px);
   border: 1px solid var(--color-border-strong);
   border-radius: 12px;
-  box-shadow: 0 18px 44px rgba(2, 6, 18, 0.58);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.58);
   display: flex;
   flex-direction: column;
   z-index: 24;
@@ -4968,8 +4967,8 @@ onUnmounted(() => {
   padding: 7px 10px;
   margin-bottom: 12px;
   border-radius: 8px;
-  background: rgba(7, 16, 33, 0.55);
-  border: 1px solid rgba(104, 159, 255, 0.14);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border);
 }
 
 .banner-left {
@@ -5017,8 +5016,8 @@ onUnmounted(() => {
   gap: 6px;
   padding: 8px;
   border-radius: 8px;
-  background: rgba(7, 16, 33, 0.5);
-  border: 1px solid rgba(104, 159, 255, 0.14);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border);
 }
 
 .option-row,
@@ -5036,8 +5035,8 @@ onUnmounted(() => {
 }
 
 .preset-chip {
-  border: 1px solid rgba(104, 159, 255, 0.2);
-  background: rgba(17, 31, 58, 0.8);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-2);
   color: var(--text-muted);
   font-size: 10.5px;
   padding: 1px 7px;
@@ -5075,8 +5074,8 @@ onUnmounted(() => {
   padding: 8px 10px;
   margin-bottom: 10px;
   border-radius: 8px;
-  background: rgba(7, 16, 33, 0.55);
-  border: 1px solid rgba(104, 159, 255, 0.14);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border);
 }
 
 .helper-title {
@@ -5130,8 +5129,8 @@ onUnmounted(() => {
   padding: 8px 12px;
   margin-bottom: 14px;
   border-radius: 8px;
-  background: rgba(7, 16, 33, 0.55);
-  border: 1px solid rgba(104, 159, 255, 0.16);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border);
   font-size: 12px;
   color: var(--text-muted);
 }
@@ -5155,8 +5154,8 @@ onUnmounted(() => {
 /* 审核摘要与详情抽屉 */
 .sub-preview-btn {
   max-width: 100%;
-  background: rgba(17, 31, 58, 0.72);
-  border: 1px solid rgba(38, 63, 102, 0.75);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
   border-radius: 6px;
   padding: 3px 9px;
   color: var(--text-secondary);
@@ -5189,7 +5188,7 @@ onUnmounted(() => {
   gap: 10px;
   padding: 14px 16px;
   border-radius: 10px;
-  background: linear-gradient(180deg, rgba(17, 31, 58, 0.88), rgba(12, 24, 48, 0.96));
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
 }
 .audit-hero-badges {
@@ -5209,7 +5208,7 @@ onUnmounted(() => {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   padding-top: 10px;
-  border-top: 1px solid rgba(38, 63, 102, 0.55);
+  border-top: 1px solid var(--color-border);
 }
 .audit-hero-kv {
   display: flex;
@@ -5269,14 +5268,14 @@ onUnmounted(() => {
   gap: 14px;
   align-items: start;
   padding: 11px 14px;
-  border-bottom: 1px solid rgba(38, 63, 102, 0.48);
+  border-bottom: 1px solid var(--color-border);
   transition: background 0.14s ease;
 }
 .audit-field-row:last-child {
   border-bottom: none;
 }
 .audit-field-row:hover {
-  background: rgba(104, 159, 255, 0.05);
+  background: rgba(255, 255, 255, 0.04);
 }
 .audit-field-row.is-missing {
   background: rgba(248, 113, 113, 0.07);
@@ -5320,7 +5319,7 @@ onUnmounted(() => {
 .audit-field-val.empty {
   font-size: 12.5px;
   color: var(--color-faint);
-  font-style: italic;
+  font-style: normal;
 }
 .audit-field-row.is-missing .audit-field-val.empty {
   color: #fca5a5;
@@ -5346,14 +5345,14 @@ onUnmounted(() => {
   word-break: break-word;
   padding: 8px 10px;
   border-radius: 6px;
-  background: rgba(7, 16, 33, 0.65);
-  border: 1px solid rgba(38, 63, 102, 0.5);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border);
 }
 .audit-raw-json {
   margin: 0;
   padding: 12px;
   border-radius: 7px;
-  background: #071021;
+  background: var(--color-surface-0);
   border: 1px solid var(--color-border);
   color: #cfe0ff;
   font-size: 12px;
@@ -5420,7 +5419,7 @@ onUnmounted(() => {
   font-weight: 600;
   color: #93c5fd;
   background: rgba(22, 93, 255, 0.22);
-  border: 1px solid rgba(104, 159, 255, 0.36);
+  border: 1px solid var(--color-border-strong);
 }
 .history-count-pill.has-err {
   color: #fde68a;
@@ -5519,7 +5518,7 @@ onUnmounted(() => {
   padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--color-border);
-  background: rgba(17, 31, 58, 0.8);
+  background: var(--color-surface-2);
   color: var(--text-secondary);
   font-size: 11.5px;
   line-height: 1;
@@ -5597,7 +5596,7 @@ onUnmounted(() => {
   padding: 0 8px 0 10px;
   border-radius: 999px;
   background: rgba(22, 93, 255, 0.2);
-  border: 1px solid rgba(104, 159, 255, 0.45);
+  border: 1px solid var(--color-secondary);
   color: #dbeafe;
   font-size: 11.5px;
 }
@@ -5697,17 +5696,10 @@ onUnmounted(() => {
   font-weight: 600;
 }
 .inline-prog-pulse {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #689fff;
-  box-shadow: 0 0 0 0 rgba(104, 159, 255, 0.7);
-  animation: dc-import-pulse 1.3s ease-out infinite;
-}
-@keyframes dc-import-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(104, 159, 255, 0.68); }
-  70% { box-shadow: 0 0 0 6px rgba(104, 159, 255, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(104, 159, 255, 0); }
+  background: var(--color-info);
 }
 .inline-prog-pct {
   color: var(--text-primary);
@@ -5725,36 +5717,30 @@ onUnmounted(() => {
   width: 100%;
   height: 6px;
   border-radius: 999px;
-  background: rgba(10, 16, 34, 0.85);
-  border: 1px solid rgba(53, 85, 133, 0.6);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
   overflow: hidden;
 }
 .inline-prog-track.compact {
   height: 4px;
   border: none;
-  background: rgba(10, 16, 34, 0.75);
+  background: var(--color-surface-1);
 }
 .inline-prog-track.drawer-track {
   height: 8px;
 }
 .inline-prog-fill {
   height: 100%;
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 240ms var(--ease-out);
 }
 .inline-prog-fill.is-running {
-  background: linear-gradient(90deg, #165dff, #689fff 60%, #93c5fd);
-  background-size: 200% 100%;
-  animation: dc-import-sweep 1.2s linear infinite;
-}
-@keyframes dc-import-sweep {
-  0% { background-position: 100% 0; }
-  100% { background-position: -100% 0; }
+  background: var(--color-primary);
 }
 .inline-prog-fill.is-ok {
-  background: linear-gradient(90deg, #22c55e, #4ade80);
+  background: var(--color-success);
 }
 .inline-prog-fill.is-fail {
-  background: linear-gradient(90deg, #ef4444, #f87171);
+  background: var(--color-destructive);
 }
 .inline-prog-meta {
   display: flex;
@@ -5793,27 +5779,27 @@ onUnmounted(() => {
   margin-top: 14px;
   padding: 13px 15px;
   border-radius: 10px;
-  background: rgba(12, 24, 48, 0.92);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
   gap: 9px;
 }
 .drawer-import-progress-card.is-running {
-  border-color: rgba(104, 159, 255, 0.55);
-  background: linear-gradient(180deg, rgba(22, 93, 255, 0.14), rgba(12, 24, 48, 0.96));
+  border-color: rgba(106, 161, 255, 0.4);
+  background: var(--color-surface-2);
 }
 .drawer-import-progress-card.is-ok {
-  border-color: rgba(74, 222, 128, 0.35);
-  background: linear-gradient(180deg, rgba(74, 222, 128, 0.08), rgba(12, 24, 48, 0.96));
+  border-color: rgba(76, 195, 138, 0.32);
+  background: var(--color-surface-2);
 }
 .drawer-import-progress-card.is-warn {
-  border-color: rgba(251, 191, 36, 0.38);
-  background: linear-gradient(180deg, rgba(251, 191, 36, 0.09), rgba(12, 24, 48, 0.96));
+  border-color: rgba(229, 160, 13, 0.34);
+  background: var(--color-surface-2);
 }
 .drawer-import-progress-card.is-danger {
-  border-color: rgba(248, 113, 113, 0.4);
-  background: linear-gradient(180deg, rgba(248, 113, 113, 0.1), rgba(12, 24, 48, 0.96));
+  border-color: rgba(229, 72, 77, 0.36);
+  background: var(--color-surface-2);
 }
 .drawer-prog-head {
   display: flex;
@@ -5931,7 +5917,7 @@ onUnmounted(() => {
   margin-bottom: 14px;
   padding: 14px 18px;
   border-radius: var(--radius-md);
-  background: linear-gradient(180deg, rgba(17, 31, 58, 0.92), rgba(12, 24, 48, 0.96));
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
 }
 .stats-metric-cell {

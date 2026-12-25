@@ -57,6 +57,10 @@ class DeerFlowProjectClientTest {
         });
         server.createContext("/api/threads", ex -> {
             record(ex);
+            if (lastBody.get().contains("\"project_id\":\"p-archived\"")) {
+                respond(ex, 404, "{\"detail\":\"Project not found\"}");
+                return;
+            }
             respond(ex, 200, "{\"thread_id\":\"omni-t-1\"}");
         });
         server.start();
@@ -138,17 +142,29 @@ class DeerFlowProjectClientTest {
     }
 
     @Test
-    void forwardsProjectIdOnCreateAndMoveThread() {
+    void forwardsProjectIdAndInternalOwnerHeadersOnCreateAndMoveThread() {
         AiServiceTokenManager tokenManager = new AiServiceTokenManager(props, mapper);
         DeerFlowSessionClient sessionClient = new DeerFlowSessionClient(props, tokenManager, new AiAuditLogger(), mapper);
 
-        String tid = sessionClient.createThread("omni-t-1", Map.of("owner_id", 42L), "p-1");
+        String tid = sessionClient.createThread("omni-t-1", Map.of("owner_id", 42L), "p-1", 42L);
         assertEquals("omni-t-1", tid);
         assertTrue(lastBody.get().contains("\"project_id\":\"p-1\""));
+        assertEquals("fixed-deerflow-owner", lastOwnerHeader.get());
+        assertEquals("internal-secret", lastInternalToken.get());
+        assertNotNull(lastCsrfHeader.get());
+        assertEquals("csrf_token=" + lastCsrfHeader.get(), lastCookieHeader.get());
 
-        sessionClient.setThreadProject("omni-t-1", null);
+        sessionClient.setThreadProject("omni-t-1", null, 42L);
         assertEquals("POST", lastMethod.get());
         assertEquals("/api/threads/omni-t-1/move", lastPath.get());
         assertTrue(lastBody.get().contains("\"project_id\":null"));
+        assertEquals("fixed-deerflow-owner", lastOwnerHeader.get());
+        assertEquals("internal-secret", lastInternalToken.get());
+        assertNotNull(lastCsrfHeader.get());
+        assertEquals("csrf_token=" + lastCsrfHeader.get(), lastCookieHeader.get());
+
+        BusinessException archivedEx = assertThrows(BusinessException.class,
+                () -> sessionClient.createThread("omni-t-archived", Map.of("owner_id", 42L), "p-archived", 42L));
+        assertEquals(404, archivedEx.getCode());
     }
 }

@@ -1,0 +1,4 @@
+**
+!gis-tools/
+!gis-tools/*
+gis-tools/__pycache__

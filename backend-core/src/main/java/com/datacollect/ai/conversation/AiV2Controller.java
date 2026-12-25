@@ -1,6 +1,10 @@
 package com.datacollect.ai.conversation;
 
 import com.datacollect.ai.execution.PlanService;
+import com.datacollect.ai.sandbox.GisArtifacts;
+import com.datacollect.ai.sql.SqlAnalysisArtifacts;
+import com.datacollect.ai.sandbox.GisJobFeed;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import com.datacollect.ai.gateway.DeerFlowSessionClient;
 import com.datacollect.ai.interaction.PageBridge;
 import com.datacollect.auth.AuthPrincipal;
@@ -10,6 +14,7 @@ import com.datacollect.common.BusinessException;
 import com.datacollect.common.Result;
 import com.datacollect.datasource.FileResourceService;
 import com.datacollect.governance.mcp.ToolRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -36,6 +41,9 @@ public class AiV2Controller {
     private final FileResourceService fileResourceService;
 
     private final GraphPatchService graphs;
+    private final GisArtifacts gisArtifacts;
+    private final SqlAnalysisArtifacts sqlArtifacts;
+    private final GisJobFeed gisFeed;
 
     @PostMapping("/canvas-snapshots")
     public Result<Map<String, String>> snapshot(@AuthenticationPrincipal AuthPrincipal user,
@@ -50,11 +58,29 @@ public class AiV2Controller {
             PageBridge pageBridge,
             PlanService planService,
             ToolRegistry toolRegistry,
-            FileResourceService fileResourceService
+            FileResourceService fileResourceService, GisArtifacts gisArtifacts, GisJobFeed gisFeed
+    ) {
+        this(graphs, conversationService, deerFlow, pageBridge, planService, toolRegistry,
+                fileResourceService, gisArtifacts, null, gisFeed);
+    }
+
+    @Autowired
+    public AiV2Controller(
+            GraphPatchService graphs,
+            ConversationService conversationService,
+            DeerFlowSessionClient deerFlow,
+            PageBridge pageBridge,
+            PlanService planService,
+            ToolRegistry toolRegistry,
+            FileResourceService fileResourceService, GisArtifacts gisArtifacts,
+            SqlAnalysisArtifacts sqlArtifacts, GisJobFeed gisFeed
     ) {
         this.conversationService = conversationService;
         this.deerFlow = deerFlow;
         this.graphs = graphs;
+        this.gisArtifacts = gisArtifacts;
+        this.sqlArtifacts = sqlArtifacts;
+        this.gisFeed = gisFeed;
         this.pageBridge = pageBridge;
         this.planService = planService;
         this.toolRegistry = toolRegistry;
@@ -125,6 +151,28 @@ public class AiV2Controller {
         return Result.ok(conversationService.moveConversationToProject(requireUser(user), id, projectId));
     }
 
+    @GetMapping(value="/conversations/{id}/job-events", produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter jobEvents(@AuthenticationPrincipal AuthPrincipal user, @PathVariable UUID id,
+                                @RequestHeader(value="Last-Event-ID",required=false) String cursor) {
+        Long owner=requireUser(user);
+        try {
+            return gisFeed.subscribe(owner,id,cursor==null || cursor.isBlank() ? null : Long.valueOf(cursor.trim()));
+        } catch (NumberFormatException invalid) {
+            throw new BusinessException(410,"请重新加载会话快照");
+        }
+    }
+
+    @GetMapping("/conversations/{id}/artifacts/{artifactId}/download")
+    public ResponseEntity<StreamingResponseBody> downloadGisArtifact(@AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id,@PathVariable UUID artifactId) {
+        long owner = requireUser(user);
+        if (sqlArtifacts != null) {
+            var sql = sqlArtifacts.tryDownload(owner, id, artifactId);
+            if (sql.isPresent()) return sql.get();
+        }
+        return gisArtifacts.download(owner, id, artifactId);
+    }
+
     @GetMapping("/conversations/{id}/messages")
     public Result<Map<String, Object>> getMessages(
             @AuthenticationPrincipal AuthPrincipal user,
@@ -160,6 +208,14 @@ public class AiV2Controller {
             @RequestParam(defaultValue = "md") String format
     ) {
         return Result.ok(conversationService.exportConversation(requireUser(user), id, format));
+    }
+
+    @GetMapping("/conversations/{id}/context-usage")
+    public Result<Map<String, Object>> getContextUsage(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id
+    ) {
+        return Result.ok(conversationService.getContextUsage(requireUser(user), id));
     }
 
     private static final long MAX_ATTACHMENT_BYTES = 20L * 1024 * 1024;
@@ -240,6 +296,12 @@ public class AiV2Controller {
         Map<String, Object> page = body.get("page") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
         List<String> fileRefs = body.get("fileRefs") instanceof List<?> l
                 ? l.stream().map(String::valueOf).toList() : List.of();
+        List<Map<String, Object>> resourceRefs = body.get("resourceRefs") instanceof List<?> rl
+                ? rl.stream()
+                    .filter(item -> item instanceof Map<?, ?>)
+                    .map(item -> (Map<String, Object>) item)
+                    .toList()
+                : List.of();
         String modelId = strOrNull(body.get("modelId"));
         List<String> scopes = resolveAuthorizedTools(user);
         if (Boolean.TRUE.equals(body.get("regenerate"))) {
@@ -250,7 +312,7 @@ public class AiV2Controller {
             throw new BusinessException(403, "当前账号未授予任何可用的治理工具权限");
         }
         ConversationService.RunHandle handle = conversationService.startRun(
-                ownerId, id, clientMsgId, text, page, fileRefs, modelId, scopes
+                ownerId, id, clientMsgId, text, page, fileRefs, resourceRefs, modelId, scopes
         );
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Result.ok(Map.of(
                 "runId", handle.runId().toString(),
@@ -429,6 +491,7 @@ public class AiV2Controller {
     public static boolean isToolAllowedForUser(AuthPrincipal user, ToolRegistry.ToolDefinition def) {
         if (user == null) return false;
         if (user.isAdmin()) return true;
+        if ("gis".equals(def.kind())) return user.hasPermission("governance.gis.execute");
         if (user.hasPermission(def.permission())) return true;
         String name = def.name();
         String kind = def.kind() == null ? "read" : def.kind().toLowerCase(Locale.ROOT);

@@ -99,6 +99,23 @@
             <template #icon><ReloadOutlined /></template>
             刷新
           </a-button>
+          <a-button @click="openCreateFolder">
+            <template #icon><FolderAddOutlined /></template>
+            新建文件夹
+          </a-button>
+          <input
+            ref="folderInputRef"
+            type="file"
+            webkitdirectory
+            directory
+            multiple
+            hidden
+            @change="onFolderPicked"
+          />
+          <a-button :loading="uploadingCount > 0" @click="triggerFolderUpload">
+            <template #icon><FolderOpenOutlined /></template>
+            上传文件夹
+          </a-button>
           <a-upload :customRequest="onUpload" :showUploadList="false" multiple>
             <a-button type="primary" :loading="uploadingCount > 0">
               <template #icon><CloudUploadOutlined /></template>
@@ -443,6 +460,31 @@
       </div>
     </a-modal>
 
+    <!-- 新建文件夹弹窗 -->
+    <a-modal
+      v-model:open="createFolderOpen"
+      title="新建文件夹"
+      ok-text="创建"
+      cancel-text="取消"
+      :confirm-loading="creatingFolder"
+      @ok="submitCreateFolder"
+    >
+      <a-form layout="vertical" @submit.prevent="submitCreateFolder">
+        <a-form-item label="当前位置">
+          <div class="extract-path-box mono-text">{{ currentFolder }}</div>
+        </a-form-item>
+        <a-form-item label="文件夹名称" html-for="new-folder-name" required>
+          <a-input
+            id="new-folder-name"
+            v-model:value="newFolderName"
+            :disabled="creatingFolder"
+            placeholder="输入文件夹名称（不能包含 / 或 \）"
+            @press-enter.prevent="submitCreateFolder"
+          />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
     <!-- ZIP 解压弹窗 -->
     <a-modal
       v-model:open="extractOpen"
@@ -481,6 +523,7 @@
 import { ref, computed, onMounted, defineAsyncComponent } from 'vue'
 import { message } from 'ant-design-vue'
 import {
+  FolderAddOutlined,
   FolderFilled,
   FolderOpenOutlined,
   GlobalOutlined,
@@ -668,17 +711,137 @@ function openFolder(path: string) {
   void loadFiles()
 }
 
-async function uploadSingleFile(file: File) {
+const folderInputRef = ref<HTMLInputElement>()
+const createFolderOpen = ref(false)
+const newFolderName = ref('')
+const creatingFolder = ref(false)
+
+function openCreateFolder() {
+  newFolderName.value = ''
+  createFolderOpen.value = true
+}
+
+async function submitCreateFolder() {
+  const name = newFolderName.value.trim()
+  if (!name) {
+    message.warning('请输入文件夹名称')
+    return
+  }
+  if (name.includes('/') || name.includes('\\')) {
+    message.warning('文件夹名称不能包含斜杠')
+    return
+  }
+  creatingFolder.value = true
+  try {
+    await http.post('/files/folders', { parentPath: currentFolder.value, folderName: name })
+    message.success(`已创建文件夹「${name}」`)
+    createFolderOpen.value = false
+    void loadFiles()
+  } finally {
+    creatingFolder.value = false
+  }
+}
+
+function triggerFolderUpload() {
+  folderInputRef.value?.click()
+}
+
+function joinFolderPath(base: string, relDir: string) {
+  const cleanBase = base === '/' ? '/' : `/${base.replace(/^\/+|\/+$/g, '')}/`
+  const cleanRel = relDir.replace(/^\/+|\/+$/g, '')
+  return cleanRel ? `${cleanBase}${cleanRel}/` : cleanBase
+}
+
+async function uploadSingleFile(file: File, targetFolder = currentFolder.value, silent = false) {
   uploadingCount.value += 1
   const fd = new FormData()
   fd.append('file', file)
-  fd.append('folderPath', currentFolder.value)
+  fd.append('folderPath', targetFolder)
   try {
     await http.post('/files/upload', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
-    message.success(`已上传 ${file.name}`)
-    void loadFiles()
+    if (!silent) {
+      message.success(`已上传 ${file.name}`)
+      void loadFiles()
+    }
   } finally {
     uploadingCount.value = Math.max(0, uploadingCount.value - 1)
+  }
+}
+
+async function uploadFolderEntries(items: { file: File; relPath: string }[], emptyDirs: string[] = []) {
+  if (!items.length && !emptyDirs.length) return
+  let okCount = 0
+  let failCount = 0
+  for (const dir of emptyDirs) {
+    const clean = dir.replace(/^\/+|\/+$/g, '')
+    if (!clean) continue
+    const slash = clean.lastIndexOf('/')
+    const parent = slash >= 0 ? joinFolderPath(currentFolder.value, clean.slice(0, slash)) : currentFolder.value
+    const name = slash >= 0 ? clean.slice(slash + 1) : clean
+    try {
+      await http.post('/files/folders', { parentPath: parent, folderName: name })
+    } catch {
+      // 已存在同名目录时忽略继续
+    }
+  }
+  for (const item of items) {
+    const rel = item.relPath.replace(/^\/+/, '')
+    const slash = rel.lastIndexOf('/')
+    const relDir = slash >= 0 ? rel.slice(0, slash) : ''
+    const targetFolder = joinFolderPath(currentFolder.value, relDir)
+    try {
+      await uploadSingleFile(item.file, targetFolder, true)
+      okCount += 1
+    } catch {
+      failCount += 1
+    }
+  }
+  void loadFiles()
+  if (failCount === 0) {
+    message.success(okCount > 0 ? `文件夹上传完成，共上传 ${okCount} 个文件` : '已创建空文件夹')
+  } else {
+    message.warning(`文件夹上传完成：成功 ${okCount} 个，失败 ${failCount} 个`)
+  }
+}
+
+async function onFolderPicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  const picked = Array.from(input.files || [])
+  input.value = ''
+  if (!picked.length) return
+  const entries = picked.map((file) => ({
+    file,
+    relPath: (file as any).webkitRelativePath || file.name,
+  }))
+  await uploadFolderEntries(entries)
+}
+
+async function collectDroppedEntry(
+  entry: any,
+  prefix: string,
+  filesOut: { file: File; relPath: string }[],
+  emptyDirsOut: string[],
+) {
+  if (!entry) return
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) => entry.file(resolve, reject))
+    filesOut.push({ file, relPath: prefix ? `${prefix}/${file.name}` : file.name })
+  } else if (entry.isDirectory) {
+    const dirPath = prefix ? `${prefix}/${entry.name}` : entry.name
+    const reader = entry.createReader()
+    const children: any[] = []
+    while (true) {
+      const batch = await new Promise<any[]>((resolve, reject) => reader.readEntries(resolve, reject))
+      if (!batch.length) break
+      children.push(...batch)
+    }
+    if (!children.length) {
+      emptyDirsOut.push(dirPath)
+    } else {
+      for (const child of children) {
+        await collectDroppedEntry(child, dirPath, filesOut, emptyDirsOut)
+      }
+    }
   }
 }
 
@@ -709,6 +872,19 @@ function onDragLeave() {
 async function onDrop(e: DragEvent) {
   dragDepth = 0
   isDragging.value = false
+  const dtItems = Array.from(e.dataTransfer?.items || [])
+  const entries = dtItems
+    .map((item) => (typeof (item as any).webkitGetAsEntry === 'function' ? (item as any).webkitGetAsEntry() : null))
+    .filter(Boolean)
+  if (entries.some((entry: any) => entry.isDirectory)) {
+    const filesOut: { file: File; relPath: string }[] = []
+    const emptyDirsOut: string[] = []
+    for (const entry of entries) {
+      await collectDroppedEntry(entry, '', filesOut, emptyDirsOut)
+    }
+    await uploadFolderEntries(filesOut, emptyDirsOut)
+    return
+  }
   const dropped = Array.from(e.dataTransfer?.files || [])
   if (!dropped.length) return
   for (const file of dropped) {
@@ -841,13 +1017,13 @@ onMounted(loadFiles)
 <style scoped>
 .file-vault {
   position: relative;
-  min-height: calc(100vh - var(--header-height, 60px));
+  min-height: calc(100vh - var(--header-height, 56px));
   display: flex;
   flex-direction: column;
 }
 
 .gis-count {
-  color: #38bdf8;
+  color: var(--color-info);
 }
 
 .file-workspace {
@@ -862,9 +1038,9 @@ onMounted(loadFiles)
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 8px 20px;
-  background: rgba(10, 18, 36, 0.72);
-  border-bottom: 1px solid rgba(38, 63, 102, 0.55);
+  padding: 8px 24px;
+  background: var(--color-surface-0);
+  border-bottom: 1px solid var(--color-border);
   font-size: 12.5px;
 }
 
@@ -877,46 +1053,46 @@ onMounted(loadFiles)
 .crumb-link {
   background: transparent;
   border: none;
-  padding: 1px 4px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
   color: var(--text-secondary);
   cursor: pointer;
   font-size: 12.5px;
   display: inline-flex;
   align-items: center;
-  transition: color 0.14s ease, background 0.14s ease;
+  transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 .crumb-link:hover {
-  color: #ffffff;
-  background: rgba(104, 159, 255, 0.14);
+  color: var(--text-primary);
+  background: var(--color-surface-2);
 }
 
 .crumb-current {
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   overflow-wrap: anywhere;
-  padding: 1px 4px;
+  padding: 2px 6px;
 }
 
 .uploading-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 3px 10px;
-  border-radius: 999px;
+  padding: 4px 10px;
+  border-radius: 6px;
   font-size: 12px;
-  color: #bcd6ff;
-  background: rgba(22, 93, 255, 0.18);
-  border: 1px solid rgba(104, 159, 255, 0.34);
+  color: var(--text-primary);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
 }
 
 .view-toggle {
   display: inline-flex;
   background: var(--color-surface-2);
   border: 1px solid var(--color-border);
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 2px;
   gap: 2px;
 }
@@ -924,24 +1100,25 @@ onMounted(loadFiles)
 .view-toggle-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   height: 26px;
   padding: 0 10px;
   border: none;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
   font-size: 12px;
   cursor: pointer;
-  transition: color 0.14s ease, background 0.14s ease;
+  transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 .view-toggle-btn:hover {
   color: var(--text-primary);
 }
 .view-toggle-btn.active {
-  background: rgba(22, 93, 255, 0.24);
-  color: #dbeafe;
+  background: var(--color-surface-3);
+  color: var(--text-primary);
   font-weight: 500;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 /* ==================== 分类筛选与工具栏 ==================== */
@@ -960,27 +1137,28 @@ onMounted(loadFiles)
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 999px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid var(--color-border);
-  background: rgba(17, 31, 58, 0.65);
+  background: var(--color-surface-2);
   color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 400;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 .cat-pill:hover {
   border-color: var(--color-border-strong);
-  color: #ffffff;
+  color: var(--text-primary);
   background: var(--color-surface-3);
 }
 .cat-pill.active {
-  border-color: rgba(104, 159, 255, 0.55);
-  background: rgba(22, 93, 255, 0.22);
-  color: #ffffff;
-  font-weight: 600;
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-3);
+  color: var(--text-primary);
+  font-weight: 500;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .cat-dot {
@@ -988,10 +1166,10 @@ onMounted(loadFiles)
   height: 6px;
   border-radius: 50%;
 }
-.cat-pill.tone-gis .cat-dot { background: #38bdf8; }
-.cat-pill.tone-data .cat-dot { background: #34d399; }
-.cat-pill.tone-doc .cat-dot { background: #7fb0ff; }
-.cat-pill.tone-media .cat-dot { background: #fb7185; }
+.cat-pill.tone-gis .cat-dot { background: #6bc4e6; }
+.cat-pill.tone-data .cat-dot { background: #4cc38a; }
+.cat-pill.tone-doc .cat-dot { background: #6aa1ff; }
+.cat-pill.tone-media .cat-dot { background: #e56b73; }
 
 .toolbar-actions {
   display: flex;
@@ -1001,116 +1179,91 @@ onMounted(loadFiles)
 }
 
 .file-search-input {
-  width: 220px;
+  width: 224px;
 }
 
 /* ==================== 资产语义图标与徽章 ==================== */
 .asset-glyph {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
-  border: 1px solid transparent;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  color: var(--text-secondary);
 }
 .asset-glyph.sm {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .asset-glyph.lg {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border-radius: 10px;
-  font-size: 19px;
+  font-size: 18px;
 }
 
-.asset-glyph.tone-folder {
-  color: #fbbf24;
-  background: rgba(251, 191, 36, 0.12);
-  border-color: rgba(251, 191, 36, 0.26);
-}
-.asset-glyph.tone-gis {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.12);
-  border-color: rgba(56, 189, 248, 0.28);
-}
-.asset-glyph.tone-data {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.12);
-  border-color: rgba(52, 211, 153, 0.26);
-}
-.asset-glyph.tone-archive {
-  color: #a78bfa;
-  background: rgba(167, 139, 250, 0.12);
-  border-color: rgba(167, 139, 250, 0.28);
-}
-.asset-glyph.tone-media {
-  color: #fb7185;
-  background: rgba(251, 113, 133, 0.12);
-  border-color: rgba(251, 113, 133, 0.26);
-}
-.asset-glyph.tone-doc {
-  color: #7fb0ff;
-  background: rgba(127, 176, 255, 0.12);
-  border-color: rgba(127, 176, 255, 0.26);
-}
-.asset-glyph.tone-neutral {
-  color: #94a3b8;
-  background: rgba(148, 163, 184, 0.12);
-  border-color: rgba(148, 163, 184, 0.22);
-}
+.asset-glyph.tone-folder { color: #e5a00d; }
+.asset-glyph.tone-gis { color: #6bc4e6; }
+.asset-glyph.tone-data { color: #4cc38a; }
+.asset-glyph.tone-archive { color: #b49ef0; }
+.asset-glyph.tone-media { color: #e56b73; }
+.asset-glyph.tone-doc { color: #7daeff; }
+.asset-glyph.tone-neutral { color: var(--text-muted); }
 
 .asset-badge {
   display: inline-flex;
   align-items: center;
   height: 22px;
   padding: 0 8px;
-  border-radius: 5px;
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
-  border: 1px solid transparent;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-2);
+  color: var(--text-secondary);
 }
 .asset-badge.tone-folder {
-  color: #fcd34d;
-  background: rgba(251, 191, 36, 0.12);
-  border-color: rgba(251, 191, 36, 0.28);
+  color: #e8b84b;
+  background: rgba(229, 160, 13, 0.1);
+  border-color: rgba(229, 160, 13, 0.22);
 }
 .asset-badge.tone-gis {
-  color: #7dd3fc;
-  background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.3);
+  color: #7cc9e8;
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.22);
 }
 .asset-badge.tone-data {
-  color: #6ee7b7;
-  background: rgba(52, 211, 153, 0.12);
-  border-color: rgba(52, 211, 153, 0.28);
+  color: #6fd3a3;
+  background: rgba(76, 195, 138, 0.1);
+  border-color: rgba(76, 195, 138, 0.22);
 }
 .asset-badge.tone-archive {
-  color: #c4b5fd;
-  background: rgba(167, 139, 250, 0.14);
-  border-color: rgba(167, 139, 250, 0.3);
+  color: #bba8f0;
+  background: rgba(167, 139, 250, 0.1);
+  border-color: rgba(167, 139, 250, 0.22);
 }
 .asset-badge.tone-media {
-  color: #fda4af;
-  background: rgba(251, 113, 133, 0.12);
-  border-color: rgba(251, 113, 133, 0.28);
+  color: #ec8a94;
+  background: rgba(229, 72, 77, 0.1);
+  border-color: rgba(229, 72, 77, 0.22);
 }
 .asset-badge.tone-doc {
-  color: #93c5fd;
-  background: rgba(22, 93, 255, 0.18);
-  border-color: rgba(104, 159, 255, 0.32);
+  color: #8bb5ff;
+  background: rgba(22, 93, 255, 0.12);
+  border-color: rgba(106, 161, 255, 0.24);
 }
 .asset-badge.tone-neutral {
-  color: #cbd5e1;
-  background: rgba(148, 163, 184, 0.12);
-  border-color: rgba(148, 163, 184, 0.24);
+  color: var(--text-secondary);
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
 }
 
 /* ==================== 列表视图精修 ==================== */
@@ -1142,18 +1295,18 @@ onMounted(loadFiles)
   font-weight: 500;
   cursor: pointer;
   overflow-wrap: anywhere;
-  line-height: 1.35;
-  transition: color 0.14s ease;
+  line-height: 1.4;
+  transition: color 150ms var(--ease-out);
 }
 .name-trigger:hover {
-  color: #93c5fd;
+  color: var(--color-secondary);
 }
 .name-trigger.is-folder {
-  font-weight: 600;
-  color: #fde68a;
+  font-weight: 500;
+  color: var(--text-primary);
 }
 .name-trigger.is-folder:hover {
-  color: #fef3c7;
+  color: #e8b84b;
 }
 
 .name-sub {
@@ -1161,15 +1314,15 @@ onMounted(loadFiles)
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 11.5px;
-  color: var(--color-faint);
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .sub-highlight {
-  color: #7dd3fc;
+  color: #7cc9e8;
 }
 .sub-highlight.violet {
-  color: #c4b5fd;
+  color: #bba8f0;
 }
 
 .sub-mime {
@@ -1195,15 +1348,15 @@ onMounted(loadFiles)
 .size-bar-track {
   width: 72px;
   height: 3px;
-  border-radius: 999px;
-  background: rgba(38, 63, 102, 0.55);
+  border-radius: 2px;
+  background: var(--color-surface-3);
   overflow: hidden;
 }
 
 .size-bar-fill {
   height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #3b78ff, #38bdf8);
+  border-radius: 2px;
+  background: var(--color-primary);
 }
 
 .time-text {
@@ -1220,51 +1373,51 @@ onMounted(loadFiles)
 }
 
 .row-action.accent {
-  color: #c4b5fd;
+  color: #bba8f0;
 }
 .row-action.accent:hover {
-  color: #ede9fe;
-  background: rgba(167, 139, 250, 0.16);
+  color: #dcd2fa;
+  background: rgba(167, 139, 250, 0.12);
 }
 
 /* ==================== 网格视图 ==================== */
 .file-grid-wrap {
-  padding: 16px 20px 24px;
+  padding: 20px 24px 24px;
   flex: 1;
 }
 
 .asset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
   gap: 12px;
 }
 
 .asset-card {
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, rgba(17, 31, 58, 0.85), rgba(12, 24, 48, 0.96));
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 .asset-card:hover {
   border-color: var(--color-border-strong);
-  background: linear-gradient(180deg, rgba(23, 41, 75, 0.9), rgba(14, 27, 54, 0.98));
+  background: var(--color-surface-3);
 }
 .asset-card.is-folder-card {
-  border-color: rgba(251, 191, 36, 0.24);
+  border-color: rgba(229, 160, 13, 0.22);
 }
 .asset-card.is-folder-card:hover {
-  border-color: rgba(251, 191, 36, 0.45);
+  border-color: rgba(229, 160, 13, 0.4);
 }
 
 .asset-card-main {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px;
+  gap: 12px;
+  padding: 16px;
   background: transparent;
   border: none;
   text-align: left;
@@ -1283,7 +1436,7 @@ onMounted(loadFiles)
   font-size: 13.5px;
   font-weight: 500;
   color: var(--text-primary);
-  line-height: 1.4;
+  line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1292,25 +1445,25 @@ onMounted(loadFiles)
 }
 
 .asset-card-meta {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   margin-top: auto;
 }
 
 .meta-dot {
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .asset-card-foot {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 8px 10px;
-  border-top: 1px solid rgba(38, 63, 102, 0.55);
-  background: rgba(10, 18, 36, 0.55);
+  padding: 8px 12px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-1);
 }
 
 .card-del-btn {
@@ -1319,41 +1472,41 @@ onMounted(loadFiles)
 
 /* ==================== 空状态 ==================== */
 .vault-empty {
-  padding: 48px 20px;
+  padding: 48px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .vault-empty-icon {
-  width: 52px;
-  height: 52px;
-  border-radius: 12px;
-  background: rgba(22, 93, 255, 0.12);
-  border: 1px solid rgba(104, 159, 255, 0.26);
-  color: var(--color-secondary);
-  font-size: 22px;
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  color: var(--text-muted);
+  font-size: 20px;
   display: grid;
   place-items: center;
 }
 
 .vault-empty-title {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .vault-empty-desc {
   max-width: 440px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-muted);
   line-height: 1.6;
 }
 
 .vault-empty-actions {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 /* ==================== 拖拽上传覆盖层 ==================== */
@@ -1361,8 +1514,8 @@ onMounted(loadFiles)
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: rgba(7, 14, 30, 0.78);
-  backdrop-filter: blur(6px);
+  background: rgba(15, 16, 18, 0.78);
+  backdrop-filter: blur(4px);
   display: grid;
   place-items: center;
   pointer-events: none;
@@ -1372,33 +1525,33 @@ onMounted(loadFiles)
   width: min(460px, 90vw);
   padding: 36px 28px;
   border-radius: 14px;
-  border: 2px dashed var(--color-secondary);
-  background: rgba(17, 31, 58, 0.94);
+  border: 1.5px dashed var(--color-primary);
+  background: var(--color-surface-2);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   text-align: center;
-  box-shadow: 0 24px 64px rgba(2, 6, 18, 0.65);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
 }
 
 .drop-overlay-icon {
-  font-size: 36px;
-  color: #689fff;
+  font-size: 32px;
+  color: var(--color-secondary);
 }
 
 .drop-overlay-title {
   font-size: 16px;
   font-weight: 600;
-  color: #ffffff;
+  color: var(--text-primary);
 }
 
 .drop-overlay-path {
   font-size: 12px;
-  color: #93c5fd;
-  background: rgba(22, 93, 255, 0.16);
-  border: 1px solid rgba(104, 159, 255, 0.28);
-  padding: 3px 10px;
+  color: var(--text-primary);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border-strong);
+  padding: 4px 10px;
   border-radius: 6px;
 }
 
@@ -1423,7 +1576,7 @@ onMounted(loadFiles)
 .preview-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .preview-meta-bar {
@@ -1431,8 +1584,8 @@ onMounted(loadFiles)
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 10px 14px;
   border-radius: 8px;
   background: var(--color-surface-1);
   border: 1px solid var(--color-border);
@@ -1442,7 +1595,7 @@ onMounted(loadFiles)
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 16px;
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -1458,7 +1611,7 @@ onMounted(loadFiles)
 }
 
 .media-stage {
-  background: #071021;
+  background: var(--color-surface-0);
   border: 1px solid var(--color-border);
   border-radius: 8px;
   padding: 12px;
@@ -1468,7 +1621,7 @@ onMounted(loadFiles)
 }
 
 .image-stage {
-  background-image: radial-gradient(rgba(104, 159, 255, 0.12) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
   background-size: 16px 16px;
 }
 
@@ -1486,7 +1639,7 @@ onMounted(loadFiles)
 }
 
 .audio-stage {
-  background: #071021;
+  background: var(--color-surface-0);
   border: 1px solid var(--color-border);
   border-radius: 10px;
   padding: 28px 24px;
@@ -1498,7 +1651,7 @@ onMounted(loadFiles)
 
 .audio-stage-icon {
   font-size: 32px;
-  color: #fb7185;
+  color: var(--text-secondary);
 }
 
 .audio-stage-name {
@@ -1516,24 +1669,24 @@ onMounted(loadFiles)
   border: 1px solid var(--color-border);
   border-radius: 8px;
   overflow: hidden;
-  background: #071021;
+  background: var(--color-surface-0);
 }
 
 .code-stage-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 12px;
-  background: rgba(17, 31, 58, 0.85);
+  padding: 8px 12px;
+  background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
 .code-stage-pre {
   margin: 0;
-  padding: 14px;
-  color: #cfe0ff;
+  padding: 14px 16px;
+  color: var(--text-primary);
   font-size: 12.5px;
   line-height: 1.6;
   max-height: 440px;
@@ -1543,11 +1696,11 @@ onMounted(loadFiles)
 }
 
 .extract-path-box {
-  padding: 7px 11px;
+  padding: 8px 12px;
   border-radius: 6px;
   background: var(--color-surface-1);
   border: 1px solid var(--color-border);
-  color: #93c5fd;
+  color: var(--text-primary);
   font-size: 12.5px;
 }
 

@@ -5,7 +5,7 @@ import re
 import time
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Set
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 
 import httpx
 from jsonpath_ng import parse as jsonpath_parse
@@ -54,8 +54,71 @@ def eval_expr(expr: str, ctx: Dict[str, Any]) -> Any:
         return cur
 
 
-def extract_values(content: str, mode: str, expr: str, multiple: bool) -> Any:
+def _table_grid(content, selector, base_url):
+    """Expand spans once per response. Empty cells must not shift subsequent rows."""
+    tables = Selector(text=content).css(selector)
+    if not tables:
+        raise ValueError(f"未找到表格: {selector}")
+    table = tables[0].root
+    if table.tag != "table":
+        raise ValueError("TABLE 选择器必须指向 table 元素（不含 tr、td）。可先用 table | headers 查看列号")
+    for hidden in table.xpath('.//style|.//script|.//sup|.//*[contains(concat(" ", normalize-space(@class), " "), " sr-only ")]'):
+        hidden.drop_tree()
+    for br in table.xpath('.//br'):
+        br.tail = ' ; ' + (br.tail or '')
+    rows, headers, spans = [], [], {}
+    for tr in table.xpath('./tr|./tbody/tr|./thead/tr'):
+        cells = tr.xpath('./th|./td')
+        is_header = not rows and not tr.xpath('./td')
+        number = len(rows) + len(headers)
+        row = {col: value for col, (until, value) in spans.items() if until > number}
+        col = 1
+        for cell in cells:
+            while col in row:
+                col += 1
+            link = cell.xpath('(.//a[@href])[1]')
+            value = {'text': ' '.join(cell.text_content().split()),
+                     'href': urljoin(base_url, link[0].get('href')) if link else None,
+                     'label': ' '.join(link[0].text_content().split()) if link else None}
+            width, height = int(cell.get('colspan', 1)), int(cell.get('rowspan', 1))
+            if not (1 <= width <= 512 and 1 <= height <= 65534 and col + width <= 513):
+                raise ValueError("无效的表格跨度")
+            for _ in range(width):
+                row[col] = value
+                if height > 1:
+                    spans[col] = (number + height, value)
+                col += 1
+        if row:
+            (headers if is_header else rows).append(row)
+    if not rows:
+        raise ValueError("表格没有数据行")
+    layout = []
+    for index in range(1, max(map(max, rows)) + 1):
+        titles = [head[index]['text'].replace('\u00ad', '') for head in headers if index in head]
+        title = ' / '.join(dict.fromkeys(titles))[:100]
+        example = rows[0].get(index, {}).get('text', '')[:60]
+        layout.append(f"{index}. {title} ({example})")
+    return rows, layout
+
+
+def extract_values(content: str, mode: str, expr: str, multiple: bool, *, tables=None, base_url="") -> Any:
     m = (mode or "CSS").upper()
+    if m == "TABLE":
+        match = re.fullmatch(r"(.+?)\s*\|\s*(headers|[1-9]\d*)(?:\s*\|\s*(text|href|label))?", expr.strip())
+        if not match:
+            raise ValueError("TABLE 格式: CSS表格选择器 | 列号(从1开始) | text、href 或 label")
+        selector, index, field = match.groups()
+        if tables is None:
+            tables = {}
+        if selector not in tables:
+            tables[selector] = _table_grid(content, selector, base_url)
+        rows, layout = tables[selector]
+        if index == "headers":
+            return layout if multiple else " | ".join(layout)
+        if not any(int(index) in row for row in rows):
+            raise ValueError(f"表格列不存在: {index}。实际列: " + " | ".join(layout[:20]))
+        values = [row.get(int(index), {}).get(field or "text") for row in rows]
+        return values if multiple else values[0]
     if m == "CSS":
         sel = Selector(text=content)
         res = sel.css(expr).getall()
@@ -344,7 +407,7 @@ class SpiderInterpreter:
 
         proxy = (params.get("proxy") or "").strip() or None
         timeout_sec = float(params.get("timeoutSec") or 15)
-        retries = max(0, int(params.get("retries") or 0))
+        retries = max(0, int(params.get("retries", 1 if method == "GET" else 0) or 0))
         verify_tls = bool(params.get("verifyTls", True))
 
         has_content_type = any(k.lower() == "content-type" for k in headers)
@@ -378,11 +441,12 @@ class SpiderInterpreter:
                         continue
                     break
                 except Exception as ex:
+                    resp = None
                     last_err = ex
                     if attempt < retries:
                         await asyncio.sleep(0.3 * (attempt + 1))
         if resp is None:
-            raise RuntimeError(f"HTTP 请求失败 ({url}): {last_err}")
+            raise RuntimeError(f"HTTP 请求失败 ({url}): {type(last_err).__name__} {last_err}".strip()) from last_err
         resp.raise_for_status()
 
         if persist_cookies and resp.cookies:
@@ -400,11 +464,12 @@ class SpiderInterpreter:
 
         extracted_map: Dict[str, Any] = {}
         count = 0
+        tables = {}
         for ext in extractors:
             name = ext.get("name")
             if not name:
                 continue
-            val = extract_values(resp.text, ext.get("mode", "CSS"), ext.get("expr", ""), bool(ext.get("multiple", True)))
+            val = extract_values(resp.text, ext.get("mode", "CSS"), ext.get("expr", ""), bool(ext.get("multiple", True)), tables=tables, base_url=str(resp.url))
             ctx[name] = val
             extracted_map[name] = val
             count = max(count, len(val) if isinstance(val, list) else (1 if val is not None else 0))
@@ -433,6 +498,12 @@ class SpiderInterpreter:
         if dry_run:
             return 0, f"[调试模式] 跳过真实执行 SQL (数据源 #{ds_id})"
 
+        # Keep web content out of SQL syntax, even with quotes and template delimiters.
+        if "{{rowsJsonHex}}" in sql_tpl:
+            if not self.extracted_outputs:
+                raise ValueError("缺少可写入的采集记录")
+            encoded = json.dumps(self.extracted_outputs, ensure_ascii=False).encode("utf-8").hex()
+            sql_tpl = sql_tpl.replace("{{rowsJsonHex}}", encoded)
         sqls: List[str] = []
         if iterate_var and isinstance(ctx.get(iterate_var), list):
             for idx, item in enumerate(ctx[iterate_var]):

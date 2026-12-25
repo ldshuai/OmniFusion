@@ -51,7 +51,7 @@ class WorkspaceToolAccessTest {
                 }
                 assertTrue(session.allowed(), session.errorCode());
                 assertFalse(guard.authorizeCall(session.context(), tool).allowed());
-                when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(run), eq(-1L), eq(conversation))).thenReturn(true);
+                when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq(run), eq(-1L), eq(conversation), eq(tool.name()))).thenReturn(true);
                 assertTrue(guard.authorizeCall(session.context(), tool).allowed());
                 verifyNoInteractions(auth);
             }

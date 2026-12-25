@@ -361,18 +361,18 @@ const logCols = [
 ]
 
 const darkTooltip = {
-  backgroundColor: 'rgba(10, 18, 36, 0.96)',
-  borderColor: '#355585',
+  backgroundColor: '#1c1e23',
+  borderColor: '#2e313b',
   borderWidth: 1,
   textStyle: { color: '#e9eff8', fontSize: 12 }
 }
 
-const CATEGORY_COLORS = ['#689fff', '#34d399', '#fbbf24', '#a78bfa', '#38bdf8', '#fb7185', '#f97316']
+const CATEGORY_COLORS = ['#6aa1ff', '#4cc38a', '#e5a00d', '#a78bfa', '#38bdf8', '#e5484d', '#f97316']
 
 const statusPieColor = (code: string) => {
-  if (code.startsWith('2')) return '#34d399'
+  if (code.startsWith('2')) return '#4cc38a'
   if (code === '429') return '#a78bfa'
-  if (code.startsWith('4')) return '#fbbf24'
+  if (code.startsWith('4')) return '#e5a00d'
   return '#f87171'
 }
 
@@ -401,7 +401,7 @@ const renderCharts = () => {
       xAxis: {
         type: 'category',
         data: rows.map((r: any) => r.bucket),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisLabel: { color: '#8ea3c2', fontSize: 10 }
       },
       yAxis: [
@@ -410,20 +410,20 @@ const renderCharts = () => {
           name: '次',
           nameTextStyle: { color: '#7286a8', fontSize: 10 },
           axisLabel: { color: '#8ea3c2', fontSize: 11 },
-          splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.48)' } }
+          splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)' } }
         },
         {
           type: 'value',
           name: 'ms',
           nameTextStyle: { color: '#7286a8', fontSize: 10 },
-          axisLabel: { color: '#fbbf24', fontSize: 10 },
+          axisLabel: { color: '#e5a00d', fontSize: 10 },
           splitLine: { show: false }
         }
       ],
       series: [
         { name: '总调用', type: 'bar', barMaxWidth: 24, data: rows.map((r: any) => Number(r.total || 0)), itemStyle: { color: '#3b82f6', borderRadius: [4, 4, 0, 0] } },
         { name: '异常次数', type: 'line', smooth: true, data: rows.map((r: any) => Number(r.errors || 0)), itemStyle: { color: '#f87171' }, lineStyle: { width: 2 } },
-        { name: '平均耗时(ms)', type: 'line', yAxisIndex: 1, smooth: true, data: rows.map((r: any) => Number(r.avg_latency || 0)), itemStyle: { color: '#fbbf24' }, lineStyle: { width: 1.8, type: 'dashed' } }
+        { name: '平均耗时(ms)', type: 'line', yAxisIndex: 1, smooth: true, data: rows.map((r: any) => Number(r.avg_latency || 0)), itemStyle: { color: '#e5a00d' }, lineStyle: { width: 1.8, type: 'dashed' } }
       ]
     })
     charts.push(c)
@@ -450,7 +450,7 @@ const renderCharts = () => {
         type: 'pie',
         radius: ['46%', '72%'],
         center: ['50%', '44%'],
-        itemStyle: { borderColor: '#0c1830', borderWidth: 2 },
+        itemStyle: { borderColor: '#16171b', borderWidth: 2 },
         label: { color: '#c8d6e5', fontSize: 11, formatter: '{b}: {d}%' },
         data: rows.map((r: any, idx: number) => ({
           name: r.category || '通用服务',
@@ -486,12 +486,12 @@ const renderCharts = () => {
       xAxis: {
         type: 'value',
         axisLabel: { color: '#8ea3c2', fontSize: 11 },
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.48)' } }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)' } }
       },
       yAxis: {
         type: 'category',
         data: rows.map((r: any) => r.service_code),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisLabel: { color: '#c8d6e5', fontSize: 11, width: 112, overflow: 'truncate' }
       },
       series: [{
@@ -503,7 +503,7 @@ const renderCharts = () => {
         itemStyle: {
           color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
             { offset: 0, color: '#165dff' },
-            { offset: 1, color: '#689fff' }
+            { offset: 1, color: '#6aa1ff' }
           ]),
           borderRadius: [0, 4, 4, 0]
         }
@@ -533,12 +533,12 @@ const renderCharts = () => {
       xAxis: {
         type: 'value',
         axisLabel: { color: '#8ea3c2', fontSize: 11, formatter: '{value}ms' },
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.48)' } }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)' } }
       },
       yAxis: {
         type: 'category',
         data: rows.map((r: any) => r.service_code),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisLabel: { color: '#c8d6e5', fontSize: 11, width: 112, overflow: 'truncate' }
       },
       series: [{
@@ -550,7 +550,7 @@ const renderCharts = () => {
         itemStyle: {
           color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
             { offset: 0, color: '#d97706' },
-            { offset: 1, color: '#fbbf24' }
+            { offset: 1, color: '#e5a00d' }
           ]),
           borderRadius: [0, 4, 4, 0]
         }
@@ -572,7 +572,7 @@ const renderCharts = () => {
         type: 'pie',
         radius: ['46%', '72%'],
         center: ['50%', '44%'],
-        itemStyle: { borderColor: '#0c1830', borderWidth: 2 },
+        itemStyle: { borderColor: '#16171b', borderWidth: 2 },
         label: { color: '#c8d6e5', fontSize: 11, formatter: '{b}: {c}' },
         data: rows.map((r: any) => {
           const name = String(r.status_code)
@@ -596,13 +596,13 @@ const renderCharts = () => {
       xAxis: {
         type: 'category',
         data: rows.map((r: any) => r.app_name),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisLabel: { color: '#c8d6e5', fontSize: 10, rotate: 14, width: 92, overflow: 'truncate' }
       },
       yAxis: {
         type: 'value',
         axisLabel: { color: '#8ea3c2', fontSize: 11 },
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.48)' } }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)' } }
       },
       series: [
         {
@@ -611,7 +611,7 @@ const renderCharts = () => {
           stack: 'app',
           barMaxWidth: 28,
           data: rows.map((r: any) => Math.max(0, Number(r.call_count || 0) - Number(r.error_count || 0))),
-          itemStyle: { color: '#34d399', borderRadius: [3, 3, 0, 0] }
+          itemStyle: { color: '#4cc38a', borderRadius: [3, 3, 0, 0] }
         },
         {
           name: '异常次数',
@@ -777,7 +777,7 @@ onUnmounted(() => {
 .kpi-cyan-val { color: #7dd3fc; }
 
 .monitor-card {
-  background: linear-gradient(180deg, rgba(17, 31, 58, 0.85), rgba(12, 24, 48, 0.94));
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
   border-radius: 10px;
   padding: 14px 16px;

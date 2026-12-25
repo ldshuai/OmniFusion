@@ -145,62 +145,60 @@ function enterWorkspace() {
   display: grid;
   place-items: center;
   padding: 24px;
-  background:
-    radial-gradient(circle at 18% 22%, rgba(22, 93, 255, 0.16), transparent 44%),
-    radial-gradient(circle at 82% 78%, rgba(56, 189, 248, 0.08), transparent 40%),
-    linear-gradient(160deg, #0b1226 0%, #0d1a3a 52%, #0a1022 100%);
+  background: var(--color-background);
 }
 
 .login-frame {
-  width: min(980px, 100%);
+  width: min(960px, 100%);
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 400px);
+  grid-template-columns: minmax(0, 1.18fr) minmax(320px, 400px);
   gap: 0;
-  border: 1px solid #263f66;
+  border: 1px solid var(--color-border-strong);
   border-radius: 14px;
   overflow: hidden;
-  background: rgba(12, 24, 48, 0.88);
-  box-shadow: 0 28px 80px rgba(2, 6, 18, 0.56);
+  background: var(--color-surface-1);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
 }
 
 .login-context {
-  padding: 44px 40px;
+  padding: 48px 40px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  background: linear-gradient(155deg, rgba(17, 31, 58, 0.72), rgba(10, 16, 34, 0.92));
-  border-right: 1px solid #263f66;
+  background: var(--color-surface-0);
+  border-right: 1px solid var(--color-border);
 }
 
 .brand-lockup {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   margin-bottom: 28px;
 }
 
 .brand-mark {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  background: linear-gradient(120deg, #689fff, #306fff);
+  background: var(--color-primary);
   color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .brand-name {
   font-size: 14px;
   font-weight: 600;
-  color: #c8d6e5;
+  color: var(--text-secondary);
 }
 
 .context-heading {
-  margin: 0 0 14px;
-  font-size: 28px;
-  font-weight: 700;
+  margin: 0 0 12px;
+  font-size: 26px;
+  font-weight: 600;
   line-height: 1.3;
-  color: #edf2ff;
+  color: var(--text-primary);
   letter-spacing: -0.01em;
 }
 
@@ -208,8 +206,8 @@ function enterWorkspace() {
   margin: 0 0 32px;
   max-width: 44ch;
   font-size: 14px;
-  line-height: 1.7;
-  color: #9cb0cc;
+  line-height: 1.65;
+  color: var(--text-secondary);
 }
 
 .capability-list {
@@ -220,29 +218,29 @@ function enterWorkspace() {
 
 .capability-list > div {
   padding-left: 14px;
-  border-left: 2px solid #306fff;
+  border-left: 2px solid var(--color-border-strong);
 }
 
 .capability-list dt {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: #e9eff8;
-  margin-bottom: 3px;
+  color: var(--text-primary);
+  margin-bottom: 4px;
 }
 
 .capability-list dd {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: #8ea3c2;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-muted);
 }
 
 .login-card {
-  padding: 44px 36px;
+  padding: 48px 36px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  background: #0c1830;
+  background: var(--color-surface-1);
 }
 
 .card-head {
@@ -251,15 +249,15 @@ function enterWorkspace() {
 
 .card-head h2 {
   margin: 0 0 6px;
-  font-size: 22px;
-  font-weight: 700;
-  color: #edf2ff;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .card-head p {
   margin: 0;
   font-size: 13px;
-  color: #8ea3c2;
+  color: var(--text-muted);
 }
 
 .login-alert {
@@ -268,14 +266,14 @@ function enterWorkspace() {
 
 .login-submit {
   margin-top: 8px;
-  height: 42px;
-  font-weight: 600;
+  height: 40px;
+  font-weight: 500;
 }
 
 .login-footnote {
   margin: 20px 0 0;
   font-size: 12.5px;
-  color: #8ea3c2;
+  color: var(--text-muted);
   text-align: center;
 }
 
@@ -283,15 +281,16 @@ function enterWorkspace() {
   border: none;
   background: none;
   padding: 0;
-  color: #7fb0ff;
+  color: var(--color-secondary);
   cursor: pointer;
   font-size: 12.5px;
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color 150ms var(--ease-out);
 }
 
 .inline-link:hover {
-  color: #bcd6ff;
+  color: #93c0ff;
 }
 
 @media (max-width: 820px) {
@@ -304,12 +303,12 @@ function enterWorkspace() {
   }
   .login-card {
     order: -1;
-    padding: 28px 22px;
-    border-bottom: 1px solid #263f66;
+    padding: 28px 24px;
+    border-bottom: 1px solid var(--color-border);
   }
   .login-context {
     border-right: none;
-    padding: 22px;
+    padding: 24px;
   }
   .brand-lockup {
     margin-bottom: 16px;
@@ -319,7 +318,7 @@ function enterWorkspace() {
     margin-bottom: 8px;
   }
   .context-copy {
-    margin-bottom: 18px;
+    margin-bottom: 20px;
     font-size: 13px;
   }
   .capability-list {

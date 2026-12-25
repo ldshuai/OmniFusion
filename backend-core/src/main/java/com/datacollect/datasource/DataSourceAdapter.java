@@ -20,6 +20,16 @@ public interface DataSourceAdapter {
 
     Map<String, Object> statsTable(DataSourceConfigDto.ConnInfo info, String tableName);
 
+    default Map<String, Object> statsColumnDistribution(
+            DataSourceConfigDto.ConnInfo info,
+            String tableName,
+            List<String> columns,
+            List<String> groupBy,
+            int topN
+    ) {
+        throw new UnsupportedOperationException("当前数据源不支持按列分布统计");
+    }
+
     Map<String, Object> executeSql(DataSourceConfigDto.ConnInfo info, String sql);
 
     default Map<String, Object> executeQueryWithTimeout(DataSourceConfigDto.ConnInfo info, String sql, int timeoutSec) {

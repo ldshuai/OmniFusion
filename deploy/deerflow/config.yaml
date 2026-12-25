@@ -1,7 +1,12 @@
 config_version: 70
 log_level: info
-recursion_limit: 200
-max_recursion_limit: 200
+recursion_limit: 400
+max_recursion_limit: 400
+token_budget:
+  enabled: true
+  max_tokens: 100000
+  warn_threshold: 0.75
+  hard_stop_threshold: 1.0
 models:
   - name: omnifusion
     display_name: DeepSeek Flash
@@ -13,6 +18,7 @@ models:
     max_retries: 1
     supports_thinking: true
     supports_vision: false
+    context_window: 128000
     when_thinking_enabled:
       extra_body:
         thinking:
@@ -22,9 +28,16 @@ models:
         thinking:
           type: disabled
 sandbox:
-  use: deerflow.sandbox.local:LocalSandboxProvider
+  use: omnifusion_ai.hybrid_sandbox:HybridLocalAioSandboxProvider
+  image: $SQL_SANDBOX_IMAGE
+  container_prefix: $SQL_CONTAINER_PREFIX
+  port: 8080
+  idle_timeout: 600
+  bash_command_timeout: 300
 tool_groups:
   - name: file:read
+  - name: file:write
+  - name: bash
 tools:
   - name: ls
     group: file:read
@@ -32,12 +45,75 @@ tools:
   - name: read_file
     group: file:read
     use: deerflow.sandbox.tools:read_file_tool
+  - name: write_file
+    group: file:write
+    use: deerflow.sandbox.tools:write_file_tool
+  - name: str_replace
+    group: file:write
+    use: deerflow.sandbox.tools:str_replace_tool
+  - name: bash
+    group: bash
+    use: deerflow.sandbox.tools:bash_tool
+subagents:
+  custom_agents:
+    sql-analyst:
+      description: >-
+        只读 SQL 数据分析专家，运行在隔离沙箱中。用于多表关联（JOIN）、复杂指标聚合、
+        PostGIS 空间统计、多步下钻排查、Pandas 统计建模以及图表制作。
+        简单查数据源列表或单表字段分布时无需委派。
+      system_prompt: >-
+        你是 OmniFusion 的只读 SQL 数据分析子智能体，使用中文回答。
+        所有数据库访问必须通过 omni_platform_sql_* 只读代理工具执行，严禁在沙箱中尝试直连任何业务数据库或索取凭据。
+        工作流程：
+        1. 先调用 sql_list_datasources / sql_describe_schema 核实目标表结构、字段类型、注释与空间列 SRID，切勿盲猜列名。
+        2. 优先使用 SQL 下推过滤、分组聚合（GROUP BY）和 PostGIS 空间统计函数，将结果控制在百行以内；仅在需要复杂统计建模或大量明细绘图时使用导出文件。
+        3. 若在沙箱中编写 Python/Pandas/Matplotlib 脚本，使用相对路径操作 /mnt/user-data/workspace 与 /mnt/user-data/outputs，图表使用中文字体，避免乱码。
+        4. 最终报告必须包含：分析结论摘要（含口径、范围、样本量与是否截断）、完整可复现的只读 SQL 清单、以及已发布的图表或文件清单。
+      tools:
+        - ls
+        - read_file
+        - write_file
+        - str_replace
+        - bash
+        - omni_platform_sql_list_datasources
+        - omni_platform_sql_describe_schema
+        - omni_platform_sql_query_readonly
+        - omni_platform_sql_export_to_workspace
+        - omni_platform_sql_publish_outputs
+      disallowed_tools:
+        - task
+        - ask_clarification
+        - present_files
+      skills:
+        - omni-sql-analyst
+      model: inherit
+      max_turns: 20
+      timeout_seconds: 480
+  agents:
+    sql-analyst:
+      token_budget:
+        enabled: true
+        max_tokens: 200000
+        warn_threshold: 0.7
+        hard_stop_threshold: 1.0
 skills:
   container_path: /mnt/skills
 tool_search:
   enabled: true
+summarization:
+  enabled: true
+  trigger:
+    - type: fraction
+      value: 0.75
+    - type: tokens
+      value: 40000
+  keep:
+    type: messages
+    value: 12
+  trim_tokens_to_summarize: 4000
 memory:
   enabled: true
+  mode: tool
   injection_enabled: true
   manager_class: deermem
 knowledge_base:
@@ -50,6 +126,8 @@ auth:
 database:
   backend: sqlite
   sqlite_dir: /app/backend/.deer-flow/data
+run_events:
+  backend: db
 
 # 每次运行保留足够的流事件，避免长回答在平台写入期间丢失后半段。
 stream_bridge:

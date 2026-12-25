@@ -249,7 +249,7 @@ function formatDate(raw?: string) {
   text-align: center;
   border: 1px dashed var(--color-border);
   border-radius: 12px;
-  background: rgba(12, 24, 48, 0.55);
+  background: var(--color-surface-2);
 }
 .empty-ico {
   font-size: 24px;

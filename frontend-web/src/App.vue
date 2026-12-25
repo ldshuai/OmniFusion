@@ -4,21 +4,21 @@
       algorithm: theme.darkAlgorithm,
       token: {
         colorPrimary: '#165DFF',
-        colorInfo: '#689FFF',
-        colorSuccess: '#4ADE80',
-        colorWarning: '#FBBF24',
-        colorError: '#F87171',
-        colorBgBase: '#0A1022',
-        colorBgContainer: '#0C1830',
-        colorBgElevated: '#111F3A',
-        colorBgLayout: '#0A1022',
-        colorTextBase: '#E9EFF8',
-        colorTextSecondary: '#C8D6E5',
-        colorTextTertiary: '#8EA3C2',
-        colorBorder: '#263F66',
-        colorBorderSecondary: '#1C3152',
+        colorInfo: '#6AA1FF',
+        colorSuccess: '#4CC38A',
+        colorWarning: '#E5A00D',
+        colorError: '#E5484D',
+        colorBgBase: '#131417',
+        colorBgContainer: '#16171B',
+        colorBgElevated: '#1C1E23',
+        colorBgLayout: '#131417',
+        colorTextBase: '#EDEDEF',
+        colorTextSecondary: '#A1A1AA',
+        colorTextTertiary: '#85858E',
+        colorBorder: '#272932',
+        colorBorderSecondary: '#20222A',
         borderRadius: 8,
-        fontFamily: `'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`
+        fontFamily: `'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif`
       }
     }"
   >

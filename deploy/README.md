@@ -55,6 +55,10 @@ docker compose up -d --force-recreate --wait --wait-timeout 180 deerflow-gateway
 
 OmniFusion 保持原有登录。Java 后端用 `OMNI_AI_GATEWAY_AUTH_TOKEN` 访问内网 Gateway，调用 `data-governance`。DeerFlow 通过 `deerflow/extensions_config.json` 连接 `http://core-service:8080/mcp/governance`，使用请求上下文中的工具令牌和请求 ID。知识库保持关闭。管理页使用平台访问令牌所属的 DeerFlow 管理账号。
 
+升级数据治理助手时，同步更新 core-service、Python 引擎和 Gateway 配置。MCP 参数变化时，在后端健康且没有运行中的会话后重启 platform-gateway，避免工具发现沿用旧参数。在新会话核对 spider_debug、etl_preview_pipeline、etl_run_pipeline 均能发现 compact 参数。已有环境在 DeerFlow 原生技能管理页将 `integration/deerflow/agents/skills/` 下的 `omni-collection`、`omni-etl` 模板变更合并到同名技能，保留本地定制。核对 `data-governance` 已启用两项技能，再新建会话验证。首次导入脚本不会替已有用户合并修改。
+
+多步网页调试和整编预览可能超过原来的 200 步或 120 秒。Gateway 的 `recursion_limit` 和 `max_recursion_limit` 设为 400，Compose 的 `OMNI_AI_TOKEN_TTL_SECONDS` 默认 300 秒。检查本地覆盖项。前者可能增加单轮耗时和模型费用，后者延长本轮工具凭据有效期，每次调用仍检查运行状态、主体和业务权限。遇到中断先核对任务和实例再继续，自动建表仅支持 PostgreSQL 新表，重复执行会因同名表已存在而失败。
+
 首次签发的个人访问令牌有效期 365 天，只授权智能体读取、会话和运行操作。到期前在 DeerFlow 中新建同等权限令牌（权限见 `deerflow/initialize.py`），更新本地 `OMNI_AI_GATEWAY_AUTH_TOKEN` 后执行 `docker compose up -d --force-recreate --wait core-service web`。记忆代理使用 Gateway 内部凭据和初始化返回的真实用户 ID。未绑定主体时不回退到固定账号。
 
 ## 新主机首次部署
@@ -110,3 +114,7 @@ docker compose ps
 保留 `omni_platform` 的名称、前缀、内部地址、发现头和 `headers_from_context`，缺失动态凭据时应拒绝调用。原生页面直接聊天不会获得平台业务权限。升级后先核对原生页面，再从 OmniFusion 新发起一轮验证工具回执。
 
 使用 DeerFlow 管理员会话读取 `GET /api/agents/data-governance` 和 `GET /api/skills`，核对智能体的 `skills` 名单与已启用技能。平台令牌只需读取智能体，无需为此增加权限。
+
+## Linux GIS 独立执行服务（第一、二阶段，可选）
+
+默认入口仍使用 df_home 命名卷。仅在明确切换至 `docker-compose.gis.yml` 时，Gateway、Core、Runner 才共享预先创建的宿主机绝对目录。该入口针对新版 Compose 项目，不适用于 `compose.local.yml`、`deploy_unified_home` 或离线演示环境。Runner 只开放内部就绪检查，不接收用户脚本。详细步骤见 [GIS 部署与验证](deerflow/GIS.md)。

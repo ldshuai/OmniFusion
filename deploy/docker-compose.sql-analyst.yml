@@ -1,0 +1,8 @@
+# Opt in explicitly to enable the read-only SQL analyst subagent with AIO sandbox.
+name: omnifusion
+include:
+  - path:
+      - compose.core.yml
+      - compose.ai.yml
+      - compose.flink.yml
+      - compose.sql-analyst.yml

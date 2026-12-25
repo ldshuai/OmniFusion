@@ -5,6 +5,8 @@ import com.datacollect.ai.execution.OperationLedger;
 import com.datacollect.common.BusinessException;
 import com.datacollect.ai.interaction.DraftService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +23,7 @@ import java.util.*;
 @RequestMapping("/mcp/governance")
 public class GovernanceMcpController {
 
+    private static final Logger log = LoggerFactory.getLogger(GovernanceMcpController.class);
     public static final String PROTOCOL_VERSION = "2025-03-26";
     private static final Set<String> SUPPORTED_PROTOCOL_VERSIONS = Set.of("2025-03-26", "2024-11-05");
     private static final Set<String> MUTATING_FILE_TOOLS = Set.of(
@@ -133,6 +136,7 @@ public class GovernanceMcpController {
             case "ping" -> ResponseEntity.ok(rpcResult(id, Map.of()));
             case "tools/list" -> {
                 List<Map<String, Object>> tools = registry.listAuthorizedTools(ctx.allowedTools()).stream()
+                        .filter(tool -> !"gis".equals(tool.kind()) || guard.visible(ctx, tool))
                         .map(ToolRegistry.ToolDefinition::toMcpDescriptor)
                         .toList();
                 yield ResponseEntity.ok(rpcResult(id, Map.of("tools", tools)));
@@ -299,6 +303,8 @@ public class GovernanceMcpController {
             return ResponseEntity.ok(toolErrorContent(id, errEnv));
         } catch (Exception e) {
             boolean isTimeout = isTimeoutException(e);
+            log.warn("MCP tool {} execution failed (requestId={}): {}: {}",
+                    toolName, ctx.requestId(), e.getClass().getSimpleName(), "gis".equals(def.kind()) ? "GIS error" : e.getMessage());
             String errStatus = isTimeout ? "unknown" : "failed";
             String errCode = isTimeout ? "EXECUTION_TIMEOUT" : "EXECUTION_ERROR";
             String safeMsg = isTimeout ? "执行结果未知（请求超时），请先查询实例或业务状态，禁止直接重试" : "业务服务执行异常";

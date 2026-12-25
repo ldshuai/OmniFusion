@@ -106,6 +106,20 @@ export function asTable(data: any): any[] {
     if (Array.isArray(data?.[k])) return data[k]
   return []
 }
+export function formatTokens(count: number) {
+  const n = Number(count) || 0
+  if (n < 10_000) return n.toLocaleString()
+  return `${(n / 1000).toFixed(1)}K`
+}
+export function tokenUsage(turn: any): { inputTokens: number; outputTokens: number; totalTokens: number } | null {
+  const u = turn?.tokenUsage
+  if (!u || typeof u !== 'object') return null
+  const inputTokens = Number(u.inputTokens ?? u.input_tokens ?? 0)
+  const outputTokens = Number(u.outputTokens ?? u.output_tokens ?? 0)
+  const totalTokens = Number(u.totalTokens ?? u.total_tokens ?? inputTokens + outputTokens)
+  if (!inputTokens && !outputTokens && !totalTokens) return null
+  return { inputTokens, outputTokens, totalTokens }
+}
 export function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')

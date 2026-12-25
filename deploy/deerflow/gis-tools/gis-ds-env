@@ -1,0 +1,4 @@
+#!/opt/gis/bin/python
+from gis_job import cli
+
+cli("ds")

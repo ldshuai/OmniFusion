@@ -1,0 +1,11 @@
+config_version: 70
+models: []
+sandbox:
+  use: deerflow.community.aio_sandbox:AioSandboxProvider
+  image: $GIS_SANDBOX_IMAGE
+  container_prefix: $GIS_CONTAINER_PREFIX
+  port: 8080
+  idle_timeout: 600
+  bash_command_timeout: 900
+  network:
+    mode: open

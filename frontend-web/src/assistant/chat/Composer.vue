@@ -16,7 +16,15 @@
       </button>
       <button v-if="s.skill" @click="s.skill = ''">{{ domains[s.skill.slice(5)] }} ×</button>
       <button v-if="s.regenerate" @click="s.regenerate = false">只读重新生成 ×</button>
-      <button v-for="(item, i) in s.refs" :key="item" @click="s.refs.splice(i, 1)">{{ item }} ×</button>
+      <button
+        v-for="(item, i) in s.refs"
+        :key="item.kind + ':' + (item.parentId || '') + ':' + item.id"
+        class="ref-chip"
+        :class="'kind-' + item.kind"
+        @click="s.refs.splice(i, 1)"
+      >
+        <component :is="refIcon(item.kind)" /> {{ item.label }} ×
+      </button>
       <span v-for="(item, i) in s.draftFiles" :key="item.fileRef"
         ><button @click="emit('inspect', { file: item })">
           <PaperClipOutlined /> {{ item.name || item.resourceRef }}</button
@@ -43,8 +51,10 @@
         <button class="ic add" aria-label="添加附件或资源"><PlusOutlined /></button>
         <template #overlay
           ><a-menu @click="menu">
-            <a-menu-item key="file"><PaperClipOutlined /> 上传文件</a-menu-item>
-            <a-menu-item key="refs"><DatabaseOutlined /> 引用资源　@</a-menu-item>
+            <a-menu-item key="file"><PaperClipOutlined /> 上传本地文件</a-menu-item>
+            <a-menu-item key="platform-file"><FolderOpenOutlined /> 选择平台文件</a-menu-item>
+            <a-menu-divider />
+            <a-menu-item key="refs"><DatabaseOutlined /> 引用业务资源　@</a-menu-item>
             <a-menu-item key="skills"><AppstoreOutlined /> 选择技能　/</a-menu-item>
             <a-menu-item key="tools"><ToolOutlined /> 可用工具</a-menu-item>
           </a-menu></template
@@ -52,6 +62,7 @@
       >
       <input ref="picker" type="file" hidden multiple @change="pick" />
       <button class="subtle" @click="open('skills')"><AppstoreOutlined /> 技能</button>
+      <ContextUsageRing />
       <a-select
         v-if="s.models.length > 1"
         :bordered="false"
@@ -67,39 +78,16 @@
       </button>
       <button v-else class="send" :disabled="!canSend" aria-label="发送" @click="send"><ArrowUpOutlined /></button>
     </div>
+    <ResourcePickerModal v-model:open="refModal" />
+    <PlatformFilePickerModal v-model:open="fileModal" />
     <a-modal v-model:open="modal" :title="caption" :footer="null" :width="520" class="resource-modal">
-      <a-input
-        v-model:value="q"
-        allow-clear
-        :placeholder="mode === 'refs' ? '搜索资源或输入 file:文件编号' : '搜索名称或说明'"
-        @pressEnter="chooseFirst"
-      />
+      <a-input v-model:value="q" allow-clear placeholder="搜索名称或说明" @pressEnter="chooseFirst" />
       <div class="choices">
-        <template v-if="mode === 'refs'">
-          <a-button
-            v-if="tableDs"
-            @click="
-              tableDs = null;
-              q = ''
-            "
-            >返回数据源</a-button
-          >
-          <button v-if="/^file:\d+$/.test(q)" @click="attachExisting(q)">添加文件 {{ q }}</button>
-          <template v-for="item in resources" :key="item.label">
-            <div>
-              <button @click="selectRef(item.label)">{{ item.label }}</button
-              ><a-button type="link" v-if="item.ds" @click="loadTables(item.ds)">选择表</a-button>
-            </div>
-          </template>
-          <a-empty v-if="!resources.length && !/^file:\d+$/.test(q)" description="暂无匹配资源" />
-        </template>
-        <template v-else>
-          <button v-for="t in filtered" :key="t.name" @click="selectTool(t)">
-            <b>{{ mode === 'skills' ? domains[t.name.slice(5)] : t.description.split('。')[0] }}</b
-            ><small>{{ t.name }} · {{ mode === 'skills' ? t.count + ' 个工具' : t.description }}</small>
-          </button>
-          <a-empty v-if="!filtered.length" description="暂无匹配项" />
-        </template>
+        <button v-for="t in filtered" :key="t.name" @click="selectTool(t)">
+          <b>{{ mode === 'skills' ? domains[t.name.slice(5)] : t.description.split('。')[0] }}</b
+          ><small>{{ t.name }} · {{ mode === 'skills' ? t.count + ' 个工具' : t.description }}</small>
+        </button>
+        <a-empty v-if="!filtered.length" description="暂无匹配项" />
       </div>
     </a-modal>
   </div>
@@ -111,27 +99,32 @@ import {
   AppstoreOutlined,
   ArrowUpOutlined,
   DatabaseOutlined,
+  DeploymentUnitOutlined,
+  FolderOpenOutlined,
   PaperClipOutlined,
   PlusOutlined,
+  SafetyCertificateOutlined,
+  TableOutlined,
   ToolOutlined,
 } from '@ant-design/icons-vue'
 import { getActivePageDescriptor } from '../PageRegistry'
-import http from '../../api/http'
 import { aiV2State as s, sendV2Message, stopV2Run, updateV2ConversationMeta } from '../../stores/aiV2Store'
-import { uploadAttachmentFile, registerAttachment } from '../../api/aiV2'
+import { uploadAttachmentFile, type ResourceRefKind } from '../../api/aiV2'
 import { domains } from './helpers'
+import ContextUsageRing from './ContextUsageRing.vue'
+import ResourcePickerModal from './ResourcePickerModal.vue'
+import PlatformFilePickerModal from './PlatformFilePickerModal.vue'
 const emit = defineEmits(['inspect', 'sent'])
 const input = ref<HTMLTextAreaElement>(),
   picker = ref<HTMLInputElement>(),
   modal = ref(false),
+  refModal = ref(false),
+  fileModal = ref(false),
   drag = ref(false),
   mode = ref('skills'),
   q = ref(''),
   jobs = ref<any[]>([])
-const sources = ref<any[]>([]),
-  tables = ref<any[]>([]),
-  tableDs = ref<any>(),
-  page = ref(getActivePageDescriptor())
+const page = ref(getActivePageDescriptor())
 let timer: number
 onMounted(() => {
   timer = window.setInterval(() => {
@@ -181,24 +174,26 @@ function shortcut() {
     open(last === '/' ? 'skills' : 'refs')
   }
 }
+function refIcon(kind: ResourceRefKind) {
+  if (kind === 'table') return TableOutlined
+  if (kind === 'etl_pipeline') return DeploymentUnitOutlined
+  if (kind === 'quality_plan') return SafetyCertificateOutlined
+  return DatabaseOutlined
+}
 function menu({ key }: any) {
   if (key === 'file') picker.value?.click()
+  else if (key === 'platform-file') fileModal.value = true
   else open(key)
 }
-const caption = computed(() =>
-  mode.value === 'skills' ? '治理技能' : mode.value === 'tools' ? '可用工具' : '引用业务资源',
-)
+const caption = computed(() => (mode.value === 'skills' ? '治理技能' : '可用工具'))
 async function open(key: string) {
+  if (key === 'refs') {
+    refModal.value = true
+    return
+  }
   mode.value = key
   q.value = ''
   modal.value = true
-  tableDs.value = null
-  if (key === 'refs') {
-    sources.value = ((await http.get('/datasources')) as any[]).map(({ name, id, ds_name }) => ({
-      id,
-      name: name || ds_name || id,
-    }))
-  }
   await nextTick()
   setTimeout(() => document.querySelector<HTMLInputElement>('.resource-modal input')?.focus(), 150)
 }
@@ -212,26 +207,6 @@ const filtered = computed<any[]>(() =>
         .map((k) => ({ name: 'omni-' + k, count: s.tools.filter((t) => t.skill === 'omni-' + k).length }))
         .filter((t) => t.count && match(t.name + domains[t.name.slice(5)])),
 )
-const resources = computed(() =>
-  (tableDs.value
-    ? tables.value.map((t) => ({
-        label:
-          '表 ' + tableDs.value.name + '.' + (t.tableName || t.name || t) + ' (数据源 #' + tableDs.value.id + ')',
-        ds: null,
-      }))
-    : sources.value.map((ds) => ({ label: '数据源 ' + ds.name + ' #' + ds.id, ds }))
-  ).filter((t) => match(t.label)),
-)
-async function loadTables(ds: any) {
-  tables.value = (await http.get('/datasources/' + ds.id + '/tables')) as any
-  tableDs.value = ds
-  q.value = ''
-}
-function selectRef(label: string) {
-  if (!s.refs.includes(label)) s.refs.push(label)
-  modal.value = false
-  focus()
-}
 function selectTool(t: any) {
   if (mode.value === 'skills') s.skill = t.name
   else s.draftText += '请使用 ' + t.name + ' '
@@ -239,15 +214,7 @@ function selectTool(t: any) {
   focus()
 }
 function chooseFirst() {
-  if (mode.value === 'refs') {
-    if (/^file:\d+$/.test(q.value)) attachExisting(q.value)
-    else if (resources.value.length) selectRef(resources.value[0].label)
-  } else if (filtered.value.length) selectTool(filtered.value[0])
-}
-async function attachExisting(resourceRef: string) {
-  const dest = s.draftFiles
-  dest.push(await registerAttachment({ resourceRef, conversationId: s.activeId || undefined }))
-  modal.value = false
+  if (filtered.value.length) selectTool(filtered.value[0])
 }
 function drop(e: DragEvent) {
   drag.value = false

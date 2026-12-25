@@ -54,7 +54,7 @@
           :fit-view-on-init="true"
           @pane-ready="fitGraph"
         >
-          <Background pattern-color="rgba(104, 159, 255, 0.16)" :gap="22" />
+          <Background pattern-color="rgba(255, 255, 255, 0.08)" :gap="22" />
 
           <template #node-lineage="{ data }">
             <div
@@ -201,13 +201,13 @@ const loadLineage = async () => {
         animated: true,
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#689fff',
+          color: '#6aa1ff',
           width: 16,
           height: 16
         },
-        style: { stroke: 'rgba(104, 159, 255, 0.78)', strokeWidth: 1.75 },
+        style: { stroke: '#6aa1ff', strokeWidth: 1.75 },
         labelStyle: { fill: '#bcd6ff', fontSize: 11, fontWeight: 500 },
-        labelBgStyle: { fill: '#0b1633', fillOpacity: 0.94, stroke: '#263f66', strokeWidth: 1 },
+        labelBgStyle: { fill: '#16171b', fillOpacity: 0.94, stroke: '#2e313b', strokeWidth: 1 },
         labelBgPadding: [6, 3],
         labelBgBorderRadius: 4
       }))
@@ -238,7 +238,7 @@ onMounted(() => loadLineage())
   flex-wrap: wrap;
   gap: 10px;
   padding: 10px 14px;
-  background: rgba(17, 31, 58, 0.82);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
   border-radius: 10px;
 }
@@ -258,7 +258,7 @@ onMounted(() => loadLineage())
 
 .legend-dot.slate { background: #94a3b8; }
 .legend-dot.cyan { background: #38bdf8; }
-.legend-dot.blue { background: #689fff; }
+.legend-dot.blue { background: #6aa1ff; }
 .legend-dot.violet { background: #a78bfa; }
 .legend-dot.emerald { background: #34d399; }
 
@@ -286,7 +286,7 @@ onMounted(() => loadLineage())
   height: clamp(460px, calc(100vh - 210px), 760px);
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: radial-gradient(circle at 50% 0%, rgba(22, 93, 255, 0.08), transparent 60%), #071021;
+  background: var(--color-surface-0);
   overflow: hidden;
 }
 
@@ -305,7 +305,7 @@ onMounted(() => loadLineage())
   border-radius: 9px;
   background: rgba(13, 25, 49, 0.96);
   border: 1px solid var(--color-border-strong);
-  box-shadow: 0 8px 22px rgba(2, 6, 18, 0.5);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -320,18 +320,18 @@ onMounted(() => loadLineage())
   bottom: 7px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--ln-accent, #689fff);
+  background: var(--ln-accent, #6aa1ff);
 }
 
 .ln-card.tone-slate { --ln-accent: #94a3b8; border-color: rgba(148, 163, 184, 0.42); }
 .ln-card.tone-cyan { --ln-accent: #38bdf8; border-color: rgba(56, 189, 248, 0.44); }
-.ln-card.tone-blue { --ln-accent: #689fff; border-color: rgba(104, 159, 255, 0.48); }
+.ln-card.tone-blue { --ln-accent: #6aa1ff; border-color: var(--color-secondary); }
 .ln-card.tone-violet { --ln-accent: #a78bfa; border-color: rgba(167, 139, 250, 0.46); }
 .ln-card.tone-emerald { --ln-accent: #34d399; border-color: rgba(52, 211, 153, 0.44); }
 
 .ln-card.is-focus {
   border: 2px solid #fbbf24;
-  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.2), 0 10px 26px rgba(2, 6, 18, 0.6);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
 }
 
 .ln-head {
@@ -386,8 +386,8 @@ onMounted(() => loadLineage())
 .ln-handle {
   width: 8px !important;
   height: 8px !important;
-  background: #0b1633 !important;
-  border: 2px solid var(--ln-accent, #689fff) !important;
+  background: var(--color-surface-0) !important;
+  border: 2px solid var(--ln-accent, #6aa1ff) !important;
 }
 
 .lineage-canvas :deep(.vue-flow__edge-textwrapper) {

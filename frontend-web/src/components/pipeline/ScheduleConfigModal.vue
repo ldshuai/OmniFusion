@@ -989,7 +989,7 @@ const handleConfirm = () => {
   padding: 10px 11px;
   border-radius: 10px;
   border: 1px solid var(--color-border);
-  background: rgba(12, 24, 48, 0.78);
+  background: var(--color-surface-2);
   color: var(--text-secondary);
   text-align: left;
   cursor: pointer;
@@ -1004,7 +1004,7 @@ const handleConfirm = () => {
 .strategy-card.active {
   border-color: var(--color-secondary);
   background: rgba(22, 93, 255, 0.18);
-  box-shadow: 0 0 0 1px rgba(104, 159, 255, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: 0 0 0 1px var(--color-secondary), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .strategy-active-dot {
@@ -1015,7 +1015,7 @@ const handleConfirm = () => {
   height: 6px;
   border-radius: 50%;
   background: var(--color-secondary);
-  box-shadow: 0 0 6px rgba(104, 159, 255, 0.7);
+  box-shadow: none;
 }
 
 .strategy-icon {
@@ -1028,13 +1028,13 @@ const handleConfirm = () => {
   flex-shrink: 0;
   color: var(--text-muted);
   background: rgba(7, 16, 33, 0.65);
-  border: 1px solid rgba(104, 159, 255, 0.15);
+  border: 1px solid var(--color-border);
 }
 
 .strategy-card.active .strategy-icon {
   color: #93c5fd;
   background: rgba(22, 93, 255, 0.25);
-  border-color: rgba(104, 159, 255, 0.4);
+  border-color: var(--color-secondary);
 }
 
 .strategy-text {
@@ -1062,7 +1062,7 @@ const handleConfirm = () => {
 .panel-box {
   padding: 12px 14px;
   border-radius: 10px;
-  background: rgba(10, 19, 38, 0.78);
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
 }
 
@@ -1106,12 +1106,12 @@ const handleConfirm = () => {
 .preset-pill {
   padding: 4px 10px;
   border-radius: 6px;
-  border: 1px solid rgba(104, 159, 255, 0.2);
-  background: rgba(17, 31, 58, 0.8);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-2);
   color: var(--text-secondary);
   font-size: 11.5px;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .preset-pill:hover {
@@ -1164,7 +1164,7 @@ const handleConfirm = () => {
   padding: 10px 12px;
   border-radius: 8px;
   background: rgba(7, 16, 33, 0.72);
-  border: 1px solid rgba(104, 159, 255, 0.18);
+  border: 1px solid var(--color-border);
   border-left: 3px solid var(--color-secondary);
 }
 
@@ -1201,7 +1201,7 @@ const handleConfirm = () => {
   border-radius: 5px;
   color: #93c5fd;
   background: rgba(22, 93, 255, 0.18);
-  border: 1px solid rgba(104, 159, 255, 0.26);
+  border: 1px solid var(--color-border-strong);
 }
 
 .iso-row {
@@ -1219,7 +1219,7 @@ const handleConfirm = () => {
 .preview-runs {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px dashed rgba(104, 159, 255, 0.16);
+  border-top: 1px dashed var(--color-border);
 }
 
 .runs-title {
@@ -1237,8 +1237,8 @@ const handleConfirm = () => {
 .run-chip {
   font-size: 11px;
   color: var(--text-secondary);
-  background: rgba(17, 31, 58, 0.62);
-  border: 1px solid rgba(104, 159, 255, 0.12);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
   border-radius: 5px;
   padding: 3px 8px;
   white-space: nowrap;
@@ -1264,8 +1264,8 @@ const handleConfirm = () => {
   margin-top: 10px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.56);
-  border: 1px solid rgba(104, 159, 255, 0.16);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1294,12 +1294,12 @@ const handleConfirm = () => {
 .day-chip {
   padding: 3px 9px;
   border-radius: 6px;
-  border: 1px solid rgba(104, 159, 255, 0.22);
-  background: rgba(10, 18, 34, 0.72);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-1);
   color: var(--text-muted);
   font-size: 11.5px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .day-chip:hover {
@@ -1337,12 +1337,12 @@ const handleConfirm = () => {
 .cal-day-btn {
   height: 26px;
   border-radius: 5px;
-  border: 1px solid rgba(104, 159, 255, 0.18);
-  background: rgba(10, 18, 34, 0.72);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-1);
   color: var(--text-muted);
   font-size: 11px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .cal-day-btn:hover {
@@ -1371,12 +1371,12 @@ const handleConfirm = () => {
   gap: 2px;
   padding: 6px 4px;
   border-radius: 7px;
-  border: 1px solid rgba(104, 159, 255, 0.18);
-  background: rgba(10, 18, 34, 0.65);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-1);
   color: var(--text-muted);
   font-size: 11px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .field-tab-btn.active {
@@ -1437,7 +1437,7 @@ const handleConfirm = () => {
   padding: 6px 4px;
   border-radius: 7px;
   background: rgba(7, 16, 33, 0.68);
-  border: 1px solid rgba(104, 159, 255, 0.16);
+  border: 1px solid var(--color-border);
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
@@ -1460,7 +1460,7 @@ const handleConfirm = () => {
   flex-shrink: 0;
   border: 1px solid var(--color-border);
   border-radius: 6px;
-  background: rgba(17, 31, 58, 0.85);
+  background: var(--color-surface-2);
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -1499,7 +1499,7 @@ const handleConfirm = () => {
   gap: 12px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(17, 31, 58, 0.72);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
 }
 

@@ -5,15 +5,19 @@ import {
   deleteConversation,
   exportConversation,
   getMessages,
+  getConversationContextUsage,
   getPlan,
   listModels,
   startRun,
   streamSse,
   updateConversation,
   type ConversationItem,
+  type GisJob,
+  type ContextUsageBreakdown,
   type MessageItem,
   type ModelOption,
   type PlanDetail,
+  type ResourceRef,
   type ToolActivity,
 } from '../api/aiV2'
 import { account } from '../api/session'
@@ -43,8 +47,11 @@ export const aiV2State = reactive({
 
   activeId: '',
   messages: [] as MessageItem[],
+  jobs: {} as Record<string, GisJob>,
   activities: [] as ToolActivity[],
   activePlan: null as PlanDetail | null,
+  contextUsage: null as ContextUsageBreakdown | null,
+  loadingContextUsage: false,
 
   runId: '',
   runState: 'idle' as 'idle' | 'running' | 'failed',
@@ -60,7 +67,7 @@ export const aiV2State = reactive({
   pageEnabled: true,
   tools: [] as { name: string; skill: string; description: string; kind: string }[],
   withoutMemory: false,
-  refs: [] as string[],
+  refs: [] as ResourceRef[],
   skill: '',
   regenerate: false,
   pendingProjectId: '' as string,
@@ -90,6 +97,7 @@ function switchDraft(id: string) {
   s.activeId = id
 }
 export function blankChat() {
+  stopJobFeed()
   stopV2Sse()
   historyVersion++
   switchDraft('')
@@ -97,6 +105,8 @@ export function blankChat() {
     messages: [],
     activities: [],
     activePlan: null,
+    contextUsage: null,
+    loadingContextUsage: false,
     runId: '',
     runState: 'idle',
     connectionNotice: '',
@@ -120,6 +130,7 @@ export function stopV2Sse() {
 }
 
 export function resetAllV2State() {
+  stopJobFeed()
   stopV2Sse()
   drafts.clear()
   historyVersion++
@@ -229,10 +240,11 @@ export async function ensureActiveConversationRestored() {
 }
 
 export async function selectV2Conversation(id: string) {
+  stopJobFeed()
   stopV2Sse()
   const version = ++historyVersion
   switchDraft(id)
-  Object.assign(aiV2State, { messages: [], runId: '', runState: 'idle', loadingHistory: true })
+  Object.assign(aiV2State, { messages: [], runId: '', runState: 'idle', loadingHistory: true, contextUsage: null })
   aiV2State.activities = []
   aiV2State.activePlan = null
   aiV2State.connectionNotice = ''
@@ -251,10 +263,12 @@ export async function selectV2Conversation(id: string) {
   }
   if (version !== historyVersion) return
   aiV2State.messages = res.items || []
+  if (res.jobCursor != null) startJobFeed(id, res.jobCursor, res.jobs || [])
 
   if (res.plan && res.plan.id) {
     aiV2State.activePlan = res.plan
   }
+  void refreshV2ContextUsage(id)
   if (res.activeRun?.state === 'running') {
     const activeRunId = res.activeRun.runId
     const lastSeq = Number(res.activeRun.lastSeq || 0)
@@ -263,7 +277,7 @@ export async function selectV2Conversation(id: string) {
     aiV2State.lastSeqByRun[activeRunId] = lastSeq
     // 保证续传流式增量有可追加的助手消息占位
     const lastMsg = aiV2State.messages[aiV2State.messages.length - 1]
-    if (!lastMsg || lastMsg.role !== 'assistant') {
+    if (!lastMsg || lastMsg.role !== 'assistant' || Object.values(aiV2State.jobs).some(j => j.resumeRunId === activeRunId)) {
       aiV2State.messages.push({
         id: 'resume-' + activeRunId,
         ordinal: Number(aiV2State.messages[aiV2State.messages.length - 1]?.ordinal || 0) + 1,
@@ -299,17 +313,32 @@ async function submit(explicitText?: string, explicitProjectId?: string | null):
   const skill = explicitText === undefined ? aiV2State.skill : ''
   const targetProjectId = explicitProjectId !== undefined ? explicitProjectId : aiV2State.pendingProjectId || null
   if (!aiV2State.activeId) {
-    const created = await createConversation(text.slice(0, 28), aiV2State.selectedModel || undefined, targetProjectId)
+    let created: ConversationItem
+    try {
+      created = await createConversation(text.slice(0, 28), aiV2State.selectedModel || undefined, targetProjectId)
+    } catch (err: any) {
+      if (before !== historyVersion) return false
+      const detail = err?.response?.data?.message || err?.message || ''
+      aiV2State.connectionNotice = detail
+        ? `${detail}，当前输入已保留。`
+        : '创建会话失败，当前输入已保留。请检查项目状态或网络连接后重试。'
+      return false
+    }
     if (before !== historyVersion) return false
     drafts.delete('')
     aiV2State.pendingProjectId = ''
+    aiV2State.connectionNotice = ''
     if (created.projectId) {
       const list = aiProjectState.projectConversations[created.projectId] || []
       aiProjectState.projectConversations[created.projectId] = [created, ...list.filter((c) => c.id !== created.id)]
+      if (!aiProjectState.expandedProjectIds.includes(created.projectId)) {
+        aiProjectState.expandedProjectIds.push(created.projectId)
+      }
     } else {
       aiV2State.conversations.unshift(created)
     }
     aiV2State.activeId = created.id
+    if (aiV2State.tools.some(t => t.name === 'sandbox_job_status')) startJobFeed(created.id, 0, [])
     if (created.modelId) aiV2State.selectedModel = created.modelId
   }
 
@@ -320,7 +349,10 @@ async function submit(explicitText?: string, explicitProjectId?: string | null):
     ordinal: Number(aiV2State.messages[aiV2State.messages.length - 1]?.ordinal || 0) + 1,
     role: 'user',
     body: text,
-    artifacts: attachments.length > 0 ? attachments.map((a) => ({ kind: 'attachment', ...a })) : [],
+    artifacts: [
+      ...attachments.map((a) => ({ kind: 'attachment', ...a })),
+      ...refs.map((r) => ({ kind: 'resource_ref', resourceType: r.kind, id: r.id, label: r.label, parentId: r.parentId })),
+    ],
   }
   const assistantMsg: MessageItem = {
     id: 'a-' + clientMessageId,
@@ -338,15 +370,14 @@ async function submit(explicitText?: string, explicitProjectId?: string | null):
   try {
     const handle = await startRun(aiV2State.activeId, {
       clientMessageId,
-      text: [skill ? '请使用技能 ' + skill + '。' : '', refs.length ? '引用资源：' + refs.join('、') : '', text]
-        .filter(Boolean)
-        .join('\n'),
+      text: [skill ? '请使用技能 ' + skill + '。' : '', text].filter(Boolean).join('\n'),
       regenerate: aiV2State.regenerate,
       page: {
         ...(aiV2State.pageEnabled ? getActivePageDescriptor() : {}),
         withoutMemory: aiV2State.withoutMemory,
       },
       fileRefs: attachments.map((f) => f.fileRef),
+      resourceRefs: refs,
       modelId: aiV2State.selectedModel || undefined,
     })
     if (before !== historyVersion || id !== aiV2State.activeId) return true
@@ -375,7 +406,29 @@ async function reconcile(run: string) {
   aiV2State.messages = [...aiV2State.messages.filter((m) => m.ordinal < first), ...result.items]
   aiV2State.activities = []
   aiV2State.activePlan = result.plan
+  void refreshV2ContextUsage(id)
   void loadModelsAndConversations()
+}
+
+export async function refreshV2ContextUsage(convId?: string) {
+  const id = convId || aiV2State.activeId
+  if (!id) {
+    aiV2State.contextUsage = null
+    return
+  }
+  aiV2State.loadingContextUsage = true
+  try {
+    const bd = await getConversationContextUsage(id)
+    if (aiV2State.activeId === id) {
+      aiV2State.contextUsage = bd
+    }
+  } catch {
+    // 网关不可达或尚无快照时静默保持空态
+  } finally {
+    if (aiV2State.activeId === id) {
+      aiV2State.loadingContextUsage = false
+    }
+  }
 }
 export async function stopV2Run() {
   if (!aiV2State.runId) return
@@ -486,7 +539,8 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
         const last = aiV2State.messages[aiV2State.messages.length - 1]
         if (last && last.role === 'assistant') {
           if (!Array.isArray(last.artifacts)) last.artifacts = []
-          last.artifacts.push(evt.data)
+          if (!evt.data.artifactId || !last.artifacts.some(a => a.artifactId === evt.data.artifactId))
+            last.artifacts.push(evt.data)
         }
       } else if (evt.event === 'run.done') {
         aiV2State.runState = 'idle'
@@ -596,3 +650,70 @@ watch(
     }
   },
 )
+
+// Job notifications outlive the run that submitted the computation.
+let feed: AbortController | undefined
+function stopJobFeed() {
+  feed?.abort()
+  feed = undefined
+  aiV2State.jobs = {}
+}
+
+function startJobFeed(id: string, cursor: number, jobs: GisJob[]) {
+  stopJobFeed()
+  const state = aiV2State
+  const controller = new AbortController()
+  feed = controller
+  const active = () => !controller.signal.aborted && state.activeId === id
+  for (const job of jobs) state.jobs[job.jobId] = job
+
+  async function listen() {
+    let backoff = 1000
+    while (active()) {
+      try {
+        await streamSse(`/api/ai/v2/conversations/${encodeURIComponent(id)}/job-events`, {
+          lastEventId: cursor,
+          signal: controller.signal,
+          onEvent(evt) {
+            if (!active()) return
+            if (evt.event === 'gis.reset') throw new Error('SSE_EXPIRED')
+            const seq = Number(evt.id)
+            if (!evt.data?.jobId || !Number.isSafeInteger(seq) || seq <= cursor) return
+            cursor = seq
+            backoff = 1000
+            const job: GisJob = evt.data
+            state.jobs[job.jobId] = job
+            if (evt.event === 'gis.job.resumed' && job.resumeRunId && state.runState !== 'running') {
+              state.runId = job.resumeRunId
+              state.runState = 'running'
+              state.activities = []
+              state.messages.push({
+                id: 'resume-' + job.resumeRunId,
+                ordinal: Number(state.messages[state.messages.length - 1]?.ordinal || 0) + 1,
+                role: 'assistant', body: '',
+              })
+              reconnectAttempts = 0
+              subscribeV2Run(job.resumeRunId, 0)
+            }
+            if (evt.event === 'gis.job.delivered' && state.runState !== 'running')
+              void reconcile(state.runId)
+          },
+        })
+      } catch (e: any) {
+        if (!active()) return
+        if (e.message === 'SSE_EXPIRED') {
+          void selectV2Conversation(id)
+          return
+        }
+        if (/SSE_HTTP_(401|403|404)/.test(e.message)) {
+          stopJobFeed()
+          return
+        }
+      }
+      if (!active()) return
+      await new Promise(resolve => window.setTimeout(resolve, backoff))
+      backoff = Math.min(15000, backoff * 2)
+    }
+  }
+  void listen()
+}

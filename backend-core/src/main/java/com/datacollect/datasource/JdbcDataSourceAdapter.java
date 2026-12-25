@@ -204,7 +204,8 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
 
         String countSql = "SELECT COUNT(*) FROM " + req.tableName() + where;
         long offset = (req.safePage() - 1L) * req.safeSize();
-        String dataSql = "SELECT * FROM " + req.tableName() + where + pageClause(info.dsType(), offset, req.safeSize());
+        String selectClause = buildSelectProjection(info, req.tableName());
+        String dataSql = "SELECT " + selectClause + " FROM " + req.tableName() + where + pageClause(info.dsType(), offset, req.safeSize());
 
         try (Connection conn = openConnection(info)) {
             long total = 0;
@@ -223,7 +224,7 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
                     while (rs.next()) {
                         Map<String, Object> row = new LinkedHashMap<>();
                         for (int i = 1; i <= colCount; i++) {
-                            row.put(md.getColumnLabel(i), rs.getObject(i));
+                            row.put(md.getColumnLabel(i), normalizeCellValue(rs.getObject(i)));
                         }
                         rows.add(row);
                     }
@@ -235,6 +236,55 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         } catch (Exception e) {
             throw new BusinessException("数据查询失败: " + e.getMessage());
         }
+    }
+
+    private String buildSelectProjection(DataSourceConfigDto.ConnInfo info, String tableName) {
+        if (!"POSTGRESQL".equalsIgnoreCase(info.dsType())) {
+            return "*";
+        }
+        try {
+            List<Map<String, Object>> schema = getTableSchema(info, tableName);
+            if (schema == null || schema.isEmpty()) return "*";
+            boolean hasSpatial = false;
+            for (Map<String, Object> col : schema) {
+                String t = String.valueOf(col.getOrDefault("type", "")).toLowerCase(Locale.ROOT);
+                if (t.contains("geometry") || t.contains("geography")) {
+                    hasSpatial = true;
+                    break;
+                }
+            }
+            if (!hasSpatial) return "*";
+            List<String> exprs = new ArrayList<>(schema.size());
+            for (Map<String, Object> col : schema) {
+                String name = String.valueOf(col.get("name"));
+                validateIdent(name, "字段");
+                String quoted = "\"" + name + "\"";
+                String t = String.valueOf(col.getOrDefault("type", "")).toLowerCase(Locale.ROOT);
+                if (t.contains("geometry") || t.contains("geography")) {
+                    exprs.add("ST_AsText(" + quoted + ") AS " + quoted);
+                } else {
+                    exprs.add(quoted);
+                }
+            }
+            return String.join(", ", exprs);
+        } catch (Exception ignored) {
+            return "*";
+        }
+    }
+
+    static Object normalizeCellValue(Object val) {
+        if (val == null) return null;
+        if ("org.postgresql.util.PGobject".equals(val.getClass().getName())) {
+            try {
+                return val.getClass().getMethod("getValue").invoke(val);
+            } catch (Exception ignored) {
+                return String.valueOf(val);
+            }
+        }
+        if (val instanceof byte[] bytes) {
+            return "<binary: " + bytes.length + " bytes>";
+        }
+        return val;
     }
 
     @Override
@@ -264,10 +314,24 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
                         stat.put("nullCount", rs.getLong("null_cnt"));
                         stat.put("distinctCount", rs.getLong("distinct_cnt"));
                         if (numeric) {
-                            stat.put("min", rs.getObject("min_val"));
-                            stat.put("max", rs.getObject("max_val"));
-                            stat.put("avg", rs.getObject("avg_val"));
+                            stat.put("min", normalizeCellValue(rs.getObject("min_val")));
+                            stat.put("max", normalizeCellValue(rs.getObject("max_val")));
+                            stat.put("avg", normalizeCellValue(rs.getObject("avg_val")));
                         }
+                    }
+                } catch (SQLException colEx) {
+                    // 部分复杂类型（如 PostgreSQL json / xml）不支持直接 COUNT(DISTINCT col)，降级为转文本统计
+                    String fallbackSql = String.format(
+                            "SELECT COUNT(*) - COUNT(%1$s) AS null_cnt, COUNT(DISTINCT CAST(%1$s AS TEXT)) AS distinct_cnt FROM %2$s",
+                            colName, tableName);
+                    try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(fallbackSql)) {
+                        if (rs.next()) {
+                            stat.put("nullCount", rs.getLong("null_cnt"));
+                            stat.put("distinctCount", rs.getLong("distinct_cnt"));
+                        }
+                    } catch (SQLException ignored) {
+                        stat.put("nullCount", null);
+                        stat.put("distinctCount", null);
                     }
                 }
                 columnStats.add(stat);
@@ -275,6 +339,166 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
             return Map.of("tableName", tableName, "rowCount", rowCount, "columnCount", schema.size(), "columns", columnStats);
         } catch (Exception e) {
             throw new BusinessException("表统计失败: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public Map<String, Object> statsColumnDistribution(
+            DataSourceConfigDto.ConnInfo info,
+            String tableName,
+            List<String> columns,
+            List<String> groupBy,
+            int topN
+    ) {
+        validateIdent(tableName, "表");
+        int safeTopN = Math.max(1, Math.min(100, topN));
+        List<String> reqCols = columns == null ? List.of() : columns.stream()
+                .filter(c -> c != null && !c.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        List<String> reqGroup = groupBy == null ? List.of() : groupBy.stream()
+                .filter(c -> c != null && !c.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (reqCols.isEmpty() && reqGroup.isEmpty()) {
+            return statsTable(info, tableName);
+        }
+
+        List<Map<String, Object>> schema = getTableSchema(info, tableName);
+        Map<String, String> schemaCols = new LinkedHashMap<>();
+        for (Map<String, Object> col : schema) {
+            String name = String.valueOf(col.get("name"));
+            schemaCols.put(name.toLowerCase(java.util.Locale.ROOT), name);
+        }
+        List<String> resolvedCols = new ArrayList<>();
+        for (String col : reqCols) {
+            validateIdent(col, "统计字段");
+            String actual = schemaCols.get(col.toLowerCase(java.util.Locale.ROOT));
+            if (actual == null) {
+                throw new BusinessException("表 " + tableName + " 中不存在字段: " + col);
+            }
+            resolvedCols.add(actual);
+        }
+        List<String> resolvedGroup = new ArrayList<>();
+        for (String col : reqGroup) {
+            validateIdent(col, "分组字段");
+            String actual = schemaCols.get(col.toLowerCase(java.util.Locale.ROOT));
+            if (actual == null) {
+                throw new BusinessException("表 " + tableName + " 中不存在字段: " + col);
+            }
+            resolvedGroup.add(actual);
+        }
+
+        try (Connection conn = openConnection(info)) {
+            long rowCount = 0;
+            try (Statement st = conn.createStatement()) {
+                try { st.setQueryTimeout(30); } catch (Exception ignored) {}
+                try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + tableName)) {
+                    if (rs.next()) rowCount = rs.getLong(1);
+                }
+            }
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("tableName", tableName);
+            result.put("rowCount", rowCount);
+            result.put("topN", safeTopN);
+
+            if (!resolvedCols.isEmpty()) {
+                Map<String, Object> distributions = new LinkedHashMap<>();
+                for (String col : resolvedCols) {
+                    long nullCnt = 0;
+                    long distinctCnt = 0;
+                    String summarySql = String.format(
+                            "SELECT COUNT(*) - COUNT(%1$s) AS null_cnt, COUNT(DISTINCT %1$s) AS distinct_cnt FROM %2$s",
+                            col, tableName
+                    );
+                    try (Statement st = conn.createStatement()) {
+                        try { st.setQueryTimeout(30); } catch (Exception ignored) {}
+                        try (ResultSet rs = st.executeQuery(summarySql)) {
+                            if (rs.next()) {
+                                nullCnt = rs.getLong("null_cnt");
+                                distinctCnt = rs.getLong("distinct_cnt");
+                            }
+                        }
+                    }
+
+                    String distSql = String.format(
+                            "SELECT %1$s AS val, COUNT(*) AS cnt FROM %2$s GROUP BY %1$s ORDER BY cnt DESC, %1$s ASC",
+                            col, tableName
+                    ) + pageClause(info.dsType(), 0, safeTopN);
+                    List<Map<String, Object>> buckets = new ArrayList<>();
+                    try (Statement st = conn.createStatement()) {
+                        try { st.setQueryTimeout(30); } catch (Exception ignored) {}
+                        try (ResultSet rs = st.executeQuery(distSql)) {
+                            while (rs.next()) {
+                                Object rawVal = rs.getObject("val");
+                                long cnt = rs.getLong("cnt");
+                                Map<String, Object> bucket = new LinkedHashMap<>();
+                                bucket.put("value", rawVal == null ? "<NULL>" : rawVal);
+                                bucket.put("isNull", rawVal == null);
+                                bucket.put("count", cnt);
+                                bucket.put("ratio", rowCount > 0 ? Math.round((double) cnt * 10000.0 / rowCount) / 10000.0 : 0.0);
+                                buckets.add(bucket);
+                            }
+                        }
+                    }
+
+                    long totalBuckets = distinctCnt + (nullCnt > 0 ? 1 : 0);
+                    Map<String, Object> colDist = new LinkedHashMap<>();
+                    colDist.put("column", col);
+                    colDist.put("nullCount", nullCnt);
+                    colDist.put("distinctCount", distinctCnt);
+                    colDist.put("truncated", totalBuckets > buckets.size());
+                    colDist.put("buckets", buckets);
+                    distributions.put(col, colDist);
+                }
+                result.put("distributions", distributions);
+            }
+
+            if (!resolvedGroup.isEmpty()) {
+                String colsCsv = String.join(", ", resolvedGroup);
+                String groupSql = String.format(
+                        "SELECT %1$s, COUNT(*) AS cnt FROM %2$s GROUP BY %1$s ORDER BY cnt DESC",
+                        colsCsv, tableName
+                ) + pageClause(info.dsType(), 0, safeTopN + 1);
+                List<Map<String, Object>> groups = new ArrayList<>();
+                boolean truncated = false;
+                try (Statement st = conn.createStatement()) {
+                    try { st.setQueryTimeout(30); } catch (Exception ignored) {}
+                    try (ResultSet rs = st.executeQuery(groupSql)) {
+                        while (rs.next()) {
+                            if (groups.size() >= safeTopN) {
+                                truncated = true;
+                                break;
+                            }
+                            Map<String, Object> values = new LinkedHashMap<>();
+                            for (int i = 0; i < resolvedGroup.size(); i++) {
+                                Object v = rs.getObject(i + 1);
+                                values.put(resolvedGroup.get(i), v == null ? "<NULL>" : v);
+                            }
+                            long cnt = rs.getLong(resolvedGroup.size() + 1);
+                            Map<String, Object> entry = new LinkedHashMap<>();
+                            entry.put("values", values);
+                            entry.put("count", cnt);
+                            entry.put("ratio", rowCount > 0 ? Math.round((double) cnt * 10000.0 / rowCount) / 10000.0 : 0.0);
+                            groups.add(entry);
+                        }
+                    }
+                }
+                Map<String, Object> groupedDist = new LinkedHashMap<>();
+                groupedDist.put("groupBy", resolvedGroup);
+                groupedDist.put("truncated", truncated);
+                groupedDist.put("groups", groups);
+                result.put("groupedDistribution", groupedDist);
+            }
+
+            return result;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("按列分布统计失败: " + e.getMessage());
         }
     }
 

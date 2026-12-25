@@ -46,6 +46,21 @@ class PageBridgeAndPlanTest {
     }
 
     @Test
+    void draftServiceNormalizesOmniPlatformPrefixOnPrepareAndResolve() {
+        DraftService draft = new DraftService();
+        assertThrows(BusinessException.class, () -> draft.preparePayload(1L, "omni_platform_spider_debug",
+                Map.of("flow", Map.of("nodes", List.of())), null));
+        var crawl = Map.of("id", "source", "type", "CRAWL", "params", Map.of("url", "https://example.test/"));
+        Map<String, Object> prepared = draft.preparePayload(1L, "omni_platform_spider_debug",
+                Map.of("flow", Map.of("nodes", List.of(crawl), "edges", List.of())), null);
+        assertEquals("spider_debug", prepared.get("tool"));
+        String ref = String.valueOf(prepared.get("payloadRef"));
+        Map<String, Object> resolved = draft.resolvePayload(1L, ref, "spider_debug");
+        assertTrue(resolved.containsKey("flow"));
+        assertThrows(BusinessException.class, () -> draft.resolvePayload(1L, ref, "etl_save_pipeline"));
+    }
+
+    @Test
     void planServiceDetectsDependencyCyclesAndUnknownDeps() {
         assertDoesNotThrow(() -> PlanService.validateAcyclic(List.of(
                 Map.of("stepKey", "create", "dependsOn", List.of()),

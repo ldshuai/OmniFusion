@@ -71,8 +71,6 @@ const grouped = computed(() => {
   return v
 })
 const results = computed(() =>
-  rows.value.filter(
-    (x) => ok(x) && (x.tool === 'artifact' || x.operationId || (x.tool.startsWith('omni_platform_') && x.data && !x.data.summary)),
-  ),
+  rows.value.filter((x) => ok(x) && (x.tool === 'artifact' || x.operationId)),
 )
 </script>

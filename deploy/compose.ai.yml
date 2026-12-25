@@ -16,10 +16,14 @@ services:
       DEER_FLOW_INTERNAL_AUTH_TOKEN: ${DF_INTERNAL_TOKEN}
       DEER_FLOW_CREDENTIALS_KEY: ${DF_CREDENTIALS_KEY}
       OMNI_AI_DISCOVERY_TOKEN: ${OMNI_AI_DISCOVERY_TOKEN:?}
+      SQL_ANALYST_ENABLED: ${SQL_ANALYST_ENABLED:-false}
+      SQL_SANDBOX_IMAGE: ${SQL_SANDBOX_IMAGE:-omnifusion/sql-aio-sandbox:1.0.0}
+      SQL_CONTAINER_PREFIX: ${COMPOSE_PROJECT_NAME:-omnifusion}-sql-sandbox
     command: ["python", "/opt/prepare.py"]
     volumes:
       - ./deerflow/prepare.py:/opt/prepare.py:ro
       - ./deerflow/initialize.py:/opt/initialize.py:ro
+      - ./deerflow/omnifusion_ai:/opt/omnifusion_ai:ro
       - ../integration/deerflow/agents/data-governance.deerflow-agent.json:/opt/agent.json:ro
       - ./deerflow/config.yaml:/app/backend/config.yaml:ro
       - ./deerflow/extensions_config.json:/opt/extensions.seed.json:ro

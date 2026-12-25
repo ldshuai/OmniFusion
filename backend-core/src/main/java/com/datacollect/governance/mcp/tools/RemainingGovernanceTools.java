@@ -138,14 +138,7 @@ public class RemainingGovernanceTools {
         registry.registerHandler("file_preview", (ctx, args) -> {
             long id = reqLong(args, "id");
             Map<String, Object> rec = fileResourceService.getById(id);
-            byte[] bytes = readLimited(fileResourceService.openStream(rec), 16 * 1024);
-            return Map.of(
-                    "id", id,
-                    "fileName", rec.getOrDefault("file_name", rec.getOrDefault("original_name", "")),
-                    "fileType", rec.getOrDefault("file_type", ""),
-                    "previewUrl", "/api/files/" + id + "/preview",
-                    "previewText", new String(bytes, StandardCharsets.UTF_8)
-            );
+            return FilePreviewHelper.buildPreview(id, rec, args, () -> fileResourceService.openStream(rec));
         });
 
         // ---- Stage 8: ETL 预览与结构化改图 (3) ----
@@ -157,18 +150,20 @@ public class RemainingGovernanceTools {
                 return Map.of("valid", false, "validation", plan.validation());
             }
             var result = duckDbEtlEngine.execute(plan.resolvedDag(), true, limit, null);
-            return Map.of("valid", true, "validation", plan.validation(), "result", result);
+            return Map.of("valid", true, "validation", plan.validation(), "result", EtlReceipt.project(result, args));
         });
         registry.registerHandler("etl_new_dag", (ctx, args) -> {
             List<?> nodes = args.get("nodes") instanceof List<?> nl ? nl : List.of();
             List<?> edges = args.get("edges") instanceof List<?> el ? el : List.of();
-            return graphPatchService.create(ctx.ownerId(), nodes, edges);
+            Map<String, Object> created = graphPatchService.create(ctx.ownerId(), nodes, edges);
+            return projectDagReceipt(created, Boolean.TRUE.equals(args.get("includeDag")));
         });
         registry.registerHandler("etl_apply_patch", (ctx, args) -> {
             String dagRef = reqStr(args, "dagRef");
             List<Map<String, Object>> changes = args.get("changes") instanceof List<?> l
                     ? (List<Map<String, Object>>) l : List.of();
-            return graphPatchService.apply(ctx.ownerId(), dagRef, changes);
+            Map<String, Object> patched = graphPatchService.apply(ctx.ownerId(), dagRef, changes);
+            return projectDagReceipt(patched, Boolean.TRUE.equals(args.get("includeDag")));
         });
 
         // ---- Stage 9: 数据填报提交/审核/导入导出/统计 (10) ----
@@ -416,6 +411,27 @@ public class RemainingGovernanceTools {
         Object v = args.get(key);
         if (v == null) throw new IllegalArgumentException("缺少必填参数: " + key);
         return v instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(v));
+    }
+
+    private static Map<String, Object> projectDagReceipt(Map<String, Object> raw, boolean includeDag) {
+        if (raw == null) return Map.of();
+        Map<String, Object> out = new LinkedHashMap<>(raw);
+        Object dagObj = out.get("dag");
+        if (dagObj instanceof Map<?, ?> dagMap) {
+            List<String> nodeIds = new ArrayList<>();
+            if (dagMap.get("nodes") instanceof List<?> nodes) {
+                for (Object n : nodes) {
+                    if (n instanceof Map<?, ?> nm && nm.get("id") != null) {
+                        nodeIds.add(String.valueOf(nm.get("id")));
+                    }
+                }
+            }
+            out.put("nodeIds", nodeIds);
+            if (!includeDag) {
+                out.remove("dag");
+            }
+        }
+        return out;
     }
 
     private static Long optLong(Map<String, Object> args, String key) {

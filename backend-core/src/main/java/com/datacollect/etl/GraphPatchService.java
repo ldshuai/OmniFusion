@@ -130,8 +130,44 @@ public class GraphPatchService {
     }
 
     public DagModels.DagDefinition resolveDag(Long ownerId, String dagRef) {
-        Map<String, Object> raw = resolveRaw(ownerId, dagRef);
+        Map<String, Object> raw = normalizeDagPorts(resolveRaw(ownerId, dagRef));
         return objectMapper.convertValue(raw, DagModels.DagDefinition.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> normalizeDagPorts(Map<String, Object> raw) {
+        if (raw == null) return Map.of();
+        Object edgesObj = raw.get("edges");
+        if (!(edgesObj instanceof List<?> rawEdges) || rawEdges.isEmpty()) {
+            return raw;
+        }
+        Map<String, Object> copy = deepCopyMap(raw);
+        List<Object> normalizedEdges = new ArrayList<>(rawEdges.size());
+        for (Object item : rawEdges) {
+            if (item instanceof Map<?, ?> m) {
+                Map<String, Object> edge = deepCopyMap((Map<String, Object>) m);
+                normalizeEdgePort(edge, "sourcePort");
+                normalizeEdgePort(edge, "targetPort");
+                normalizedEdges.add(edge);
+            } else {
+                normalizedEdges.add(item);
+            }
+        }
+        copy.put("edges", normalizedEdges);
+        return copy;
+    }
+
+    private static void normalizeEdgePort(Map<String, Object> edge, String key) {
+        if (!edge.containsKey(key)) return;
+        Object val = edge.get(key);
+        if (val == null) return;
+        if (val instanceof Map<?, ?> map && map.isEmpty()) {
+            edge.put(key, null);
+        } else if (val instanceof String s && s.isBlank()) {
+            edge.put(key, null);
+        } else if (!(val instanceof String)) {
+            edge.put(key, null);
+        }
     }
 
     private String putEntry(Long ownerId, Map<String, Object> dag, long revision) {

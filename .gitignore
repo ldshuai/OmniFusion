@@ -5,6 +5,7 @@
 .codegraph/
 .DS_Store
 Thumbs.db
+.archify/
 
 # Java / Maven 各模块构建产物
 target/
@@ -42,3 +43,4 @@ venv/
 /deploy/**/*.local.*
 /deploy/**/*.pem
 /deploy/**/*.key
+/integration/deerflow/agents/skills/.history/

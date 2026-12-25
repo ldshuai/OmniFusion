@@ -66,7 +66,7 @@
               <div class="dq-hero-score">
                 <div class="dq-ring-wrap" :aria-label="`综合质量评分 ${dash.avgScore} 分`">
                   <svg viewBox="0 0 92 92" class="dq-ring-svg" aria-hidden="true">
-                    <circle cx="46" cy="46" r="38" fill="none" stroke="#1c3152" stroke-width="7.5" />
+                    <circle cx="46" cy="46" r="38" fill="none" stroke="#272932" stroke-width="7.5" />
                     <circle
                       cx="46" cy="46" r="38"
                       fill="none"
@@ -950,7 +950,7 @@
                 </template>
                 <template v-else-if="column.key === 'live'">
                   <template v-if="rowDetail.liveLoaded">
-                    <span class="mono-text dq-val-text" :style="{ color: record.changed ? '#4ade80' : undefined }">
+                    <span class="mono-text dq-val-text" :style="{ color: record.changed ? '#4cc38a' : undefined }">
                       {{ formatCellVal(record.liveValue) }}
                     </span>
                     <span v-if="record.changed" class="dc-badge tone-emerald" style="margin-left: 6px; height: 18px; font-size: 10px; padding: 0 5px">已变更</span>
@@ -1535,7 +1535,7 @@ const scoreRingOffset = computed(() => {
   return RING_CIRCUMFERENCE * (1 - score / 100)
 })
 
-const scoreColor = (s: number) => (s >= 95 ? '#4ade80' : s >= 80 ? '#fbbf24' : '#f87171')
+const scoreColor = (s: number) => (s >= 95 ? '#4cc38a' : s >= 80 ? '#e5a00d' : '#e5484d')
 const scoreBadgeClass = (s: number) => (s >= 95 ? 'ok' : s >= 80 ? 'warn' : 'danger')
 const triggerLabel = (t: string) => ({ MANUAL: '手动执行', SCHEDULE: '定时巡检', ETL_GATE: 'ETL 门禁' }[t] || t || '手动')
 const severityTone = (sev?: string) => {
@@ -1607,13 +1607,13 @@ let dqResizeRaf: number | null = null
 
 const tooltipStyle = {
   backgroundColor: 'rgba(11, 22, 48, 0.96)',
-  borderColor: '#355585',
+  borderColor: '#2e313b',
   borderWidth: 1,
-  textStyle: { color: '#e9eff8', fontSize: 12 },
+  textStyle: { color: '#ededef', fontSize: 12 },
   extraCssText: 'box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45); border-radius: 8px;'
 }
 
-const trendPalette = ['#689fff', '#38bdf8', '#fbbf24', '#a78bfa', '#f87171']
+const trendPalette = ['#6aa1ff', '#38bdf8', '#e5a00d', '#a78bfa', '#e5484d']
 
 const disposeCharts = () => {
   for (const c of dqCharts) {
@@ -1646,20 +1646,20 @@ const renderCharts = () => {
         itemWidth: 12,
         itemHeight: 8,
         itemGap: 18,
-        textStyle: { color: '#8ea3c2', fontSize: 11 }
+        textStyle: { color: '#85858e', fontSize: 11 }
       },
       grid: { top: 38, right: 44, bottom: 26, left: 42 },
       tooltip: {
         trigger: 'axis',
-        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(104, 159, 255, 0.08)' } },
+        axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(255, 255, 255, 0.04)' } },
         ...tooltipStyle
       },
       xAxis: {
         type: 'category',
         data: rows.map((t: any) => t.date),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
-        axisLabel: { color: '#8ea3c2', fontSize: 11 }
+        axisLabel: { color: '#85858e', fontSize: 11 }
       },
       yAxis: [
         {
@@ -1667,8 +1667,8 @@ const renderCharts = () => {
           name: '任务数',
           minInterval: 1,
           nameTextStyle: { color: '#7286a8', fontSize: 10 },
-          splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } },
-          axisLabel: { color: '#8ea3c2', fontSize: 11 }
+          splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
+          axisLabel: { color: '#85858e', fontSize: 11 }
         },
         {
           type: 'value',
@@ -1689,7 +1689,7 @@ const renderCharts = () => {
           itemStyle: {
             borderRadius: [4, 4, 0, 0],
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-              { offset: 0, color: '#689fff' },
+              { offset: 0, color: '#6aa1ff' },
               { offset: 1, color: 'rgba(22, 93, 255, 0.28)' }
             ])
           },
@@ -1702,7 +1702,7 @@ const renderCharts = () => {
           smooth: 0.35,
           symbol: 'circle',
           symbolSize: 6,
-          itemStyle: { color: '#38bdf8', borderColor: '#0c1830', borderWidth: 1.5 },
+          itemStyle: { color: '#38bdf8', borderColor: '#16171b', borderWidth: 1.5 },
           lineStyle: { width: 2.4, color: '#38bdf8' },
           areaStyle: {
             color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
@@ -1713,7 +1713,7 @@ const renderCharts = () => {
           markLine: {
             silent: true,
             symbol: 'none',
-            lineStyle: { type: 'dashed', color: '#fbbf24', width: 1.2 },
+            lineStyle: { type: 'dashed', color: '#e5a00d', width: 1.2 },
             label: { color: '#fde68a', fontSize: 10, formatter: '95 分基线', position: 'insideEndTop' },
             data: [{ yAxis: 95 }]
           },
@@ -1736,7 +1736,7 @@ const renderCharts = () => {
         itemWidth: 10,
         itemHeight: 8,
         itemGap: 16,
-        textStyle: { color: '#8ea3c2', fontSize: 11 }
+        textStyle: { color: '#85858e', fontSize: 11 }
       },
       grid: { top: 36, right: 40, bottom: 38, left: 38 },
       tooltip: {
@@ -1757,9 +1757,9 @@ const renderCharts = () => {
           const nm = String(p.plan_name || '')
           return nm.length > 7 ? `${nm.slice(0, 7)}…` : nm
         }),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
-        axisLabel: { color: '#c8d6e5', fontSize: 10.5, interval: 0, rotate: pd.length > 4 ? 14 : 0 }
+        axisLabel: { color: '#a1a1aa', fontSize: 10.5, interval: 0, rotate: pd.length > 4 ? 14 : 0 }
       },
       yAxis: [
         {
@@ -1767,8 +1767,8 @@ const renderCharts = () => {
           name: '次数',
           minInterval: 1,
           nameTextStyle: { color: '#7286a8', fontSize: 10 },
-          splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } },
-          axisLabel: { color: '#8ea3c2', fontSize: 11 }
+          splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
+          axisLabel: { color: '#85858e', fontSize: 11 }
         },
         {
           type: 'value',
@@ -1777,7 +1777,7 @@ const renderCharts = () => {
           max: 100,
           nameTextStyle: { color: '#7286a8', fontSize: 10 },
           splitLine: { show: false },
-          axisLabel: { color: '#4ade80', fontSize: 11 }
+          axisLabel: { color: '#4cc38a', fontSize: 11 }
         }
       ],
       series: [
@@ -1794,8 +1794,8 @@ const renderCharts = () => {
           yAxisIndex: 1,
           smooth: 0.3,
           symbolSize: 6,
-          itemStyle: { color: '#4ade80' },
-          lineStyle: { width: 2.2, color: '#4ade80' },
+          itemStyle: { color: '#4cc38a' },
+          lineStyle: { width: 2.2, color: '#4cc38a' },
           data: pd.map((p: any) => Number(p.avg_score || 0))
         }
       ]
@@ -1826,25 +1826,25 @@ const renderCharts = () => {
         itemWidth: 10,
         itemHeight: 8,
         pageIconColor: '#93c5fd',
-        pageTextStyle: { color: '#8ea3c2', fontSize: 10 },
-        textStyle: { color: '#8ea3c2', fontSize: 11 }
+        pageTextStyle: { color: '#85858e', fontSize: 10 },
+        textStyle: { color: '#85858e', fontSize: 11 }
       },
       grid: { top: 28, right: 20, bottom: 44, left: 42 },
       tooltip: { trigger: 'axis', ...tooltipStyle },
       xAxis: {
         type: 'category',
         data: rt.dates || [],
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
-        axisLabel: { color: '#8ea3c2', fontSize: 11 }
+        axisLabel: { color: '#85858e', fontSize: 11 }
       },
       yAxis: {
         type: 'value',
         name: '异常行',
         minInterval: 1,
         nameTextStyle: { color: '#7286a8', fontSize: 10 },
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } },
-        axisLabel: { color: '#8ea3c2', fontSize: 11 }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
+        axisLabel: { color: '#85858e', fontSize: 11 }
       },
       series
     })
@@ -1874,25 +1874,25 @@ const renderCharts = () => {
         itemWidth: 10,
         itemHeight: 8,
         pageIconColor: '#93c5fd',
-        pageTextStyle: { color: '#8ea3c2', fontSize: 10 },
-        textStyle: { color: '#8ea3c2', fontSize: 11 }
+        pageTextStyle: { color: '#85858e', fontSize: 10 },
+        textStyle: { color: '#85858e', fontSize: 11 }
       },
       grid: { top: 28, right: 20, bottom: 44, left: 42 },
       tooltip: { trigger: 'axis', ...tooltipStyle },
       xAxis: {
         type: 'category',
         data: tt.dates || [],
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
-        axisLabel: { color: '#8ea3c2', fontSize: 11 }
+        axisLabel: { color: '#85858e', fontSize: 11 }
       },
       yAxis: {
         type: 'value',
         name: '异常行',
         minInterval: 1,
         nameTextStyle: { color: '#7286a8', fontSize: 10 },
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } },
-        axisLabel: { color: '#8ea3c2', fontSize: 11 }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
+        axisLabel: { color: '#85858e', fontSize: 11 }
       },
       series
     })
@@ -1905,25 +1905,25 @@ const renderCharts = () => {
     const byTable = (dash.value.byTable || []).slice().reverse()
     c.setOption({
       backgroundColor: 'transparent',
-      legend: { top: 0, left: 'center', textStyle: { color: '#8ea3c2', fontSize: 11 }, itemWidth: 10, itemHeight: 10 },
+      legend: { top: 0, left: 'center', textStyle: { color: '#85858e', fontSize: 11 }, itemWidth: 10, itemHeight: 10 },
       grid: { top: 32, right: 24, bottom: 22, left: 152 },
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, ...tooltipStyle },
       xAxis: {
         type: 'value',
         minInterval: 1,
-        splitLine: { lineStyle: { color: 'rgba(38, 63, 102, 0.45)', type: 'dashed' } },
-        axisLabel: { color: '#8ea3c2', fontSize: 11 }
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
+        axisLabel: { color: '#85858e', fontSize: 11 }
       },
       yAxis: {
         type: 'category',
         data: byTable.map((t: any) => t.table_name),
-        axisLine: { lineStyle: { color: '#263f66' } },
+        axisLine: { lineStyle: { color: '#2a2d36' } },
         axisTick: { show: false },
-        axisLabel: { color: '#c8d6e5', fontSize: 11 }
+        axisLabel: { color: '#a1a1aa', fontSize: 11 }
       },
       series: [
-        { name: '已整改', type: 'bar', stack: 'err', barMaxWidth: 15, itemStyle: { color: '#4ade80' }, data: byTable.map((t: any) => Number(t.fixed_count || 0)) },
-        { name: '待整改', type: 'bar', stack: 'err', barMaxWidth: 15, itemStyle: { color: '#f87171', borderRadius: [0, 4, 4, 0] }, data: byTable.map((t: any) => Number(t.open_count ?? ((t.error_count || 0) - (t.fixed_count || 0)))) }
+        { name: '已整改', type: 'bar', stack: 'err', barMaxWidth: 15, itemStyle: { color: '#4cc38a' }, data: byTable.map((t: any) => Number(t.fixed_count || 0)) },
+        { name: '待整改', type: 'bar', stack: 'err', barMaxWidth: 15, itemStyle: { color: '#e5484d', borderRadius: [0, 4, 4, 0] }, data: byTable.map((t: any) => Number(t.open_count ?? ((t.error_count || 0) - (t.fixed_count || 0)))) }
       ]
     })
     c.on('click', (params: any) => {
@@ -1960,11 +1960,11 @@ const renderCharts = () => {
         radius: '66%',
         center: ['50%', '53%'],
         indicator: dims.map((d: any) => ({ name: `${d.dimension} ${d.score}%`, max: 100 })),
-        axisName: { color: '#c8d6e5', fontSize: 11 },
+        axisName: { color: '#a1a1aa', fontSize: 11 },
         splitNumber: 4,
-        splitLine: { lineStyle: { color: 'rgba(104, 159, 255, 0.18)' } },
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.08)' } },
         splitArea: { areaStyle: { color: ['rgba(22, 93, 255, 0.03)', 'rgba(22, 93, 255, 0.07)'] } },
-        axisLine: { lineStyle: { color: 'rgba(104, 159, 255, 0.25)' } }
+        axisLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.12)' } }
       },
       series: [{
         type: 'radar',
@@ -1973,8 +1973,8 @@ const renderCharts = () => {
           name: '质量通过率',
           symbol: 'circle',
           symbolSize: 5,
-          itemStyle: { color: '#4ade80' },
-          lineStyle: { width: 2.2, color: '#4ade80' },
+          itemStyle: { color: '#4cc38a' },
+          lineStyle: { width: 2.2, color: '#4cc38a' },
           areaStyle: { color: 'rgba(74, 222, 128, 0.22)' }
         }]
       }]
@@ -2929,7 +2929,7 @@ onUnmounted(() => {
   margin-bottom: 14px;
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
-  background: linear-gradient(135deg, rgba(17, 31, 58, 0.96), rgba(11, 22, 46, 0.96));
+  background: var(--color-surface-2);
   flex-wrap: wrap;
 }
 
@@ -3041,6 +3041,7 @@ onUnmounted(() => {
 .dq-kpi-label {
   font-size: 12px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .dq-kpi-val {
@@ -3064,7 +3065,7 @@ onUnmounted(() => {
 .dq-fix-bar {
   height: 7px;
   border-radius: 999px;
-  background: #1c3152;
+  background: var(--color-surface-3);
   overflow: hidden;
   margin: 5px 0 3px;
 }
@@ -3072,7 +3073,7 @@ onUnmounted(() => {
 .dq-fix-bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #22c55e, #4ade80);
+  background: var(--color-success);
   transition: width 0.4s ease;
 }
 
@@ -3246,7 +3247,7 @@ onUnmounted(() => {
 }
 .sev-critical { color: #fca5a5; background: rgba(248, 113, 113, 0.18); }
 .sev-warn { color: #fde68a; background: rgba(251, 191, 36, 0.16); }
-.sev-info { color: #93c5fd; background: rgba(104, 159, 255, 0.16); }
+.sev-info { color: #93c5fd; background: var(--color-border); }
 
 /* 方案、规则、画像辅助布局 */
 .dq-sub-header {
@@ -3288,7 +3289,7 @@ onUnmounted(() => {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
   padding: 12px 14px;
-  background: rgba(12, 24, 48, 0.72);
+  background: var(--color-surface-2);
   margin-bottom: 14px;
 }
 
@@ -3377,7 +3378,7 @@ onUnmounted(() => {
   padding: 12px 16px;
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
-  background: rgba(17, 31, 58, 0.88);
+  background: var(--color-surface-2);
   margin-bottom: 14px;
 }
 
@@ -3443,8 +3444,8 @@ onUnmounted(() => {
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 .dq-kpi-clickable:hover {
-  background: rgba(104, 159, 255, 0.08);
-  border-color: rgba(104, 159, 255, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--color-border-strong);
 }
 
 .dq-charts-suite {
@@ -3483,7 +3484,7 @@ onUnmounted(() => {
   margin-bottom: 14px;
   padding: 10px 14px;
   border-radius: var(--radius-md);
-  background: rgba(17, 31, 58, 0.72);
+  background: var(--color-surface-2);
   border: 1px solid var(--border-hairline);
 }
 
@@ -3529,12 +3530,11 @@ onUnmounted(() => {
 }
 
 .dq-unread-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #fbbf24;
+  background: var(--color-warning);
   flex-shrink: 0;
-  box-shadow: 0 0 6px rgba(251, 191, 36, 0.75);
 }
 
 .dq-alert-title-link {
@@ -3560,7 +3560,7 @@ onUnmounted(() => {
 .dq-alert-hero {
   padding: 14px 16px;
   border-radius: var(--radius-md);
-  background: linear-gradient(180deg, rgba(17, 31, 58, 0.9), rgba(12, 24, 48, 0.96));
+  background: var(--color-surface-2);
   border: 1px solid var(--border-hairline);
 }
 .dq-alert-hero-top {
@@ -3622,7 +3622,7 @@ onUnmounted(() => {
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  border: 1px solid rgba(104, 159, 255, 0.36);
+  border: 1px solid var(--color-secondary);
   background: rgba(22, 93, 255, 0.16);
   color: #93c5fd;
   font-size: 11.5px;
@@ -3633,7 +3633,7 @@ onUnmounted(() => {
 }
 .dq-model-plan-chip:hover {
   background: rgba(22, 93, 255, 0.28);
-  border-color: rgba(104, 159, 255, 0.65);
+  border-color: var(--color-secondary);
   color: #ffffff;
 }
 

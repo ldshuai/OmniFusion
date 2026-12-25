@@ -31,6 +31,8 @@ try:
   agent['agent'].update(name='data-governance-private',display_name='数据治理助手（无长期记忆）',memory_enabled=False)
   r=c.post('/api/agents/import',json=agent)
   if r.status_code!=409:r.raise_for_status()
+  private=c.get('/api/agents/data-governance-private').raise_for_status().json()
+  if r.status_code!=409 and private.get('memory_enabled') is True:raise SystemExit('Private agent must have memory disabled')
   prepare(owner)
   pat=c.post(auth+'pats',json={'name':'OmniFusion gateway','scopes':['threads:read','threads:write','threads:delete','runs:create','runs:read','runs:cancel','agents:read'],'expires_in_days':365}).raise_for_status().json()
   print('OMNI_TOKEN='+pat['token'],flush=True)

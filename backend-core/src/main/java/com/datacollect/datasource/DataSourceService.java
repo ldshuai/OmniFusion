@@ -75,7 +75,30 @@ public class DataSourceService {
     }
 
     public void delete(Long id) {
-        jdbc.update("DELETE FROM ds_datasource WHERE id = ?", id);
+        List<String> blockers = new java.util.ArrayList<>();
+        List<String> formTemplates = jdbc.queryForList(
+                "SELECT name FROM form_template WHERE datasource_id = ? ORDER BY id", String.class, id);
+        if (!formTemplates.isEmpty()) {
+            blockers.add("填报模板（" + String.join("、", formTemplates) + "）");
+        }
+        List<String> dqModels = jdbc.queryForList(
+                "SELECT name FROM dq_model WHERE output_datasource_id = ? ORDER BY id", String.class, id);
+        if (!dqModels.isEmpty()) {
+            blockers.add("数据质量模型（" + String.join("、", dqModels) + "）");
+        }
+        List<String> ontTasks = jdbc.queryForList(
+                "SELECT name FROM ont_mapping_task WHERE datasource_id = ? ORDER BY id", String.class, id);
+        if (!ontTasks.isEmpty()) {
+            blockers.add("本体映射任务（" + String.join("、", ontTasks) + "）");
+        }
+        if (!blockers.isEmpty()) {
+            throw new BusinessException(409, "该数据源正在被以下资源引用，无法删除，请先解除引用或删除关联项：" + String.join("；", blockers));
+        }
+        try {
+            jdbc.update("DELETE FROM ds_datasource WHERE id = ?", id);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            throw new BusinessException(409, "该数据源仍被其他业务资源引用，无法删除，请先清理关联项");
+        }
     }
 
     public DataSourceConfigDto.ConnInfo getConnInfo(Long id) {
@@ -129,6 +152,17 @@ public class DataSourceService {
     public Map<String, Object> statsTable(Long id, String tableName) {
         DataSourceConfigDto.ConnInfo info = getConnInfo(id);
         return resolveAdapter(info.dsType()).statsTable(info, tableName);
+    }
+
+    public Map<String, Object> statsColumnDistribution(
+            Long id,
+            String tableName,
+            List<String> columns,
+            List<String> groupBy,
+            int topN
+    ) {
+        DataSourceConfigDto.ConnInfo info = getConnInfo(id);
+        return resolveAdapter(info.dsType()).statsColumnDistribution(info, tableName, columns, groupBy, topN);
     }
 
     public java.sql.Connection openJdbcConnection(DataSourceConfigDto.ConnInfo info) throws java.sql.SQLException {

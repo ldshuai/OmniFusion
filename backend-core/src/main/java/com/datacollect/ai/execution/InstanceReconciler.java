@@ -1,8 +1,11 @@
 package com.datacollect.ai.execution;
 
+import com.datacollect.message.MessageService;
+import com.datacollect.scheduler.TaskInstanceTerminalEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -21,11 +24,23 @@ public class InstanceReconciler {
     private final JdbcTemplate jdbc;
     private final OperationLedger operationLedger;
     private final ObjectMapper objectMapper;
+    private final MessageService messageService;
 
     public InstanceReconciler(JdbcTemplate jdbc, OperationLedger operationLedger, ObjectMapper objectMapper) {
+        this(jdbc, operationLedger, objectMapper, null);
+    }
+
+    @Autowired
+    public InstanceReconciler(
+            JdbcTemplate jdbc,
+            OperationLedger operationLedger,
+            ObjectMapper objectMapper,
+            @Autowired(required = false) MessageService messageService
+    ) {
         this.jdbc = jdbc;
         this.operationLedger = operationLedger;
         this.objectMapper = objectMapper;
+        this.messageService = messageService;
     }
 
     @Scheduled(fixedDelayString = "${dc.ai.reconcile-interval-ms:15000}")
@@ -47,6 +62,40 @@ public class InstanceReconciler {
         catch (RuntimeException ex) {
             log.warn("Instance reconciliation failed for {} ({})",ref,ex.getClass().getSimpleName());
             return null;
+        }
+    }
+
+    @org.springframework.context.event.EventListener
+    public void onTaskInstanceTerminal(TaskInstanceTerminalEvent event) {
+        if (event == null || event.instanceId() == null) return;
+        String ref = "task:" + event.instanceId();
+        try {
+            reconcileSteps(jdbc.queryForList(
+                    "SELECT id, plan_id, state, instance_ref FROM ai_step WHERE instance_ref=? AND state IN ('accepted','running','unknown')",
+                    ref));
+            reconcileOperations(jdbc.queryForList(
+                    "SELECT id, step_id, receipt FROM ai_operation WHERE state IN ('unknown','accepted','pending') " +
+                    "AND COALESCE(receipt->>'instanceRef',receipt#>>'{data,instanceRef}')=?",
+                    ref));
+        } catch (Exception ex) {
+            log.warn("Immediate event reconciliation failed for {}: {}", ref, ex.getMessage());
+        }
+        if (messageService != null && event.ownerId() != null) {
+            try {
+                boolean ok = event.isSuccess();
+                String level = ok ? "INFO" : "ERROR";
+                String title = (ok ? "离线整编完成: " : "离线整编失败: ")
+                        + (event.taskName() != null && !event.taskName().isBlank() ? event.taskName() : ref);
+                String content = ok
+                        ? String.format("实例 #%d 已成功完成（读取 %d 行，写入 %d 行）。",
+                            event.instanceId(), event.inputRows(), event.outputRows())
+                        : String.format("实例 #%d 执行失败（读取 %d 行，写入 %d 行）：%s",
+                            event.instanceId(), event.inputRows(), event.outputRows(),
+                            event.errorMessage() != null ? event.errorMessage() : "请查看节点日志详情");
+                messageService.send(event.ownerId(), "TASK_EVENT", level, title, content, event.taskType(), event.taskId());
+            } catch (Exception ex) {
+                log.debug("Failed to push WebSocket task completion notice for {}: {}", ref, ex.getMessage());
+            }
         }
     }
 

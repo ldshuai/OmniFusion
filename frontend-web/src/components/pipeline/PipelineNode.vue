@@ -165,7 +165,7 @@ const props = defineProps<{
 
 const actions = inject(PipelineCanvasActionsKey, null)
 
-const accentColor = computed(() => props.data.color || '#689fff')
+const accentColor = computed(() => props.data.color || '#6aa1ff')
 const hasInPort = computed(() => {
   if (props.data.inPorts !== 0) return true
   if (props.data.mode === 'etl') {
@@ -264,15 +264,15 @@ const summaryText = computed(() => {
 <style scoped>
 .pf-node {
   width: 224px;
-  min-height: 78px;
-  background: linear-gradient(180deg, rgba(21, 41, 76, 0.96), rgba(14, 29, 56, 0.98));
-  border: 1px solid #2b466d;
-  border-radius: 11px;
+  min-height: 76px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 10px;
   padding: 10px 12px 10px 14px;
-  box-shadow: 0 12px 26px rgba(2, 6, 18, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   color: var(--color-foreground);
   position: relative;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
   font-family: var(--font-sans);
 }
 
@@ -282,66 +282,59 @@ const summaryText = computed(() => {
   top: 10px;
   bottom: 10px;
   width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--node-accent, #689fff);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--node-accent, #689fff) 55%, transparent);
+  border-radius: 0 2px 2px 0;
+  background: var(--node-accent, var(--color-primary));
 }
 
 .pf-node:hover {
-  border-color: #41689e;
-  box-shadow: 0 16px 34px rgba(2, 6, 18, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: var(--color-surface-3);
 }
 
 .pf-node.selected {
-  border-color: #6ea0f5;
-  box-shadow:
-    0 0 0 1px rgba(104, 159, 255, 0.65),
-    0 0 0 4px rgba(22, 93, 255, 0.18),
-    0 18px 40px rgba(2, 6, 18, 0.56);
+  border-color: var(--color-secondary);
+  box-shadow: 0 0 0 1px rgba(106, 161, 255, 0.45), 0 12px 28px rgba(0, 0, 0, 0.45);
 }
 
 .pf-node.status-ok {
-  border-color: rgba(74, 222, 128, 0.58);
+  border-color: rgba(76, 195, 138, 0.55);
 }
 
 .pf-node.status-err {
-  border-color: rgba(248, 113, 113, 0.78);
-  box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.25), 0 12px 28px rgba(2, 6, 18, 0.42);
+  border-color: rgba(229, 72, 77, 0.7);
 }
 
 .pf-run-dot {
   position: absolute;
   top: -5px;
   left: -5px;
-  width: 11px;
-  height: 11px;
-  border: 2px solid #0b1730;
-  border-radius: 999px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-surface-0);
+  border-radius: 50%;
   z-index: 3;
 }
 .pf-run-dot.ok {
-  background: #4ade80;
-  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.25), 0 0 10px rgba(74, 222, 128, 0.65);
+  background: var(--color-success);
 }
 .pf-run-dot.err {
-  background: #f87171;
-  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.25), 0 0 10px rgba(248, 113, 113, 0.65);
+  background: var(--color-destructive);
 }
 
 .pf-hover-actions {
   position: absolute;
-  top: -15px;
+  top: -16px;
   left: 6px;
   display: flex;
   gap: 2px;
-  background: rgba(10, 22, 43, 0.96);
-  border: 1px solid rgba(104, 159, 255, 0.3);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border-strong);
   border-radius: 8px;
-  padding: 3px;
-  box-shadow: 0 8px 20px rgba(2, 6, 18, 0.52);
+  padding: 2px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.15s ease;
+  transition: opacity 150ms var(--ease-out);
   z-index: 6;
 }
 
@@ -363,37 +356,37 @@ const summaryText = computed(() => {
   align-items: center;
   justify-content: center;
   font-size: 12px;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .pf-act-btn:hover {
-  background: rgba(104, 159, 255, 0.16);
-  color: #ffffff;
+  background: var(--color-surface-3);
+  color: var(--text-primary);
 }
 
 .pf-act-btn.danger:hover {
-  background: rgba(248, 113, 113, 0.16);
-  color: #f87171;
+  background: rgba(229, 72, 77, 0.14);
+  color: var(--color-destructive);
 }
 
 .pf-node-head {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
 }
 
 .pf-node-icon {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 13px;
   flex-shrink: 0;
-  color: var(--node-accent, #689fff);
-  background: color-mix(in srgb, var(--node-accent, #689fff) 16%, rgba(10, 18, 36, 0.9));
-  border: 1px solid color-mix(in srgb, var(--node-accent, #689fff) 36%, transparent);
+  color: var(--node-accent, var(--color-secondary));
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
 }
 
 .pf-titles {
@@ -402,19 +395,18 @@ const summaryText = computed(() => {
 }
 
 .pf-title {
-  font-size: 12.5px;
-  font-weight: 650;
-  color: #edf2ff;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
   line-height: 1.3;
-  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pf-kind {
-  font-size: 10px;
-  color: var(--color-faint);
+  font-size: 11px;
+  color: var(--text-muted);
   margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -422,36 +414,36 @@ const summaryText = computed(() => {
 }
 
 .pf-status-pill {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 5px;
   flex-shrink: 0;
   line-height: 1.1;
 }
 
 .pf-status-pill.ok {
-  background: rgba(74, 222, 128, 0.14);
-  color: #4ade80;
-  border: 1px solid rgba(74, 222, 128, 0.34);
+  background: rgba(76, 195, 138, 0.12);
+  color: var(--color-success);
+  border: 1px solid rgba(76, 195, 138, 0.28);
 }
 
 .pf-run-dot.running { background: var(--color-info); }
 .pf-status-pill.running { color: var(--color-info); }
 .pf-status-pill.err {
-  background: rgba(248, 113, 113, 0.15);
-  color: #f87171;
-  border: 1px solid rgba(248, 113, 113, 0.36);
+  background: rgba(229, 72, 77, 0.12);
+  color: var(--color-destructive);
+  border: 1px solid rgba(229, 72, 77, 0.28);
 }
 
 .pf-meta {
   margin-top: 8px;
-  padding: 5px 8px;
-  background: rgba(7, 16, 33, 0.62);
-  border: 1px solid rgba(104, 159, 255, 0.13);
+  padding: 4px 8px;
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
   border-radius: 6px;
-  font-size: 10.5px;
-  color: var(--color-text-muted);
+  font-size: 11px;
+  color: var(--text-muted);
   font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -468,11 +460,11 @@ const summaryText = computed(() => {
 .stream-counts span { overflow: hidden; text-overflow: ellipsis; }
 .pf-branches {
   margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px dashed rgba(104, 159, 255, 0.18);
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-border-strong);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .pf-branch-row {
@@ -480,55 +472,53 @@ const summaryText = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 3px 8px;
-  background: rgba(251, 191, 36, 0.08);
-  border: 1px solid rgba(251, 191, 36, 0.24);
+  padding: 4px 8px;
+  background: rgba(229, 160, 13, 0.08);
+  border: 1px solid rgba(229, 160, 13, 0.22);
   border-radius: 6px;
-  font-size: 10.5px;
-  color: #fcd34d;
+  font-size: 11px;
+  color: #e8b84b;
   font-weight: 500;
 }
 
 .pf-branch-add {
   width: 18px;
   height: 18px;
-  border: 1px solid rgba(104, 159, 255, 0.42);
-  border-radius: 999px;
-  background: #12233f;
-  color: #cfe0ff;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 50%;
+  background: var(--color-surface-1);
+  color: var(--text-primary);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 9px;
   margin-right: 4px;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .pf-branch-add:hover {
   background: var(--color-primary);
-  border-color: #7fb0ff;
+  border-color: var(--color-primary);
   color: #ffffff;
 }
 
 .pf-handle {
-  width: 11px !important;
-  height: 11px !important;
-  background: #0b1730 !important;
-  border: 2px solid #78a7e8 !important;
+  width: 10px !important;
+  height: 10px !important;
+  background: var(--color-surface-0) !important;
+  border: 2px solid var(--text-muted) !important;
   border-radius: 50% !important;
-  box-shadow: 0 0 0 2px rgba(10, 18, 34, 0.85);
-  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .pf-handle-out {
-  border-color: var(--node-accent, #689fff) !important;
+  border-color: var(--node-accent, var(--color-secondary)) !important;
 }
 
 .pf-handle:hover {
-  border-color: #dbeafe !important;
-  background: var(--color-secondary) !important;
-  box-shadow: 0 0 0 3px rgba(104, 159, 255, 0.28);
+  border-color: #ffffff !important;
+  background: var(--color-primary) !important;
 }
 
 .pf-branch-handle {
@@ -541,9 +531,9 @@ const summaryText = computed(() => {
   right: -10px;
   width: 22px;
   height: 22px;
-  border-radius: 999px;
-  border: 1px solid #8cb8ff;
-  background: var(--gradient-primary);
+  border-radius: 50%;
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary);
   color: #ffffff;
   display: flex;
   align-items: center;
@@ -552,8 +542,7 @@ const summaryText = computed(() => {
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
-  box-shadow: 0 4px 14px rgba(22, 93, 255, 0.48);
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  transition: opacity 150ms var(--ease-out), background-color 150ms var(--ease-out);
   z-index: 6;
 }
 
@@ -564,6 +553,6 @@ const summaryText = computed(() => {
 }
 
 .pf-quick-add:hover {
-  transform: scale(1.1);
+  background: var(--color-primary-hover);
 }
 </style>

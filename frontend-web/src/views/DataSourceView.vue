@@ -409,12 +409,27 @@
                     <span class="query-total-hint tabular-num">共 {{ totalRows }} 条记录</span>
                   </div>
                   <a-table
+                    class="explorer-data-table"
                     :dataSource="queryRows"
                     :columns="dynamicColumns"
                     size="small"
-                    :scroll="{ x: 'max-content' }"
+                    tableLayout="fixed"
+                    :scroll="{ x: tableScrollX }"
                     :pagination="{ current: page, pageSize: 20, total: totalRows, onChange: queryData }"
-                  />
+                  >
+                    <template #bodyCell="{ text, column }">
+                      <span v-if="text === null || text === undefined" class="cell-null">NULL</span>
+                      <span
+                        v-else
+                        class="mono-text cell-val"
+                        :class="{ 'cell-val-clickable': isLongCell(text) }"
+                        :title="cellTooltip(text)"
+                        @click="isLongCell(text) && openCellDetail(String(column.title || ''), formatCellValue(text))"
+                      >
+                        {{ formatCellValue(text) }}
+                      </span>
+                    </template>
+                  </a-table>
                 </div>
               </a-tab-pane>
 
@@ -461,6 +476,24 @@
         </a-col>
       </a-row>
     </a-drawer>
+
+    <!-- 长字段内容预览弹窗（geometry / jsonb / 长文本） -->
+    <a-modal v-model:open="cellModalOpen" :footer="null" width="680px">
+      <template #title>
+        <div class="ds-modal-title">
+          <span>字段完整内容</span>
+          <span class="dc-badge tone-blue mono-text">{{ cellModalTitle }}</span>
+          <span class="dc-badge tone-slate tabular-num">{{ cellModalRaw.length }} 字符</span>
+        </div>
+      </template>
+      <div class="cell-detail-toolbar">
+        <a-button size="small" @click="copyText(cellModalRaw, '已复制字段内容')">
+          <template #icon><CopyOutlined /></template>
+          复制原文
+        </a-button>
+      </div>
+      <pre class="cell-detail-pre mono-text">{{ cellModalDisplay }}</pre>
+    </a-modal>
   </div>
 </template>
 
@@ -737,9 +770,67 @@ const filteredTables = computed(() => {
   return kw ? tables.value.filter((t) => t.toLowerCase().includes(kw)) : tables.value
 })
 
+const formatCellValue = (val: unknown): string => {
+  if (val === null || val === undefined) return ''
+  if (typeof val === 'string') return val
+  if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>
+    if (typeof obj.value === 'string' && typeof obj.type === 'string') {
+      return obj.value
+    }
+    try {
+      return JSON.stringify(val)
+    } catch {
+      return String(val)
+    }
+  }
+  return String(val)
+}
+
 const dynamicColumns = computed(() =>
-  tableSchema.value.map((c) => ({ title: c.name, dataIndex: c.name, ellipsis: true, width: 150 }))
+  tableSchema.value.map((c) => {
+    const t = String(c.type || '').toLowerCase()
+    const isComplex = t.includes('geom') || t.includes('geog') || t.includes('json')
+    return {
+      title: c.name,
+      dataIndex: c.name,
+      ellipsis: { showTitle: false },
+      width: isComplex ? 220 : 148
+    }
+  })
 )
+
+const tableScrollX = computed(() =>
+  dynamicColumns.value.reduce((sum, col) => sum + (col.width || 148), 0)
+)
+
+const cellModalOpen = ref(false)
+const cellModalTitle = ref('')
+const cellModalRaw = ref('')
+const cellModalDisplay = ref('')
+
+const isLongCell = (val: unknown): boolean => formatCellValue(val).length > 32
+
+const cellTooltip = (val: unknown): string => {
+  const s = formatCellValue(val)
+  return s.length > 160 ? `${s.slice(0, 160)}…（点击查看完整内容）` : s
+}
+
+const openCellDetail = (colName: string, raw: string) => {
+  cellModalTitle.value = colName
+  cellModalRaw.value = raw
+  const trimmed = raw.trim()
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      cellModalDisplay.value = JSON.stringify(JSON.parse(trimmed), null, 2)
+    } catch {
+      cellModalDisplay.value = raw
+    }
+  } else {
+    cellModalDisplay.value = raw
+  }
+  cellModalOpen.value = true
+}
 
 const openExplorer = async (rec: any) => {
   currentDs.value = rec
@@ -839,7 +930,7 @@ onMounted(() => { if (account.value) return loadList() })
 
 <style scoped>
 .ds-workspace {
-  min-height: calc(100vh - var(--header-height, 60px) - 52px);
+  min-height: calc(100vh - var(--header-height, 56px) - 52px);
 }
 
 .ds-filter-pills {
@@ -853,43 +944,46 @@ onMounted(() => { if (account.value) return loadList() })
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid var(--color-border);
-  background: rgba(17, 31, 58, 0.72);
+  background: var(--color-surface-2);
   color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 400;
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
 .ds-filter-pill:hover {
   border-color: var(--color-border-strong);
-  color: #ffffff;
+  background: var(--color-surface-3);
+  color: var(--text-primary);
 }
 
 .ds-filter-pill.active {
-  border-color: rgba(104, 159, 255, 0.5);
-  background: rgba(22, 93, 255, 0.22);
-  color: #dbeafe;
-  font-weight: 600;
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-3);
+  color: var(--text-primary);
+  font-weight: 500;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .ds-pill-count {
+  font-family: var(--font-mono);
   font-size: 11px;
   padding: 0 6px;
   height: 18px;
   line-height: 18px;
-  border-radius: 999px;
-  background: rgba(10, 18, 34, 0.65);
+  border-radius: 4px;
+  background: var(--color-surface-1);
   color: var(--text-muted);
 }
 
 .ds-filter-pill.active .ds-pill-count {
-  background: rgba(22, 93, 255, 0.34);
-  color: #cfe0ff;
+  background: rgba(22, 93, 255, 0.18);
+  color: var(--color-secondary);
 }
 
 .ds-toolbar-actions {
@@ -906,7 +1000,7 @@ onMounted(() => { if (account.value) return loadList() })
 .ds-name-cell {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -915,10 +1009,10 @@ onMounted(() => { if (account.value) return loadList() })
 }
 
 .ds-name-title {
-  font-weight: 600;
+  font-weight: 500;
   font-size: 13.5px;
   color: var(--text-primary);
-  line-height: 1.35;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -927,14 +1021,14 @@ onMounted(() => { if (account.value) return loadList() })
 .ds-name-sub {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
 .sub-sep {
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .endpoint-cell {
@@ -948,7 +1042,7 @@ onMounted(() => { if (account.value) return loadList() })
   width: 24px;
   height: 24px;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
   display: inline-flex;
@@ -957,13 +1051,13 @@ onMounted(() => { if (account.value) return loadList() })
   font-size: 12px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out), border-color 150ms var(--ease-out);
 }
 
 .copy-icon-btn:hover {
-  color: #ffffff;
-  background: rgba(104, 159, 255, 0.14);
-  border-color: rgba(104, 159, 255, 0.28);
+  color: var(--text-primary);
+  background: var(--color-surface-3);
+  border-color: var(--color-border-strong);
 }
 
 .ds-action-group {
@@ -974,14 +1068,14 @@ onMounted(() => { if (account.value) return loadList() })
 }
 
 .ds-empty-actions {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 /* Modal & Drawer headers */
 .ds-modal-title {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
   color: var(--text-primary);
@@ -993,7 +1087,7 @@ onMounted(() => { if (account.value) return loadList() })
 }
 
 .ds-modal-form :deep(.ant-form-item) {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .adhoc-bar {
@@ -1017,10 +1111,10 @@ onMounted(() => { if (account.value) return loadList() })
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  margin-bottom: 14px;
-  border-radius: 9px;
-  background: rgba(10, 18, 36, 0.72);
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
 }
 
@@ -1028,7 +1122,7 @@ onMounted(() => { if (account.value) return loadList() })
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 20px;
 }
 
 .info-card-meta {
@@ -1044,7 +1138,7 @@ onMounted(() => { if (account.value) return loadList() })
 
 .info-meta-val {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
@@ -1061,22 +1155,22 @@ onMounted(() => { if (account.value) return loadList() })
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   border-radius: 8px;
-  background: rgba(12, 24, 48, 0.78);
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .topic-row:hover {
   border-color: var(--color-border-strong);
-  background: rgba(22, 93, 255, 0.08);
+  background: var(--color-surface-3);
 }
 
 .topic-name {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1087,7 +1181,7 @@ onMounted(() => { if (account.value) return loadList() })
 .table-rail {
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: rgba(10, 18, 36, 0.72);
+  background: var(--color-surface-1);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -1100,18 +1194,18 @@ onMounted(() => { if (account.value) return loadList() })
   justify-content: space-between;
   padding: 10px 12px;
   border-bottom: 1px solid var(--color-border);
-  background: rgba(17, 31, 58, 0.65);
+  background: var(--color-surface-2);
 }
 
 .table-rail-title {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
 .table-rail-search {
   padding: 8px 10px;
-  border-bottom: 1px solid rgba(38, 63, 102, 0.55);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .table-rail-list {
@@ -1120,35 +1214,35 @@ onMounted(() => { if (account.value) return loadList() })
   padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .table-rail-item {
   width: 100%;
   border: 1px solid transparent;
   background: transparent;
-  border-radius: 7px;
-  padding: 7px 9px;
+  border-radius: 6px;
+  padding: 8px 10px;
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-secondary);
   text-align: left;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), border-color 150ms var(--ease-out);
 }
 
 .table-rail-item:hover {
-  background: rgba(104, 159, 255, 0.1);
-  color: #ffffff;
+  background: var(--color-surface-2);
+  color: var(--text-primary);
 }
 
 .table-rail-item.active {
-  background: rgba(22, 93, 255, 0.2);
-  border-color: rgba(104, 159, 255, 0.42);
-  color: #dbeafe;
-  font-weight: 600;
+  background: var(--color-surface-3);
+  border-color: var(--color-border-strong);
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .rail-tbl-icon {
@@ -1168,7 +1262,7 @@ onMounted(() => { if (account.value) return loadList() })
 }
 
 .table-rail-empty {
-  padding: 24px 10px;
+  padding: 24px 12px;
   text-align: center;
   font-size: 12px;
   color: var(--text-muted);
@@ -1178,12 +1272,12 @@ onMounted(() => { if (account.value) return loadList() })
 .explorer-main-panel {
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: rgba(10, 18, 36, 0.55);
+  background: var(--color-surface-1);
   overflow: hidden;
 }
 
 .explorer-tab-body {
-  padding: 14px 16px;
+  padding: 16px;
 }
 
 .query-filter-bar {
@@ -1205,9 +1299,61 @@ onMounted(() => { if (account.value) return loadList() })
 }
 
 .explorer-empty-panel {
-  border: 1px dashed var(--color-border);
+  border: 1px dashed var(--color-border-strong);
   border-radius: 10px;
   min-height: 360px;
   justify-content: center;
+}
+
+.explorer-data-table :deep(table) {
+  table-layout: fixed !important;
+}
+
+.cell-null {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-faint);
+}
+
+.cell-val {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.cell-val-clickable {
+  cursor: pointer;
+  color: var(--color-secondary);
+  transition: color 150ms var(--ease-out);
+}
+
+.cell-val-clickable:hover {
+  color: #93c0ff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cell-detail-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.cell-detail-pre {
+  margin: 0;
+  padding: 12px 16px;
+  max-height: 60vh;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-0);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

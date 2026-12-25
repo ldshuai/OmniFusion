@@ -161,16 +161,86 @@ public class FlinkRestClient {
                     HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() == 200) {
                 JsonNode root = objectMapper.readTree(resp.body());
-                String ex = root.path("root-exception").asText("");
-                if (!ex.isBlank()) {
-                    int gate = ex.indexOf("质量门禁阻断 [");
-                    if (gate >= 0) return ex.substring(gate).lines().findFirst().orElse(ex);
-                    return ex.length() > 800 ? ex.substring(0, 800) : ex;
+                String summary = extractFailureSummary(root);
+                if (!summary.isBlank()) {
+                    return summary;
                 }
             }
         } catch (Exception ignored) {
         }
         return "Flink 作业执行失败";
+    }
+
+    public static String extractFailureSummary(JsonNode root) {
+        if (root == null || root.isMissingNode() || root.isNull()) return "";
+        String ex = root.path("root-exception").asText("");
+        String failedTask = "";
+        JsonNode allEx = root.path("all-exceptions");
+        if (allEx.isArray() && !allEx.isEmpty()) {
+            JsonNode first = allEx.get(0);
+            failedTask = first.path("task").asText("").trim();
+            if (ex.isBlank()) {
+                ex = first.path("exception").asText("");
+            }
+        }
+        if (ex.isBlank()) {
+            JsonNode entries = root.path("exceptionHistory").path("entries");
+            if (entries.isArray() && !entries.isEmpty()) {
+                JsonNode first = entries.get(0);
+                if (failedTask.isBlank()) {
+                    failedTask = first.path("taskName").asText("").trim();
+                }
+                ex = first.path("stacktrace").asText("");
+            }
+        }
+        if (ex.isBlank()) return "";
+
+        int gate = ex.indexOf("质量门禁阻断 [");
+        if (gate >= 0) {
+            return ex.substring(gate).lines().findFirst().orElse(ex);
+        }
+
+        List<String> causes = new ArrayList<>();
+        String firstLine = "";
+        for (String rawLine : ex.split("\\r?\\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            if (firstLine.isEmpty()) firstLine = line;
+            if (line.startsWith("Caused by:")) {
+                String msg = line.substring("Caused by:".length()).trim();
+                if (!msg.isEmpty()) {
+                    causes.add(msg);
+                }
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        if (!failedTask.isBlank()) {
+            sb.append("[Task: ").append(failedTask).append("] ");
+        }
+        if (!causes.isEmpty()) {
+            String deepest = causes.get(causes.size() - 1);
+            sb.append("Root cause: ").append(truncate(deepest, 600));
+            for (int i = causes.size() - 2; i >= 0; i--) {
+                String parent = causes.get(i);
+                if (!parent.equals(deepest) && !parent.contains("Recovery is suppressed")
+                        && !parent.contains("current transaction is aborted")) {
+                    sb.append("\nCaused by: ").append(truncate(parent, 400));
+                    break;
+                }
+            }
+            if (!firstLine.isEmpty() && !firstLine.contains(deepest)) {
+                sb.append("\nTop error: ").append(truncate(firstLine, 260));
+            }
+        } else {
+            sb.append(ex);
+        }
+        return truncate(sb.toString(), 1500);
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null || s.length() <= max) return s == null ? "" : s;
+        return s.substring(0, max) + "...(truncated)";
     }
 
     private synchronized String ensureJarUploaded() {

@@ -7,6 +7,8 @@ import com.datacollect.etl.flink.FlinkRestClient;
 import com.datacollect.etl.flink.StagedPipelineExecutor;
 import com.datacollect.message.MessageService;
 import com.datacollect.place.PlaceGovernanceService;
+import com.datacollect.scheduler.TaskInstanceEventBus;
+import com.datacollect.scheduler.TaskInstanceTerminalEvent;
 import com.datacollect.scheduler.TaskSchedulerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -39,6 +41,7 @@ public class EtlPipelineService implements ApplicationRunner {
     private final MessageService messageService;
     private final PlaceGovernanceService placeGovernanceService;
     private final StagedPipelineExecutor stagedPipelineExecutor;
+    private final TaskInstanceEventBus taskInstanceEventBus;
 
     public EtlPipelineService(
             JdbcTemplate jdbc,
@@ -52,6 +55,24 @@ public class EtlPipelineService implements ApplicationRunner {
             MessageService messageService,
             @Lazy PlaceGovernanceService placeGovernanceService,
             StagedPipelineExecutor stagedPipelineExecutor) {
+        this(jdbc, objectMapper, engine, validator, operatorRegistry, flinkCompiler, flinkRestClient,
+                schedulerService, messageService, placeGovernanceService, stagedPipelineExecutor, new TaskInstanceEventBus());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public EtlPipelineService(
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            DuckDbEtlEngine engine,
+            DagValidator validator,
+            OperatorRegistry operatorRegistry,
+            FlinkDagCompiler flinkCompiler,
+            FlinkRestClient flinkRestClient,
+            TaskSchedulerService schedulerService,
+            MessageService messageService,
+            @Lazy PlaceGovernanceService placeGovernanceService,
+            StagedPipelineExecutor stagedPipelineExecutor,
+            TaskInstanceEventBus taskInstanceEventBus) {
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.engine = engine;
@@ -63,6 +84,7 @@ public class EtlPipelineService implements ApplicationRunner {
         this.messageService = messageService;
         this.placeGovernanceService = placeGovernanceService;
         this.stagedPipelineExecutor = stagedPipelineExecutor;
+        this.taskInstanceEventBus = taskInstanceEventBus;
     }
 
     @Override
@@ -237,8 +259,13 @@ public class EtlPipelineService implements ApplicationRunner {
                     instId, n.id(), n.label(), n.operatorKey());
             initialNodes.add(new NodeExecutionResult(n.id(), n.label(), n.operatorKey(), "RUNNING", 0, 0, 0, "分阶段编排运行中", null, List.of(), List.of()));
         }
-        Thread worker = new Thread(() -> stagedPipelineExecutor.executeForInstance(instId, pipelineId, pipelineName, plan, createdBy, 4),
-                "staged-etl-inst-" + instId);
+        Thread worker = new Thread(() -> {
+            try {
+                stagedPipelineExecutor.executeForInstance(instId, pipelineId, pipelineName, plan, createdBy, 4);
+            } finally {
+                publishTerminalFromDb(instId, pipelineId, pipelineName, createdBy);
+            }
+        }, "staged-etl-inst-" + instId);
         worker.setDaemon(true);
         worker.start();
         return new RunResult(instId, true, System.currentTimeMillis() - t0, null, initialNodes, "RUNNING", null);
@@ -266,6 +293,8 @@ public class EtlPipelineService implements ApplicationRunner {
             } catch (Exception ex) {
                 log.error("Canvas blue-green publish (pipeline={}, inst={}) failed: {}", pipelineId, instId, ex.getMessage());
                 messageService.send(createdBy, "TASK_EVENT", "ERROR", "蓝绿融合发布失败: " + pipelineName, ex.getMessage(), "ETL", pipelineId);
+            } finally {
+                publishTerminalFromDb(instId, pipelineId, pipelineName, createdBy);
             }
         }, "place-blue-green-inst-" + instId);
         worker.setDaemon(true);
@@ -295,6 +324,8 @@ public class EtlPipelineService implements ApplicationRunner {
             jdbc.update("UPDATE task_instance SET status='FAILED', error_message=?, finished_at=NOW() WHERE id=?", err, instId);
             jdbc.update("UPDATE task_node_log SET status='FAILED', error_detail=?, finished_at=NOW() WHERE instance_id=?", err, instId);
             messageService.send(createdBy, "TASK_EVENT", "ERROR", "Flink 整编提交失败: " + pipelineName, err, "ETL", pipelineId);
+            taskInstanceEventBus.publishTerminal(new TaskInstanceTerminalEvent(
+                    instId, "ETL", pipelineId, pipelineName, "FAILED", 0L, 0L, err, createdBy));
             return new RunResult(instId, false, System.currentTimeMillis() - t0, err, initialNodes, "FAILED", null);
         }
     }
@@ -400,13 +431,26 @@ public class EtlPipelineService implements ApplicationRunner {
                         changesCardinality = true;
                     }
 
+                    String effectiveNodeStatus = nodeStatus;
+                    String effectiveNodeErr = js.failureCause();
+                    if ("FAILED".equals(js.state())) {
+                        boolean isSinkNode = defOpt.isPresent() && defOpt.get().outPorts() == 0;
+                        boolean failureMentionsNode = js.failureCause() != null
+                                && (js.failureCause().contains("[" + n.id() + "]")
+                                    || (n.label() != null && !n.label().isBlank() && js.failureCause().contains(n.label())));
+                        if (!isSinkNode && outRows > 0L && !failureMentionsNode) {
+                            effectiveNodeStatus = "SUCCESS";
+                            effectiveNodeErr = null;
+                        }
+                    }
+
                     jdbc.update(
                             "INSERT INTO task_node_log (instance_id, node_id, node_name, operator_key, status, in_rows, out_rows, quarantined_rows, log_text, error_detail, started_at, finished_at) " +
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), CASE WHEN ? THEN NOW() ELSE NULL END) " +
                             "ON CONFLICT (instance_id, node_id) DO UPDATE SET status=EXCLUDED.status, in_rows=EXCLUDED.in_rows, out_rows=EXCLUDED.out_rows, quarantined_rows=EXCLUDED.quarantined_rows, log_text=EXCLUDED.log_text, error_detail=EXCLUDED.error_detail, finished_at=CASE WHEN ? THEN NOW() ELSE task_node_log.finished_at END",
-                            instId, n.id(), n.label(), n.operatorKey(), nodeStatus, inRows, outRows, qRows,
+                            instId, n.id(), n.label(), n.operatorKey(), effectiveNodeStatus, inRows, outRows, qRows,
                             gateLog + "Flink Job " + flinkJobId + " [" + js.state() + "] in=" + inRows + " out=" + outRows + " quarantined=" + qRows,
-                            js.failureCause(), terminal, terminal);
+                            effectiveNodeErr, terminal, terminal);
                 }
 
                 if (terminal) {
@@ -434,12 +478,34 @@ public class EtlPipelineService implements ApplicationRunner {
                     jdbc.update(
                             "UPDATE task_instance SET status=?, input_rows=?, output_rows=?, reconcile_json=CAST(? AS JSONB), error_message=?, finished_at=NOW() WHERE id=?",
                             finalStatus, totalSourceRead, totalSinkWritten, toJson(reconcile), finalErr, instId);
+                    String pipeName = String.valueOf(pipe.getOrDefault("name", "ETL#" + pipelineId));
+                    Long ownerId = pipe.get("created_by") instanceof Number n ? n.longValue() : null;
+                    taskInstanceEventBus.publishTerminal(new TaskInstanceTerminalEvent(
+                            instId, "ETL", pipelineId, pipeName, finalStatus,
+                            totalSourceRead, totalSinkWritten, finalErr, ownerId));
                 } else {
                     jdbc.update("UPDATE task_instance SET input_rows=?, output_rows=? WHERE id=?", totalSourceRead, totalSinkWritten, instId);
                 }
             } catch (Exception ex) {
                 log.warn("Poll Flink instance {} (job {}) failed: {}", instId, flinkJobId, ex.getMessage());
             }
+        }
+    }
+
+    private void publishTerminalFromDb(Long instId, Long pipelineId, String pipelineName, Long createdBy) {
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT status, input_rows, output_rows, error_message FROM task_instance WHERE id = ?", instId);
+            if (rows.isEmpty()) return;
+            Map<String, Object> r = rows.get(0);
+            String st = String.valueOf(r.getOrDefault("status", "FAILED"));
+            long inRows = r.get("input_rows") instanceof Number n ? n.longValue() : 0L;
+            long outRows = r.get("output_rows") instanceof Number n ? n.longValue() : 0L;
+            String err = r.get("error_message") == null ? null : String.valueOf(r.get("error_message"));
+            taskInstanceEventBus.publishTerminal(new TaskInstanceTerminalEvent(
+                    instId, "ETL", pipelineId, pipelineName, st, inRows, outRows, err, createdBy));
+        } catch (Exception ex) {
+            log.debug("Failed to publish terminal event for instId={}: {}", instId, ex.getMessage());
         }
     }
 

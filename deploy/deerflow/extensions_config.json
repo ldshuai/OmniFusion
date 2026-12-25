@@ -20,5 +20,10 @@
         "X-AI-Discovery-Token": "$OMNI_AI_DISCOVERY_TOKEN"
       }
     }
+  },
+  "skills": {
+    "omni-gis-vector": {"enabled": true},
+    "omni-gis-raster": {"enabled": true},
+    "omni-gis-qgis-map": {"enabled": true}
   }
 }

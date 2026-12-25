@@ -58,13 +58,13 @@ const labelText = computed(() => {
 
 const computedStyle = computed(() => {
   const status = props.data?.status
-  let stroke = props.data?.mode === 'realtime' ? '#689fff' : '#355780'
-  if (props.selected) stroke = '#7fb0ff'
-  else if (status === 'SUCCESS') stroke = '#4ade80'
-  else if (status === 'FAILED') stroke = '#f87171'
+  let stroke = props.data?.mode === 'realtime' ? '#6aa1ff' : '#4a4e5a'
+  if (props.selected) stroke = '#6aa1ff'
+  else if (status === 'SUCCESS') stroke = '#4cc38a'
+  else if (status === 'FAILED') stroke = '#e5484d'
   return {
     stroke,
-    strokeWidth: props.selected ? 2.2 : 1.65
+    strokeWidth: props.selected ? 2.2 : 1.6
   }
 })
 </script>
@@ -83,9 +83,9 @@ const computedStyle = computed(() => {
   width: 20px;
   height: 20px;
   border-radius: 999px;
-  border: 1px solid rgba(104, 159, 255, 0.55);
-  background: #12233f;
-  color: #cfe0ff;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-2);
+  color: var(--text-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -93,9 +93,8 @@ const computedStyle = computed(() => {
   cursor: pointer;
   pointer-events: auto;
   opacity: 0;
-  transform: scale(0.86);
-  box-shadow: 0 4px 12px rgba(2, 6, 18, 0.45);
-  transition: opacity 0.14s ease, transform 0.14s ease, background 0.14s ease;
+  transform: scale(0.9);
+  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out), background-color 150ms var(--ease-out), border-color 150ms var(--ease-out);
 }
 
 .pf-edge-overlay:hover .pf-edge-insert,
@@ -107,19 +106,18 @@ const computedStyle = computed(() => {
 
 .pf-edge-insert:hover {
   background: var(--color-primary);
-  border-color: #7fb0ff;
+  border-color: var(--color-primary);
   color: #ffffff;
 }
 
 .pf-edge-label {
   pointer-events: auto;
-  font-size: 10.5px;
+  font-size: 11px;
   font-family: var(--font-mono);
-  background: rgba(12, 24, 48, 0.94);
-  color: var(--color-text-dim);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  padding: 1px 8px;
-  box-shadow: 0 4px 12px rgba(2, 6, 18, 0.38);
+  background: var(--color-surface-2);
+  color: var(--text-secondary);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  padding: 2px 8px;
 }
 </style>

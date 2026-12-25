@@ -113,11 +113,15 @@ public class ToolGuard {
         return runAccess.discoveryScope(registry);
     }
 
+    boolean visible(ToolRegistry.ToolCallContext ctx, ToolRegistry.ToolDefinition def) {
+        return ctx.allowedTools().contains(def.name()) && runAccess.permits(ctx, def);
+    }
+
     public GuardDecision authorizeCall(ToolRegistry.ToolCallContext ctx, ToolRegistry.ToolDefinition def) {
         if (ctx == null || ctx.allowedTools().isEmpty()) {
             return GuardDecision.deny(403, "EMPTY_TOOL_SCOPE", "当前运行未授予任何工具权限");
         }
-        if (!ctx.allowedTools().contains(def.name()) || !runAccess.permits(ctx, def)) {
+        if (!visible(ctx, def)) {
             auditLogger.record(ctx.requestId(), ctx.sessionDigest(), "mcp.call", def.name(), ctx.scopeRef(), "DENY", 0, "TOOL_FORBIDDEN");
             return GuardDecision.deny(403, "TOOL_FORBIDDEN", "当前会话无权调用工具: " + def.name());
         }

@@ -53,6 +53,14 @@ dc:
     quality-enabled: ${OMNI_AI_QUALITY_ENABLED:true}
     catalog-enabled: ${OMNI_AI_CATALOG_ENABLED:true}
     etl-draft-enabled: ${OMNI_AI_ETL_DRAFT_ENABLED:true}
+    sql-analyst-enabled: ${SQL_ANALYST_ENABLED:false}
+    sql-query-timeout-seconds: ${SQL_ANALYST_QUERY_TIMEOUT_SECONDS:15}
+    sql-export-timeout-seconds: ${SQL_ANALYST_EXPORT_TIMEOUT_SECONDS:60}
+    sql-default-json-rows: ${SQL_ANALYST_DEFAULT_JSON_ROWS:200}
+    sql-max-json-rows: ${SQL_ANALYST_MAX_JSON_ROWS:1000}
+    sql-max-export-rows: ${SQL_ANALYST_MAX_EXPORT_ROWS:50000}
+    sql-max-export-bytes: ${SQL_ANALYST_MAX_EXPORT_BYTES:52428800}
+    sql-max-concurrent-per-user: ${SQL_ANALYST_MAX_CONCURRENT_PER_USER:2}
     gateway-url: ${OMNI_AI_GATEWAY_URL:http://deerflow-gateway:8001}
     service-secret: ${OMNI_AI_SERVICE_SECRET:}
     discovery-token: ${OMNI_AI_DISCOVERY_TOKEN:}

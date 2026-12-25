@@ -64,6 +64,10 @@ let activePageRef = ''
 let activeAdapter: PageAdapter | null = null
 let streamAbort: AbortController | null = null
 let reconnectTimer: number | undefined
+let revisionSyncTimer: number | undefined
+let lastSyncedPageRef = ''
+let lastSyncedRevision = -1
+let lastSyncedTargetRef = ''
 let registerEpoch = 0
 let navigatorFn: PageNavigator | null = null
 const handledCommands = new Set<string>()
@@ -91,20 +95,55 @@ export function getActivePageDescriptor() {
   }
 }
 
-export async function notifyPageRevision(revision: number, targetRef?: string): Promise<void> {
-  if (!activeAdapter || !activePageRef) return
+export function setLocalPageRevision(revision: number, targetRef?: string): void {
+  if (!activeAdapter) return
   activeAdapter.revision = revision
   if (targetRef !== undefined) {
     activeAdapter.targetRef = targetRef
   }
+}
+
+async function flushPageRevision(pageRef: string, revision: number, targetRef: string): Promise<void> {
+  if (!pageRef || pageRef !== activePageRef) return
+  if (lastSyncedPageRef === pageRef && lastSyncedRevision === revision && lastSyncedTargetRef === targetRef) {
+    return
+  }
   try {
-    await http.patch(`/ai/v2/pages/${encodeURIComponent(activePageRef)}`, {
+    await http.patch(`/ai/v2/pages/${encodeURIComponent(pageRef)}`, {
       revision,
-      targetRef: activeAdapter.targetRef
+      targetRef
     })
+    lastSyncedPageRef = pageRef
+    lastSyncedRevision = revision
+    lastSyncedTargetRef = targetRef
   } catch {
     // ignore transient sync failure
   }
+}
+
+export async function notifyPageRevision(
+  revision: number,
+  targetRef?: string,
+  options?: { immediate?: boolean; debounceMs?: number }
+): Promise<void> {
+  if (!activeAdapter || !activePageRef) return
+  setLocalPageRevision(revision, targetRef)
+  const pageRef = activePageRef
+  const finalTarget = activeAdapter.targetRef
+
+  if (revisionSyncTimer) {
+    window.clearTimeout(revisionSyncTimer)
+    revisionSyncTimer = undefined
+  }
+  if (options?.immediate) {
+    await flushPageRevision(pageRef, revision, finalTarget)
+    return
+  }
+  const delay = options?.debounceMs ?? 600
+  revisionSyncTimer = window.setTimeout(() => {
+    revisionSyncTimer = undefined
+    void flushPageRevision(pageRef, activeAdapter?.revision ?? revision, activeAdapter?.targetRef ?? finalTarget)
+  }, delay)
 }
 
 export async function registerPageAdapter(adapter: PageAdapter): Promise<string> {
@@ -138,6 +177,9 @@ export async function registerPageAdapter(adapter: PageAdapter): Promise<string>
     }
     activePageRef = res?.pageRef || ''
     if (activePageRef) {
+      lastSyncedPageRef = activePageRef
+      lastSyncedRevision = normalized.revision
+      lastSyncedTargetRef = normalized.targetRef
       startCommandLoop(activePageRef, myEpoch)
       resolveMountWaiters(normalized.routeKey, activePageRef, normalized.revision, normalized.targetRef)
     }
@@ -158,6 +200,10 @@ export async function unregisterPageAdapter(expectedRouteKey?: RouteKey): Promis
 }
 
 async function unregisterInternal(clearAdapter: boolean): Promise<void> {
+  if (revisionSyncTimer) {
+    window.clearTimeout(revisionSyncTimer)
+    revisionSyncTimer = undefined
+  }
   if (reconnectTimer) {
     window.clearTimeout(reconnectTimer)
     reconnectTimer = undefined
@@ -168,6 +214,9 @@ async function unregisterInternal(clearAdapter: boolean): Promise<void> {
   }
   const ref = activePageRef
   activePageRef = ''
+  lastSyncedPageRef = ''
+  lastSyncedRevision = -1
+  lastSyncedTargetRef = ''
   if (clearAdapter) {
     activeAdapter = null
   }

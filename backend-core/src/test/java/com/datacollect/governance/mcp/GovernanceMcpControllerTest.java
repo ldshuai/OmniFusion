@@ -65,8 +65,8 @@ class GovernanceMcpControllerTest {
     }
 
     @Test
-    void loadsFullCatalogOf197Tools() {
-        assertEquals(197, registry.allDefinitions().size());
+    void loadsFullCatalogOf207Tools() {
+        assertEquals(207, registry.allDefinitions().size());
         assertTrue(registry.allDefinitions().stream().noneMatch(tool ->
                 tool.name().startsWith("bi_") || tool.name().startsWith("automation_")));
     }
@@ -255,5 +255,59 @@ class GovernanceMcpControllerTest {
     @Test void gatewayErrorIsNotSilentlyDropped() {
         var events=com.datacollect.ai.conversation.ConversationService.parseGatewayEvent("error","{}",new com.fasterxml.jackson.databind.ObjectMapper());
         assertEquals("error",events.get(0).kind());
+    }
+
+    @Test
+    void datasourceStatsSupportsOptionalDistributionAndGroupByArguments() throws Exception {
+        var def = registry.findDefinition("datasource_stats").orElseThrow();
+        assertTrue(registry.validateArguments(def, Map.of("id", 1, "tableName", "dim_place_category_v2")).isEmpty());
+        assertTrue(registry.validateArguments(def, Map.of(
+                "id", 1,
+                "tableName", "dim_place_category_v2",
+                "columns", List.of("display_tier", "default_status"),
+                "groupBy", List.of("display_tier", "default_status"),
+                "topN", 20
+        )).isEmpty());
+        assertFalse(registry.validateArguments(def, Map.of(
+                "id", 1,
+                "tableName", "dim_place_category_v2",
+                "groupBy", List.of("a", "b", "c", "d")
+        )).isEmpty());
+        assertFalse(registry.validateArguments(def, Map.of(
+                "id", 1,
+                "tableName", "dim_place_category_v2",
+                "topN", 101
+        )).isEmpty());
+
+        var dsService = mock(com.datacollect.datasource.DataSourceService.class);
+        when(dsService.statsTable(1L, "dim_place_category_v2")).thenReturn(Map.of("rowCount", 684));
+        when(dsService.statsColumnDistribution(1L, "dim_place_category_v2", List.of("display_tier"), List.of("display_tier", "default_status"), 20))
+                .thenReturn(Map.of("tableName", "dim_place_category_v2", "rowCount", 684, "topN", 20));
+        var tools = new com.datacollect.governance.mcp.tools.SourceAndFileTools(
+                registry, dsService, mock(com.datacollect.datasource.FileResourceService.class), mock(com.datacollect.ai.interaction.DraftService.class));
+        tools.register();
+
+        var handler = registry.findHandler("datasource_stats").orElseThrow();
+        var ctx = new ToolRegistry.ToolCallContext("req-ds1", 1L, "user:1", "global", "", java.util.Set.of("datasource_stats"), false);
+        assertEquals(Map.of("rowCount", 684), handler.handle(ctx, Map.of("id", 1, "tableName", "dim_place_category_v2")));
+        assertEquals(20, ((Map<?, ?>) handler.handle(ctx, Map.of(
+                "id", 1,
+                "tableName", "dim_place_category_v2",
+                "columns", List.of("display_tier"),
+                "groupBy", List.of("display_tier", "default_status")
+        ))).get("topN"));
+        verify(dsService).statsColumnDistribution(1L, "dim_place_category_v2", List.of("display_tier"), List.of("display_tier", "default_status"), 20);
+    }
+
+    @Test
+    void parseGatewayEventExtractsTokenUsageMetadata() {
+        String raw = "[{\"type\":\"ai\",\"id\":\"msg-1\",\"content\":\"完成\",\"usage_metadata\":{\"input_tokens\":37300,\"output_tokens\":3948,\"total_tokens\":41248}},{}]";
+        var events = com.datacollect.ai.conversation.ConversationService.parseGatewayEvent(
+                "messages", raw, new com.fasterxml.jackson.databind.ObjectMapper());
+        var usage = events.stream().filter(e -> "token.usage".equals(e.kind())).findFirst().orElseThrow();
+        assertEquals("msg-1", usage.payload().get("messageId"));
+        assertEquals(37300L, usage.payload().get("inputTokens"));
+        assertEquals(3948L, usage.payload().get("outputTokens"));
+        assertEquals(41248L, usage.payload().get("totalTokens"));
     }
 }

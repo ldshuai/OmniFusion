@@ -688,7 +688,7 @@ function formatDate(raw?: string) {
   text-align: center;
   border: 1px dashed var(--color-border);
   border-radius: 10px;
-  background: rgba(10, 16, 34, 0.45);
+  background: var(--color-surface-1);
 }
 .empty-ico {
   font-size: 24px;
@@ -725,7 +725,7 @@ function formatDate(raw?: string) {
   gap: 8px;
   width: 100%;
   padding: 10px 14px;
-  background: rgba(23, 41, 75, 0.55);
+  background: var(--color-surface-2);
   color: var(--color-foreground);
   font-size: 13px;
   font-weight: 600;
@@ -862,7 +862,7 @@ function formatDate(raw?: string) {
   color: var(--color-text-muted);
 }
 .row-btn:hover {
-  background: rgba(104, 159, 255, 0.14);
+  background: var(--color-border);
   color: var(--color-foreground);
 }
 .row-btn.accent {
@@ -896,7 +896,7 @@ function formatDate(raw?: string) {
   justify-content: space-between;
   gap: 10px;
   padding: 6px 0;
-  border-top: 1px solid rgba(38, 63, 102, 0.55);
+  border-top: 1px solid var(--color-border);
   font-size: 13px;
 }
 .tf-file {

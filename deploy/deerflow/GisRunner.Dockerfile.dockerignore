@@ -1,0 +1,4 @@
+**
+!gis_runner/
+!gis_runner/*.py
+gis_runner/tests

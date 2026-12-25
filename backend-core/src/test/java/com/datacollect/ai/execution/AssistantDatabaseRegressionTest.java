@@ -190,7 +190,7 @@ class AssistantDatabaseRegressionTest {
         var gateway=mock(DeerFlowSessionClient.class);
         when(gateway.resolveAndValidateModel("omnifusion")).thenReturn("omnifusion");
         var conversations=new ConversationService(db,gateway,plans,mapper);
-        var controller=new com.datacollect.ai.conversation.AiV2Controller(null,conversations,gateway,null,plans,new ToolRegistry(mapper),null);
+        var controller=new com.datacollect.ai.conversation.AiV2Controller(null,conversations,gateway,null,plans,new ToolRegistry(mapper),null,null,null);
         var user=new AuthPrincipal(OWNER,"test",List.of("ADMIN"),List.of());
         var point=ds.getConnection().setSavepoint();
         var conflict=assertThrows(BusinessException.class,()->controller.continuePlan(user,plan,

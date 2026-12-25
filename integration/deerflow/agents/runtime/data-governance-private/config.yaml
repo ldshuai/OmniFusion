@@ -1,0 +1,25 @@
+name: data-governance-private
+display_name: 数据治理助手（无长期记忆）
+description: 通过授权工具完成跨页面数据治理，读取实时证据并反馈执行结果。
+tool_groups:
+- file:read
+mcp_plugins:
+- omni_platform
+skills:
+- omni-source
+- omni-file
+- omni-etl
+- omni-realtime
+- omni-collection
+- omni-form
+- omni-quality
+- omni-service
+- omni-query
+- omni-lineage
+- omni-ops
+- omni-page
+- omni-coordination
+allowed_subagents:
+- sql-analyst
+memory_enabled: false
+model: omnifusion

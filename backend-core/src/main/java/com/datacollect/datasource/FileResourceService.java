@@ -54,9 +54,15 @@ public class FileResourceService {
             throw new BusinessException("上传文件不能为空");
         }
         ensureBucket();
-        String originalName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "unnamed";
+        String rawName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "unnamed";
+        int lastSep = Math.max(rawName.lastIndexOf('/'), rawName.lastIndexOf('\\'));
+        String originalName = lastSep >= 0 ? rawName.substring(lastSep + 1) : rawName;
+        if (originalName.isBlank()) originalName = "unnamed";
         String fileType = detectFileType(originalName, file.getContentType());
         String folder = folderPath(folderPath);
+        if (!"/".equals(folder)) {
+            jdbc.update("INSERT INTO ds_file_folder(path) VALUES (?) ON CONFLICT DO NOTHING", folder);
+        }
         String objectKey = LocalDate.now() + "/" + UUID.randomUUID() + "_" + originalName;
         String mime = file.getContentType() != null ? file.getContentType() : "application/octet-stream";
 
@@ -158,6 +164,29 @@ public class FileResourceService {
                 ) folders
                 WHERE starts_with(path, ?) AND path <> ? ORDER BY name
                 """, String.class, parent, parent, parent);
+    }
+
+    public Map<String, Object> createFolder(String parentPath, String folderName) {
+        if (folderName == null || folderName.isBlank()) {
+            throw new BusinessException(400, "文件夹名称不能为空。");
+        }
+        String cleanName = folderName.strip();
+        if (cleanName.contains("/") || cleanName.contains("\\")) {
+            throw new BusinessException(400, "文件夹名称不能包含斜杠。");
+        }
+        validateRelativePath(cleanName);
+        String parent = folderPath(parentPath);
+        String target = parent + cleanName + "/";
+        return transactions.execute(status -> {
+            jdbc.queryForObject("SELECT 1 FROM pg_advisory_xact_lock(864112026)", Integer.class);
+            if (folders(parent).contains(cleanName) || Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM ds_file_resource WHERE name=? AND (rtrim(coalesce(folder_path, '/'), '/') || '/')=?)",
+                    Boolean.class, cleanName, parent))) {
+                throw new BusinessException(409, "当前目录下已有同名文件或目录，请修改文件夹名称。");
+            }
+            jdbc.update("INSERT INTO ds_file_folder(path) VALUES (?) ON CONFLICT DO NOTHING", target);
+            return Map.of("folderPath", target, "name", cleanName);
+        });
     }
 
     public Map<String, Object> extract(Long id, String destination, String folderName, Long userId) {
@@ -304,7 +333,7 @@ public class FileResourceService {
         }
     }
 
-    private static String folderPath(String folder) {
+    public static String folderPath(String folder) {
         if (folder == null || folder.isBlank() || folder.equals("/")) return "/";
         String relative = folder.replaceFirst("^/", "").replaceFirst("/$", "");
         validateRelativePath(relative);

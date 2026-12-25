@@ -3,19 +3,22 @@ package com.datacollect.governance.mcp.tools;
 import com.datacollect.common.BusinessException;
 import com.datacollect.etl.DagModels;
 import com.datacollect.etl.DagValidator;
+import com.datacollect.etl.EtlOperatorMeta;
 import com.datacollect.etl.EtlPipelineService;
 import com.datacollect.etl.GraphPatchService;
 import com.datacollect.etl.OperatorRegistry;
 import com.datacollect.governance.mcp.ToolRegistry;
 import com.datacollect.quality.QualityService;
+import com.datacollect.scheduler.TaskInstanceEventBus;
+import com.datacollect.scheduler.TaskInstanceTerminalEvent;
+import com.datacollect.scheduler.TaskReadService;
 import com.datacollect.spider.SpiderService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 /**
  * P08：离线 ETL 编排、校验、创建、运行与调度 MCP 工具适配（core slice）。
@@ -33,6 +36,8 @@ public class EtlAndOpsTools {
     private final GraphPatchService graphPatchService;
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    private final TaskInstanceEventBus taskInstanceEventBus;
+    private final TaskReadService taskReadService;
 
     public EtlAndOpsTools(
             ToolRegistry registry,
@@ -43,7 +48,9 @@ public class EtlAndOpsTools {
             DagValidator dagValidator,
             GraphPatchService graphPatchService,
             JdbcTemplate jdbc,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            TaskInstanceEventBus taskInstanceEventBus,
+            TaskReadService taskReadService
     ) {
         this.registry = registry;
         this.etlService = etlService;
@@ -54,17 +61,43 @@ public class EtlAndOpsTools {
         this.graphPatchService = graphPatchService;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
+        this.taskInstanceEventBus = taskInstanceEventBus;
+        this.taskReadService = taskReadService;
     }
 
     @PostConstruct
     public void register() {
         registry.registerHandler("etl_list_pipelines", (ctx, args) -> {
-            List<Map<String, Object>> items = etlService.list();
-            return Map.of("items", items, "count", items.size());
+            String kw = optStr(args, "keyword");
+            String kwLower = kw == null ? null : kw.toLowerCase(Locale.ROOT);
+            int limit = args.get("limit") instanceof Number n ? Math.min(100, Math.max(1, n.intValue())) : 20;
+            List<Map<String, Object>> all = etlService.list();
+            List<Map<String, Object>> slim = new ArrayList<>();
+            for (Map<String, Object> row : all) {
+                String name = String.valueOf(row.getOrDefault("name", ""));
+                String desc = String.valueOf(row.getOrDefault("description", ""));
+                if (kwLower != null && !(name + " " + desc).toLowerCase(Locale.ROOT).contains(kwLower)) {
+                    continue;
+                }
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", row.get("id"));
+                item.put("name", name);
+                if (row.get("engine_mode") != null) item.put("engine_mode", row.get("engine_mode"));
+                if (row.get("enabled") != null) item.put("enabled", row.get("enabled"));
+                if (row.get("schedule_type") != null) item.put("schedule_type", row.get("schedule_type"));
+                if (!desc.isBlank()) {
+                    item.put("description", desc.length() > 80 ? desc.substring(0, 80) + "…" : desc);
+                }
+                slim.add(item);
+                if (slim.size() >= limit) break;
+            }
+            return Map.of("items", slim, "count", slim.size(), "total", all.size());
         });
 
-        registry.registerHandler("etl_get_pipeline", (ctx, args) ->
-                etlService.getById(reqLong(args, "id")));
+        registry.registerHandler("etl_get_pipeline", (ctx, args) -> {
+            Map<String, Object> raw = etlService.getById(reqLong(args, "id"));
+            return stripPipelinePositions(raw);
+        });
 
         registry.registerHandler("etl_validate_pipeline", (ctx, args) -> {
             DagModels.DagDefinition dag = graphPatchService.resolveDag(ctx.ownerId(), reqStr(args, "dagRef"));
@@ -88,17 +121,29 @@ public class EtlAndOpsTools {
 
         registry.registerHandler("etl_run_pipeline", (ctx, args) -> {
             long id = reqLong(args, "id");
+            int waitSeconds = parseWaitSeconds(args, 25);
             DagModels.RunResult res = etlService.executePipeline(id, "ASSISTANT", null);
             String st = res.status() == null ? "" : res.status().toUpperCase();
             Map<String, Object> data = new java.util.LinkedHashMap<>();
             data.put("pipelineId", id);
             if (res.instanceId() != null) {
                 data.put("instanceRef", "task:" + res.instanceId());
+                data.put("instanceId", res.instanceId());
             }
-            data.put("result", res);
             if ("RUNNING".equals(st) || "SUBMITTED".equals(st) || "PENDING".equals(st) || "ACCEPTED".equals(st)) {
+                if (res.instanceId() != null && waitSeconds > 0) {
+                    Optional<TaskInstanceTerminalEvent> done = taskInstanceEventBus.awaitTerminal(
+                            res.instanceId(), waitSeconds, () -> taskReadService.probeTerminalEvent(res.instanceId()));
+                    if (done.isPresent()) {
+                        return buildTerminalRunResponse(data, done.get());
+                    }
+                }
+                data.put("result", EtlReceipt.project(res, args));
+                data.put("waitedSeconds", waitSeconds);
+                data.put("note", "作业仍在后台运行；可调用 ops_wait_instance(instanceId) 继续事件等待，或结束本轮等待站内完成通知，请勿高频轮询 ops_list_instances。");
                 return Map.of("status", "accepted", "data", data);
             }
+            data.put("result", EtlReceipt.project(res, args));
             if (!res.success()) {
                 String msg = res.errorMessage() != null && !res.errorMessage().isBlank()
                         ? res.errorMessage() : "离线 ETL 执行失败";
@@ -121,15 +166,21 @@ public class EtlAndOpsTools {
             return operatorRegistry.listAll().stream()
                     .filter(o -> o.operatorKey().equals(key))
                     .findFirst()
-                    .<Object>map(o -> Map.of(
-                            "operatorKey", o.operatorKey(),
-                            "name", o.name(),
-                            "category", o.category(),
-                            "engines", o.supportedEngines(),
-                            "supportsPreview", o.supportsPreview(),
-                            "description", o.description(),
-                            "paramSchema", o.paramSchema()
-                    ))
+                    .<Object>map(o -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("operatorKey", o.operatorKey());
+                        out.put("name", o.name());
+                        out.put("category", o.category());
+                        out.put("engines", o.supportedEngines());
+                        if (o.supportsPreview()) {
+                            out.put("supportsPreview", true);
+                        }
+                        if (o.description() != null && !o.description().isBlank()) {
+                            out.put("description", o.description());
+                        }
+                        out.put("paramSchema", compactParamSchema(o.paramSchema()));
+                        return out;
+                    })
                     .orElseThrow(() -> new IllegalArgumentException("未找到算子: " + key));
         });
 
@@ -152,12 +203,29 @@ public class EtlAndOpsTools {
             String type = String.valueOf(rows.get(0).get("task_type")).toUpperCase();
             long refId = ((Number) rows.get(0).get("task_id")).longValue();
             if ("ETL".equals(type)) {
+                int waitSeconds = parseWaitSeconds(args, 25);
                 var res = etlService.executePipeline(refId, "RERUN", instanceId);
                 Map<String, Object> out = new java.util.LinkedHashMap<>();
-                out.put("instanceId", instanceId);
+                out.put("parentInstanceId", instanceId);
                 out.put("taskType", "ETL");
-                if (res.instanceId() != null) out.put("instanceRef", "task:" + res.instanceId());
-                out.put("result", res);
+                if (res.instanceId() != null) {
+                    out.put("instanceId", res.instanceId());
+                    out.put("instanceRef", "task:" + res.instanceId());
+                }
+                String st = res.status() == null ? "" : res.status().toUpperCase();
+                if (("RUNNING".equals(st) || "SUBMITTED".equals(st) || "PENDING".equals(st) || "ACCEPTED".equals(st))
+                        && res.instanceId() != null && waitSeconds > 0) {
+                    Optional<TaskInstanceTerminalEvent> done = taskInstanceEventBus.awaitTerminal(
+                            res.instanceId(), waitSeconds, () -> taskReadService.probeTerminalEvent(res.instanceId()));
+                    if (done.isPresent()) {
+                        return buildTerminalRunResponse(out, done.get());
+                    }
+                    out.put("status", "RUNNING");
+                    out.put("waitedSeconds", waitSeconds);
+                    out.put("note", "重跑作业仍在后台运行；可调用 ops_wait_instance(instanceId) 继续等待，或等待站内通知，请勿高频轮询 ops_list_instances。");
+                    return out;
+                }
+                out.put("result", EtlReceipt.project(res, args));
                 return out;
             }
             if ("SPIDER".equals(type)) {
@@ -170,6 +238,96 @@ public class EtlAndOpsTools {
             }
             throw new BusinessException(400, "暂不支持重跑的任务类型: " + type);
         });
+    }
+
+    private Map<String, Object> buildTerminalRunResponse(Map<String, Object> base, TaskInstanceTerminalEvent event) {
+        base.put("terminal", true);
+        base.put("status", event.status());
+        base.put("success", event.isSuccess());
+        base.put("inputRows", event.inputRows());
+        base.put("outputRows", event.outputRows());
+        if (event.errorMessage() != null && !event.errorMessage().isBlank()) {
+            base.put("errorMessage", event.errorMessage());
+        }
+        if (!event.isSuccess()) {
+            List<Map<String, Object>> failedNodes = taskReadService.getNodeLogs(event.instanceId()).stream()
+                    .filter(n -> !"SUCCESS".equalsIgnoreCase(String.valueOf(n.getOrDefault("status", ""))))
+                    .toList();
+            if (!failedNodes.isEmpty()) {
+                base.put("failedNodes", failedNodes);
+            }
+        }
+        return base;
+    }
+
+    private static int parseWaitSeconds(Map<String, Object> args, int defaultSec) {
+        Object raw = args == null ? null : args.get("waitSeconds");
+        int val = defaultSec;
+        if (raw instanceof Number n) {
+            val = n.intValue();
+        } else if (raw != null && !String.valueOf(raw).isBlank()) {
+            try {
+                val = Integer.parseInt(String.valueOf(raw).trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return Math.max(0, Math.min(60, val));
+    }
+
+    private Map<String, Object> stripPipelinePositions(Map<String, Object> raw) {
+        if (raw == null) return Map.of();
+        Map<String, Object> copy = new LinkedHashMap<>(raw);
+        Object dagObj = copy.get("dag");
+        if (dagObj != null) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> dagMap = dagObj instanceof Map<?, ?> m
+                    ? new LinkedHashMap<>((Map<String, Object>) m)
+                    : objectMapper.convertValue(dagObj, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            if (dagMap != null && dagMap.get("nodes") instanceof List<?> rawNodes) {
+                List<Object> slimNodes = new ArrayList<>(rawNodes.size());
+                for (Object item : rawNodes) {
+                    if (item instanceof Map<?, ?> nm) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> nCopy = new LinkedHashMap<>((Map<String, Object>) nm);
+                        nCopy.remove("position");
+                        slimNodes.add(nCopy);
+                    } else {
+                        slimNodes.add(item);
+                    }
+                }
+                dagMap.put("nodes", slimNodes);
+            }
+            copy.put("dag", dagMap);
+        }
+        return copy;
+    }
+
+    /**
+     * 裁剪算子参数 Schema 中的前端 UI 渲染字段（如 placeholder、空 options/defaultValue、false required），
+     * 仅保留供模型正确拼装节点 params 所需的精简语义字段。
+     */
+    static List<Map<String, Object>> compactParamSchema(List<EtlOperatorMeta.ParamField> fields) {
+        if (fields == null || fields.isEmpty()) return List.of();
+        List<Map<String, Object>> out = new ArrayList<>(fields.size());
+        for (EtlOperatorMeta.ParamField f : fields) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", f.name());
+            m.put("type", f.type());
+            if (f.required()) {
+                m.put("required", true);
+            }
+            if (f.defaultValue() != null && !"".equals(f.defaultValue())) {
+                m.put("default", f.defaultValue());
+            }
+            if (f.options() != null && !f.options().isEmpty()) {
+                m.put("options", f.options());
+            }
+            if (f.label() != null && !f.label().isBlank()) {
+                m.put("desc", f.label());
+            }
+            out.add(m);
+        }
+        return out;
     }
 
     private static long reqLong(Map<String, Object> args, String key) {

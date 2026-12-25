@@ -427,8 +427,8 @@
                         :percent="Math.min(100, Math.round(((record.todayUsed || 0) * 100) / Math.max(1, record.daily_quota)))"
                         size="small"
                         :show-info="false"
-                        stroke-color="#689fff"
-                        trail-color="rgba(38, 63, 102, 0.55)"
+                        stroke-color="#6aa1ff"
+                        trail-color="rgba(255, 255, 255, 0.08)"
                       />
                     </div>
                   </template>
@@ -1696,7 +1696,7 @@ onUnmounted(() => {
   height: 18px;
   line-height: 18px;
   border-radius: 999px;
-  background: rgba(104, 159, 255, 0.14);
+  background: var(--color-border);
   color: var(--color-info);
 }
 
@@ -1707,7 +1707,7 @@ onUnmounted(() => {
   gap: 14px;
   flex-wrap: wrap;
   padding: 10px 18px;
-  background: rgba(10, 18, 36, 0.72);
+  background: var(--color-surface-1);
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -1758,9 +1758,9 @@ onUnmounted(() => {
 
 .dist-seg.seg-blue {
   background: rgba(22, 93, 255, 0.18);
-  border-color: rgba(104, 159, 255, 0.28);
+  border-color: var(--color-border-strong);
 }
-.dist-seg.seg-blue .dist-seg-dot { background: #689fff; }
+.dist-seg.seg-blue .dist-seg-dot { background: #6aa1ff; }
 
 .dist-seg.seg-cyan {
   background: rgba(6, 182, 212, 0.16);
@@ -1786,7 +1786,7 @@ onUnmounted(() => {
 
 .dist-seg.active {
   border-color: #93c5fd;
-  box-shadow: 0 0 0 1px rgba(147, 197, 253, 0.45);
+  box-shadow: none;
   opacity: 1;
 }
 
@@ -1811,11 +1811,11 @@ onUnmounted(() => {
   gap: 12px;
   padding: 12px 18px;
   border-bottom: 1px solid var(--color-border);
-  background: rgba(10, 18, 36, 0.6);
+  background: var(--color-surface-1);
 }
 
 .portal-toolbar {
-  background: rgba(12, 24, 48, 0.92);
+  background: var(--color-surface-2);
 }
 
 .portal-toolbar-left,
@@ -1855,7 +1855,7 @@ onUnmounted(() => {
 
 .portal-facets {
   padding: 16px 18px;
-  background: rgba(10, 18, 36, 0.72);
+  background: var(--color-surface-1);
   border-right: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
@@ -1870,7 +1870,7 @@ onUnmounted(() => {
   font-weight: 600;
   color: var(--text-primary);
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(38, 63, 102, 0.6);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .facet-group {
@@ -1916,7 +1916,7 @@ onUnmounted(() => {
 
 .portal-catalog {
   padding: 18px 20px;
-  background: rgba(10, 16, 34, 0.48);
+  background: var(--color-surface-1);
 }
 
 .active-tags-strip {
@@ -1953,7 +1953,7 @@ onUnmounted(() => {
 }
 
 .product-card {
-  background: linear-gradient(180deg, rgba(17, 31, 58, 0.94), rgba(12, 24, 48, 0.96));
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
   border-radius: 10px;
   display: flex;
@@ -1965,8 +1965,8 @@ onUnmounted(() => {
 }
 
 .product-card:hover {
-  border-color: rgba(104, 159, 255, 0.65);
-  background: linear-gradient(180deg, rgba(23, 41, 75, 0.94), rgba(14, 28, 56, 0.98));
+  border-color: var(--color-secondary);
+  background: var(--color-surface-3);
 }
 
 .product-card-body {
@@ -2042,8 +2042,8 @@ onUnmounted(() => {
   gap: 8px;
   padding: 6px 10px;
   border-radius: 6px;
-  background: rgba(10, 18, 36, 0.65);
-  border: 1px solid rgba(38, 63, 102, 0.55);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
   font-size: 11.5px;
   color: var(--text-muted);
 }
@@ -2101,8 +2101,8 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
-  background: rgba(10, 18, 36, 0.55);
-  border-top: 1px solid rgba(38, 63, 102, 0.65);
+  background: var(--color-surface-1);
+  border-top: 1px solid var(--color-border);
 }
 
 .protocol-hint {
@@ -2268,7 +2268,7 @@ onUnmounted(() => {
   padding: 12px 14px;
   margin-bottom: 12px;
   border-radius: 8px;
-  background: rgba(10, 18, 36, 0.65);
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
@@ -2365,7 +2365,7 @@ onUnmounted(() => {
   padding: 8px 12px;
   margin-bottom: 12px;
   border-radius: 8px;
-  background: rgba(10, 18, 36, 0.72);
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
   font-size: 12px;
 }
@@ -2385,7 +2385,7 @@ onUnmounted(() => {
   border: 1px solid var(--color-border);
   border-radius: 8px;
   overflow: hidden;
-  background: #071021;
+  background: var(--color-surface-0);
 }
 
 .code-panel-bar {
@@ -2393,14 +2393,14 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 6px 12px;
-  background: rgba(17, 31, 58, 0.85);
+  background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border);
   font-size: 11.5px;
   color: var(--text-muted);
 }
 
 .code-box {
-  background: #071021;
+  background: var(--color-surface-0);
   color: #cfe0ff;
   border: none;
   padding: 12px 14px;

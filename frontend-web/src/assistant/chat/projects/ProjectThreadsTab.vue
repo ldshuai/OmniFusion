@@ -4,7 +4,7 @@
     <div v-else-if="!conversations.length" class="empty-ledger">
       <MessageOutlined class="empty-ico" />
       <p>该项目下暂无会话</p>
-      <small>在上方输入框直接提问，或从左侧历史会话菜单将已有会话移入本项目</small>
+      <small>点击右上角「新建对话」开始项目会话，或从左侧历史会话菜单将已有会话移入本项目</small>
     </div>
     <div v-else class="ledger">
       <div
@@ -97,7 +97,7 @@ function formatDate(raw?: string) {
   text-align: center;
   border: 1px dashed var(--color-border);
   border-radius: 12px;
-  background: rgba(12, 24, 48, 0.55);
+  background: var(--color-surface-2);
 }
 .empty-ico {
   font-size: 24px;

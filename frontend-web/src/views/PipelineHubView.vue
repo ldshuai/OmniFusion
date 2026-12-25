@@ -847,7 +847,7 @@ onUnmounted(() => {
 
 <style scoped>
 .hub-workspace {
-  min-height: calc(100vh - var(--header-height, 60px) - 52px);
+  min-height: calc(100vh - var(--header-height, 56px) - 52px);
 }
 
 /* 顶部三模式页签条 */
@@ -855,8 +855,8 @@ onUnmounted(() => {
   display: flex;
   align-items: stretch;
   gap: 2px;
-  padding: 0 20px;
-  background: rgba(10, 18, 36, 0.88);
+  padding: 0 24px;
+  background: var(--color-surface-1);
   border-bottom: 1px solid var(--color-border);
   overflow-x: auto;
 }
@@ -871,21 +871,21 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 13.5px;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.16s ease, background 0.16s ease;
+  transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .mode-tab-btn:hover {
   color: var(--text-primary);
-  background: rgba(104, 159, 255, 0.06);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .mode-tab-btn.active {
-  color: #ffffff;
-  font-weight: 600;
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .mode-tab-btn.active::after {
@@ -894,17 +894,17 @@ onUnmounted(() => {
   left: 10px;
   right: 10px;
   bottom: 0;
-  height: 2.5px;
-  border-radius: 999px;
-  background: var(--gradient-primary);
+  height: 2px;
+  border-radius: 2px;
+  background: var(--color-primary);
 }
 
 .mode-tab-btn.tone-emerald.active::after {
-  background: linear-gradient(90deg, #34d399, #10b981);
+  background: var(--color-success);
 }
 
 .mode-tab-btn.tone-amber.active::after {
-  background: linear-gradient(90deg, #fbbf24, #f59e0b);
+  background: var(--color-warning);
 }
 
 .mode-tab-icon {
@@ -912,20 +912,21 @@ onUnmounted(() => {
 }
 
 .mode-tab-count {
+  font-family: var(--font-mono);
   font-size: 11px;
   padding: 0 6px;
   height: 18px;
   line-height: 18px;
-  border-radius: 999px;
-  background: rgba(17, 31, 58, 0.9);
-  border: 1px solid rgba(38, 63, 102, 0.7);
+  border-radius: 4px;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
   color: var(--text-muted);
 }
 
 .mode-tab-btn.active .mode-tab-count {
-  background: rgba(22, 93, 255, 0.24);
-  border-color: rgba(104, 159, 255, 0.4);
-  color: #dbeafe;
+  background: var(--color-surface-3);
+  border-color: var(--color-border-strong);
+  color: var(--text-primary);
 }
 
 .toolbar-hint {
@@ -936,7 +937,7 @@ onUnmounted(() => {
 }
 
 .toolbar-hint-text {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-muted);
 }
 
@@ -952,14 +953,14 @@ onUnmounted(() => {
 }
 
 .hub-empty-actions {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 /* 任务行样式 */
 .task-name-cell {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -972,7 +973,7 @@ onUnmounted(() => {
   background: transparent;
   padding: 0;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
   cursor: pointer;
   text-align: left;
@@ -981,16 +982,16 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   display: block;
-  transition: color 0.14s ease;
+  transition: color 150ms var(--ease-out);
 }
 
 .task-name-trigger:hover {
-  color: #93c5fd;
+  color: var(--color-secondary);
 }
 
 .task-name-desc {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1012,6 +1013,7 @@ onUnmounted(() => {
 }
 
 .metrics-inline {
+  font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-muted);
 }
@@ -1025,8 +1027,8 @@ onUnmounted(() => {
 }
 
 .sched-expr-chip {
-  font-size: 11px;
-  padding: 1px 6px;
+  font-size: 11.5px;
+  padding: 2px 6px;
 }
 
 .time-cell {
@@ -1042,14 +1044,14 @@ onUnmounted(() => {
 }
 
 .dot.pulse {
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.25);
+  box-shadow: 0 0 0 2px rgba(76, 195, 138, 0.28);
 }
 
 /* 新建任务弹窗 */
 .hub-modal-title {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
   color: var(--text-primary);
@@ -1063,43 +1065,40 @@ onUnmounted(() => {
 .create-mode-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 .create-mode-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 13px 12px;
+  padding: 14px 12px;
   border-radius: 10px;
   border: 1px solid var(--color-border);
-  background: rgba(12, 24, 48, 0.78);
+  background: var(--color-surface-1);
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
 }
 
 .create-mode-card:hover {
   border-color: var(--color-border-strong);
-  background: rgba(20, 38, 70, 0.85);
+  background: var(--color-surface-3);
 }
 
 .create-mode-card.active {
-  border-color: var(--color-secondary);
-  background: rgba(22, 93, 255, 0.16);
-  box-shadow: 0 0 0 1px rgba(104, 159, 255, 0.45);
+  border-color: var(--color-primary);
+  background: rgba(22, 93, 255, 0.12);
 }
 
 .create-mode-card.tone-emerald.active {
-  border-color: #34d399;
-  background: rgba(52, 211, 153, 0.12);
-  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35);
+  border-color: var(--color-success);
+  background: rgba(76, 195, 138, 0.1);
 }
 
 .create-mode-card.tone-amber.active {
-  border-color: #fbbf24;
-  background: rgba(251, 191, 36, 0.11);
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35);
+  border-color: var(--color-warning);
+  background: rgba(229, 160, 13, 0.1);
 }
 
 .mode-card-top {
@@ -1116,7 +1115,7 @@ onUnmounted(() => {
 }
 
 .mode-card-desc {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-muted);
   line-height: 1.55;
 }
@@ -1129,8 +1128,8 @@ onUnmounted(() => {
   gap: 12px;
   padding: 10px 14px;
   margin-bottom: 12px;
-  border-radius: 9px;
-  background: rgba(10, 18, 36, 0.72);
+  border-radius: 8px;
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
 }
 
@@ -1142,8 +1141,6 @@ onUnmounted(() => {
 .history-summary strong {
   color: var(--text-primary);
 }
-
-
 
 @media (max-width: 720px) {
   .create-mode-grid {

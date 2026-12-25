@@ -610,7 +610,7 @@
   {
     "id": "M031",
     "name": "datasource_stats",
-    "description": "获取字段统计。只读，按授权范围提取摘要。",
+    "description": "获取表与字段统计及按列值分布（支持 columns 单列 Top-N 频次与 groupBy 多列联合分组计数）。只读，按授权范围提取摘要。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -621,6 +621,30 @@
         "tableName": {
           "type": "string",
           "minLength": 1
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 10,
+          "description": "可选：按指定列分别统计值分布（Top-N 频次、占比、空值与去重数）；留空则返回全表基础字段统计"
+        },
+        "groupBy": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 3,
+          "description": "可选：按 1~3 个列联合分组计数（GROUP BY），按频次降序返回 Top-N 组合分布"
+        },
+        "topN": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "可选：每个分布或分组最多返回的桶数（默认 20，最大 100）"
         }
       },
       "required": [
@@ -1063,13 +1087,33 @@
   {
     "id": "M038",
     "name": "file_preview",
-    "description": "获取文件预览。只读，按授权范围提取摘要。",
+    "description": "按渐进式披露获取文件预览：默认 mode='meta' 仅返回元信息与支持的查看模式；文本文件可按需传 mode='head' 或 mode='range'（配合 offset/maxChars）分页读取；二进制文件仅返回元信息，不输出乱码。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
           "type": "integer",
           "minimum": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "meta",
+            "head",
+            "range"
+          ],
+          "description": "预览层级：meta（默认，仅元信息）、head（文本开头片段）、range（文本按字节偏移分页读取）"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "mode='range' 时的起始字节偏移量，默认 0"
+        },
+        "maxChars": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 8000,
+          "description": "文本模式下单次最多返回字符数，默认 2000，上限 8000"
         }
       },
       "required": [
@@ -1188,10 +1232,26 @@
   {
     "id": "M040",
     "name": "etl_list_operators",
-    "description": "列出整编算子。只读，按授权范围提取摘要。",
+    "description": "列出离线 ETL 算子摘要。支持按 category、keyword、engine 过滤以减少上下文体积。",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "description": "按分类编码或中文名过滤，如 IO / SPATIAL / CLEAN"
+        },
+        "keyword": {
+          "type": "string",
+          "minLength": 1,
+          "description": "按算子 key 或名称关键字过滤"
+        },
+        "engine": {
+          "type": "string",
+          "minLength": 1,
+          "description": "按支持引擎过滤：LOCAL 或 FLINK"
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -1309,6 +1369,10 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "compact": {
+          "type": "boolean",
+          "description": "建议设为 true。返回实例、各节点状态与行数、错误、最后有预览数据节点的至多两行样例。省略时保留完整回执。"
+        },
         "dagRef": {
           "type": "string",
           "minLength": 1
@@ -1372,10 +1436,22 @@
   {
     "id": "M043",
     "name": "etl_list_pipelines",
-    "description": "列出整编流程。只读，按授权范围提取摘要。",
+    "description": "列出离线 ETL 流程摘要（仅返回核心字段与截断描述）。支持 keyword 与 limit 过滤。",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "keyword": {
+          "type": "string",
+          "minLength": 1,
+          "description": "按流程名称或描述关键字过滤"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "最多返回条数，默认 20"
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
@@ -1568,7 +1644,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "expectedVersion": {"type":"string","minLength":1,"description":"使用 etl_get_pipeline 返回的 expectedVersion"},
+        "expectedVersion": {
+          "type": "string",
+          "minLength": 1,
+          "description": "使用 etl_get_pipeline 返回的 expectedVersion"
+        },
         "id": {
           "type": "integer",
           "minimum": 1
@@ -1708,13 +1788,23 @@
   {
     "id": "M048",
     "name": "etl_run_pipeline",
-    "description": "执行整编流程。产生执行记录，按实际回执核实。",
+    "description": "运行离线 ETL 流程。异步 Flink 作业默认进行事件驱动短等待（waitSeconds 默认 25 秒，窗口内结束直接返回终态与根因；传 0 立即返回）。",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "compact": {
+          "type": "boolean",
+          "description": "建议设为 true。返回实例、各节点状态与行数、错误、最后有预览数据节点的至多两行样例。省略时保留完整回执。"
+        },
         "id": {
           "type": "integer",
           "minimum": 1
+        },
+        "waitSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60,
+          "description": "异步提交后事件等待秒数，默认 25，传 0 立即异步返回"
         }
       },
       "required": [
@@ -6437,18 +6527,21 @@
   {
     "id": "M124",
     "name": "ops_node_logs",
-    "description": "获取节点日志摘要。只读，按授权范围提取摘要。",
+    "description": "获取任务实例下各节点的日志与错误详情摘要。请传入任务实例 ID（instanceId，非节点日志行 ID）。只读，按授权范围提取摘要。",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "instanceId": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "任务运行实例 ID（来自 ops_list_instances 或 ops_diagnose 的 instanceId）"
+        },
         "id": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "兼容别名，同 instanceId"
         }
       },
-      "required": [
-        "id"
-      ],
       "additionalProperties": false
     },
     "outputSchema": {
@@ -6499,13 +6592,19 @@
   {
     "id": "M125",
     "name": "ops_rerun",
-    "description": "重跑指定实例。产生执行记录，按实际回执核实。",
+    "description": "重跑失败或历史任务实例。ETL 异步作业默认进行事件驱动短等待（waitSeconds 默认 25 秒，窗口内结束直接返回终态与根因）。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
           "type": "integer",
           "minimum": 1
+        },
+        "waitSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60,
+          "description": "异步重跑后事件等待秒数，默认 25，传 0 立即异步返回"
         }
       },
       "required": [
@@ -10685,6 +10784,10 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "compact": {
+          "type": "boolean",
+          "description": "提取数据时设 true，仅返回首尾各两行和 outputCount。探查 headers 时省略。"
+        },
         "payloadRef": {
           "type": "string",
           "minLength": 1
@@ -11730,7 +11833,7 @@
   {
     "id": "M207",
     "name": "etl_apply_patch",
-    "description": "在副本上变更节点和边。生成可复查的临时引用。",
+    "description": "对离线 ETL 草稿应用结构化补丁并返回轻量回执（默认不回显完整 dag；如需回显传 includeDag=true）。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -11744,6 +11847,10 @@
             "type": "object"
           },
           "maxItems": 200
+        },
+        "includeDag": {
+          "type": "boolean",
+          "description": "是否回显完整 dag JSON，默认 false"
         }
       },
       "required": [
@@ -11800,7 +11907,7 @@
   {
     "id": "M208",
     "name": "etl_new_dag",
-    "description": "构建空画布或导入节点列表。生成可复查的临时引用。",
+    "description": "创建离线 ETL 草稿并返回轻量回执（dagRef/revision/nodeIds，默认不回显完整 dag；如需回显传 includeDag=true）。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -11817,6 +11924,10 @@
             "type": "object"
           },
           "maxItems": 200
+        },
+        "includeDag": {
+          "type": "boolean",
+          "description": "是否回显完整 dag JSON，默认 false"
         }
       },
       "required": [],
@@ -12546,6 +12657,675 @@
         "PlanService.cancel"
       ],
       "acceptance": "停止后续步骤成功，核对原页刷新后的状态。同号重放仅一笔写入"
+    }
+  },
+  {
+    "id": "M198",
+    "name": "ops_wait_instance",
+    "description": "事件驱动等待任务实例到达终态（零高频轮询）。窗口内结束直接返回终态、行数与失败节点详情；超时仍在运行时返回当前进度，后续终态自动对账并推送站内通知。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instanceId": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "任务运行实例 ID"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "兼容别名，同 instanceId"
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "description": "最长事件等待秒数，默认 30，上限 60"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "accepted",
+            "stale",
+            "denied",
+            "invalid",
+            "unknown",
+            "failed"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        },
+        "operationId": {
+          "type": "string"
+        }
+      }
+    },
+    "meta": {
+      "stage": 12,
+      "kind": "read",
+      "permission": "governance.ops_wait_instance",
+      "skill": "omni-ops",
+      "page": "views/PipelineHubView.vue",
+      "binding": [
+        "TaskInstanceEventBus.awaitTerminal",
+        "TaskReadService.getInstance"
+      ],
+      "acceptance": "事件驱动等待实例终态，零高频轮询"
+    }
+  },
+  {
+    "id": "M219",
+    "name": "sandbox_stage_inputs",
+    "description": "按平台文件、目录或授权 PostGIS 数据源 ID 准备 GIS 输入。写回必须同时声明 writeDatasourceIds。仅返回资源元数据，不接受连接串、根目录或外部线程 ID。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fileIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2000,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "folderPaths": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "recursive": {
+          "type": "boolean",
+          "default": true
+        },
+        "ttlSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 3600,
+          "default": 900
+        },
+        "datasourceIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "已登记的 PostgreSQL/PostGIS 数据源 ID"
+        },
+        "writeDatasourceIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "经确认的写入目标，须为 datasourceIds 的子集；省略表示只读探查"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "fileIds"
+          ]
+        },
+        {
+          "required": [
+            "folderPaths"
+          ]
+        },
+        {
+          "required": [
+            "datasourceIds"
+          ]
+        }
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "accepted",
+            "stale",
+            "denied",
+            "invalid",
+            "unknown",
+            "failed"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        },
+        "operationId": {
+          "type": "string"
+        }
+      }
+    },
+    "meta": {
+      "stage": 3,
+      "kind": "gis",
+      "permission": "governance.gis.execute",
+      "binding": [
+        "SandboxStagingTools"
+      ]
+    }
+  },
+  {
+    "id": "M220",
+    "name": "sandbox_execute",
+    "description": "提交一次 GIS Bash 脚本。输入在 inputs，输出写 results，必须生成 results/report.json 并含 validationPassed=true。pending_resume 时结束本轮，不轮询、不重算。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 36
+        },
+        "script": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 90000
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 900
+        }
+      },
+      "required": [
+        "jobId",
+        "script"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "accepted",
+            "stale",
+            "denied",
+            "invalid",
+            "unknown",
+            "failed"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        },
+        "operationId": {
+          "type": "string"
+        }
+      }
+    },
+    "meta": {
+      "stage": 3,
+      "kind": "gis",
+      "permission": "governance.gis.execute",
+      "binding": [
+        "SandboxStagingTools"
+      ]
+    }
+  },
+  {
+    "id": "M221",
+    "name": "sandbox_job_status",
+    "description": "按需查询当前会话的 GIS 任务状态和可发布清单，禁止循环轮询。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 36
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "accepted",
+            "stale",
+            "denied",
+            "invalid",
+            "unknown",
+            "failed"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        },
+        "operationId": {
+          "type": "string"
+        }
+      }
+    },
+    "meta": {
+      "stage": 3,
+      "kind": "gis",
+      "permission": "governance.gis.execute",
+      "binding": [
+        "SandboxStagingTools"
+      ]
+    }
+  },
+  {
+    "id": "M222",
+    "name": "sandbox_publish_outputs",
+    "description": "发布已成功任务的指定相对路径及报告，返回平台成果引用。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 36
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "jobId",
+        "paths"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "accepted",
+            "stale",
+            "denied",
+            "invalid",
+            "unknown",
+            "failed"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        },
+        "operationId": {
+          "type": "string"
+        }
+      }
+    },
+    "meta": {
+      "stage": 3,
+      "kind": "gis",
+      "permission": "governance.gis.execute",
+      "binding": [
+        "SandboxStagingTools"
+      ]
+    }
+  },
+  {
+    "id": "sql-01",
+    "name": "sql_list_datasources",
+    "description": "列出当前数据源管理中已登记的数据源及其只读 SQL 分析支持状态（标注平台主库与方言，不返回密码或连接凭据）。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        }
+      }
+    },
+    "meta": {
+      "stage": 1,
+      "kind": "read",
+      "skill": "omni-sql-analyst",
+      "permission": "governance.sql.read",
+      "binding": [
+        "SqlAnalysisTools"
+      ]
+    }
+  },
+  {
+    "id": "sql-02",
+    "name": "sql_describe_schema",
+    "description": "批量获取指定数据源（缺省为平台主库 PostGIS）的表结构、字段类型、注释、主键、近似行数及空间几何列 SRID 元数据。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "datasourceId": {
+          "type": "integer",
+          "description": "数据源 ID，不传时默认使用平台主库（PostGIS）"
+        },
+        "schema": {
+          "type": "string",
+          "description": "Schema 名称，默认 public"
+        },
+        "tablePattern": {
+          "type": "string",
+          "description": "表名模糊匹配模式（ILIKE）"
+        },
+        "tableNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "精确指定的表名列表"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "最多返回的表数量，默认 30"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        }
+      }
+    },
+    "meta": {
+      "stage": 1,
+      "kind": "read",
+      "skill": "omni-sql-analyst",
+      "permission": "governance.sql.read",
+      "binding": [
+        "SqlAnalysisTools"
+      ]
+    }
+  },
+  {
+    "id": "sql-03",
+    "name": "sql_query_readonly",
+    "description": "在只读事务、超时保护与敏感列脱敏护栏下执行单条只读 SQL（SELECT / WITH / EXPLAIN）并返回有界 JSON 结果集。优先下推过滤与聚合。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "sql"
+      ],
+      "properties": {
+        "datasourceId": {
+          "type": "integer",
+          "description": "数据源 ID，不传时默认使用平台主库（PostGIS）"
+        },
+        "sql": {
+          "type": "string",
+          "description": "单条只读 SELECT / WITH / EXPLAIN 语句"
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "单次最多返回行数，默认 200，上限 1000"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        }
+      }
+    },
+    "meta": {
+      "stage": 1,
+      "kind": "read",
+      "skill": "omni-sql-analyst",
+      "permission": "governance.sql.read",
+      "binding": [
+        "SqlAnalysisTools"
+      ]
+    }
+  },
+  {
+    "id": "sql-04",
+    "name": "sql_export_to_workspace",
+    "description": "在只读事务与脱敏护栏下将较大结果集（上限 50,000 行 / 50 MiB）流式导出为 CSV 或 Parquet 文件写入当前线程沙箱工作区（/mnt/user-data/workspace/sql_exports/），并返回路径与前 5 行预览供 Pandas/可视化读取。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "sql"
+      ],
+      "properties": {
+        "datasourceId": {
+          "type": "integer",
+          "description": "数据源 ID，不传时默认使用平台主库（PostGIS）"
+        },
+        "sql": {
+          "type": "string",
+          "description": "单条只读 SELECT / WITH 语句"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "csv",
+            "parquet"
+          ],
+          "description": "导出格式，默认 csv"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "可选导出文件名（不含目录，自动补扩展名）"
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50000,
+          "description": "最大导出行数，默认 50000"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        }
+      }
+    },
+    "meta": {
+      "stage": 3,
+      "kind": "read",
+      "skill": "omni-sql-analyst",
+      "permission": "governance.sql.read",
+      "binding": [
+        "SqlAnalysisTools"
+      ]
+    }
+  },
+  {
+    "id": "sql-05",
+    "name": "sql_publish_outputs",
+    "description": "将沙箱 /mnt/user-data/outputs/ 中生成的图表 PNG、CSV/Excel 或分析报告持久化上传至 MinIO，并绑定为当前会话消息的永久附件供用户预览与下载。",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "paths"
+      ],
+      "properties": {
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "string"
+          },
+          "description": "待发布的成果路径列表（相对于 /mnt/user-data/outputs/）"
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "type": "object"
+        },
+        "error": {
+          "type": "object"
+        }
+      }
+    },
+    "meta": {
+      "stage": 3,
+      "kind": "read",
+      "skill": "omni-sql-analyst",
+      "permission": "governance.sql.read",
+      "binding": [
+        "SqlAnalysisTools"
+      ]
     }
   }
 ]

@@ -115,6 +115,8 @@ export async function moveConversationToProject(
 
 export async function getMessages(conversationId: string, before?: number, limit = 100): Promise<{
   items: MessageItem[]
+  jobs?: GisJob[]
+  jobCursor?: number
   lastSeq: number
   activeRun: { runId: string; state: string; lastSeq: number } | null
 }> {
@@ -132,8 +134,59 @@ export async function deleteConversation(conversationId: string): Promise<void> 
   await http.delete(`/ai/v2/conversations/${conversationId}`)
 }
 
+export interface ContextUsageBreakdown {
+  totalTokens: number
+  percentage: number | null
+  remainingTokens: number | null
+  systemPromptTokens: number
+  builtinToolsTokens: number
+  mcpToolsTokens: number
+  skillBodyTokens: number
+  memoryTokens: number
+  taskStateTokens: number
+  otherInjectionTokens: number
+  conversationTokens: number
+  toolResultTokens: number
+  modelName: string | null
+  contextWindow: number | null
+  capturedAt: string | null
+}
+
 export async function exportConversation(conversationId: string, format: 'md' | 'json' = 'md'): Promise<any> {
   return await http.get(`/ai/v2/conversations/${conversationId}/export`, { params: { format } })
+}
+
+export async function getConversationContextUsage(conversationId: string): Promise<ContextUsageBreakdown | null> {
+  const res: any = await http.get(`/ai/v2/conversations/${conversationId}/context-usage`)
+  const bd = res?.context_usage?.breakdown
+  if (!bd || typeof bd !== 'object') return null
+  return {
+    totalTokens: Number(bd.total_tokens ?? 0),
+    percentage: typeof bd.percentage === 'number' ? bd.percentage : null,
+    remainingTokens: typeof bd.remaining_tokens === 'number' ? bd.remaining_tokens : null,
+    systemPromptTokens: Number(bd.system_prompt_tokens ?? 0),
+    builtinToolsTokens: Number(bd.builtin_tools_tokens ?? 0),
+    mcpToolsTokens: Number(bd.mcp_tools_tokens ?? 0),
+    skillBodyTokens: Number(bd.skill_body_tokens ?? 0),
+    memoryTokens: Number(bd.memory_tokens ?? 0),
+    taskStateTokens: Number(bd.task_state_tokens ?? 0),
+    otherInjectionTokens: Number(bd.other_injection_tokens ?? 0),
+    conversationTokens: Number(bd.conversation_tokens ?? 0),
+    toolResultTokens: Number(bd.tool_result_tokens ?? 0),
+    modelName: bd.model_name ?? null,
+    contextWindow: typeof bd.context_window === 'number' ? bd.context_window : null,
+    capturedAt: bd.captured_at ?? null,
+  }
+}
+
+export type ResourceRefKind = 'datasource' | 'table' | 'etl_pipeline' | 'quality_plan'
+
+export interface ResourceRef {
+  kind: ResourceRefKind
+  id: string
+  label: string
+  parentId?: string
+  stale?: boolean
 }
 
 export async function startRun(conversationId: string, payload: {
@@ -142,6 +195,7 @@ export async function startRun(conversationId: string, payload: {
   text: string
   page?: Record<string, any>
   fileRefs?: string[]
+  resourceRefs?: ResourceRef[]
   modelId?: string
 }): Promise<{ runId: string; eventsUrl: string; reused: boolean }> {
   return (await http.post(`/ai/v2/conversations/${conversationId}/runs`, payload)) as any
@@ -251,4 +305,40 @@ export async function streamSse(
     }
   }
   if (!options.signal?.aborted && url.includes('/runs/')) throw new Error('SSE_EOF')
+}
+
+export interface GisJob {
+  published?: boolean
+  jobId: string
+  execution_state: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown'
+  delivery_state: 'waiting' | 'inline' | 'pending_resume' | 'resuming' | 'delivered' | 'suppressed'
+  progress?: number
+  stage?: string
+  error?: string
+  resumeRunId?: string
+  messageId?: string
+}
+
+export interface GisArtifact {
+  kind: 'gis' | 'sql'
+  artifactId: string
+  jobId?: string
+  name: string
+  sizeBytes: number
+  mimeType: string
+}
+
+export async function fetchGisArtifact(conversation: string, artifact: GisArtifact) {
+  const response = await fetch(
+    `/api/ai/v2/conversations/${encodeURIComponent(conversation)}/artifacts/${encodeURIComponent(artifact.artifactId)}/download`,
+    { headers: authHeaders(), cache: 'no-store' },
+  )
+  const actualMime = response.headers.get('Content-Type')?.split(';')[0]?.trim()
+  const expectedMime = artifact.mimeType?.split(';')[0]?.trim()
+  const disposition = response.headers.get('Content-Disposition') || ''
+  if (!response.ok || actualMime !== expectedMime ||
+      (!disposition.startsWith('attachment') && !disposition.startsWith('inline'))) throw new Error('成果暂不可用')
+  const blob = await response.blob()
+  if (blob.size !== artifact.sizeBytes) throw new Error('下载不完整')
+  return blob
 }

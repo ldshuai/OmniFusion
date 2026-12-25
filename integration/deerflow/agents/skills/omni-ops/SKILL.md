@@ -13,4 +13,6 @@ description: 失败汇总、实例对比、运维诊断和消息时使用。
 
 按需搜索下列逻辑名称。只调用当前安装实际返回且获准的工具，名称以发现结果为准。不可用时说明缺口。
 
-message_list、message_mark_read、message_mark_all_read、ops_list_instances、ops_node_logs、ops_rerun、ops_failure_summary、ops_diagnose
+message_list、message_mark_read、message_mark_all_read、ops_list_instances、ops_wait_instance、ops_node_logs、ops_rerun、ops_failure_summary、ops_diagnose
+
+等待异步任务完成时优先使用 `ops_wait_instance(instanceId, timeoutSeconds=30)`（事件驱动单次等待），禁止连续高频轮询 `ops_list_instances`；若超时仍在运行，结束本轮并告知用户等待站内完成通知即可。

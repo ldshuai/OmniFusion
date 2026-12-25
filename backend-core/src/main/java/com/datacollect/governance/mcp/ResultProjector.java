@@ -15,12 +15,20 @@ import java.util.*;
 public class ResultProjector {
 
     private static final int MAX_LIST_ITEMS = 100;
+    private static final int MAX_SQL_ROWS = 1000;
     private static final int MAX_STRING_LEN = 2000;
     private static final int MAX_INLINE_BASE64_LEN = 90000;
     private static final int MAX_PREVIEW_TEXT_LEN = 16384;
+    private static final java.util.regex.Pattern MICROSECOND_TS =
+            java.util.regex.Pattern.compile("^(\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2})\\.\\d+((?:[+-]\\d{2}(?::?\\d{2})?|Z)?)$");
+    private static final Set<String> PRESERVE_EMPTY_KEYS = Set.of(
+            "items", "logs", "tables", "nodes", "edges", "columns", "categories",
+            "errors", "error", "data", "result", "sourcePort", "targetPort",
+            "rows", "redactedColumns", "notices"
+    );
     private static final Set<String> SENSITIVE_KEYS = Set.of(
             "password", "passwd", "pwd", "secret", "appsecret", "token",
-            "accesstoken", "refreshtoken", "apikey", "privatekey", "credential", "sm4key"
+            "accesstoken", "refreshtoken", "apikey", "privatekey", "credential", "sm4key", "gdaldsn", "psycopgdsn", "sqlalchemyurl"
     );
 
     private final ObjectMapper objectMapper;
@@ -73,16 +81,25 @@ public class ResultProjector {
     }
 
     private Object sanitize(Object raw, int depth) {
-        if (raw == null) return Map.of();
+        if (raw == null) return depth == 0 ? Map.of() : null;
         if (depth > 10) return "[truncated]";
         if (raw instanceof String s) {
+            var m = MICROSECOND_TS.matcher(s);
+            if (m.matches()) {
+                return m.group(1) + m.group(2);
+            }
             return s.length() > MAX_STRING_LEN ? s.substring(0, MAX_STRING_LEN) + "...(truncated)" : s;
         }
         if (raw instanceof Number || raw instanceof Boolean) {
             return raw;
         }
         if (raw instanceof Enum<?> || raw instanceof UUID || raw instanceof Temporal || raw instanceof Date) {
-            return String.valueOf(raw);
+            String str = String.valueOf(raw);
+            var m = MICROSECOND_TS.matcher(str);
+            return m.matches() ? m.group(1) + m.group(2) : str;
+        }
+        if ("org.postgresql.util.PGobject".equals(raw.getClass().getName())) {
+            return sanitizePgObject(raw, depth);
         }
         if (raw instanceof Map<?, ?> map) {
             Map<String, Object> out = new LinkedHashMap<>();
@@ -96,28 +113,20 @@ public class ResultProjector {
                     out.put(k, b64.length() > MAX_INLINE_BASE64_LEN ? b64.substring(0, MAX_INLINE_BASE64_LEN) : b64);
                 } else if ("previewText".equals(k) && e.getValue() instanceof String txt) {
                     out.put(k, txt.length() > MAX_PREVIEW_TEXT_LEN ? txt.substring(0, MAX_PREVIEW_TEXT_LEN) + "...(truncated)" : txt);
+                } else if ("rows".equals(k) && e.getValue() instanceof Collection<?> rowCol) {
+                    out.put(k, sanitizeCollection(rowCol, depth + 1, MAX_SQL_ROWS));
                 } else {
-                    out.put(k, sanitize(e.getValue(), depth + 1));
+                    Object sanitized = sanitize(e.getValue(), depth + 1);
+                    if (depth >= 1 && !PRESERVE_EMPTY_KEYS.contains(k) && isIgnorableEmpty(sanitized)) {
+                        continue;
+                    }
+                    out.put(k, sanitized);
                 }
             }
             return out;
         }
         if (raw instanceof Collection<?> col) {
-            List<Object> out = new ArrayList<>();
-            int idx = 0;
-            for (Object item : col) {
-                if (idx >= MAX_LIST_ITEMS) break;
-                out.add(sanitize(item, depth + 1));
-                idx++;
-            }
-            if (col.size() > MAX_LIST_ITEMS) {
-                Map<String, Object> wrapped = new LinkedHashMap<>();
-                wrapped.put("items", out);
-                wrapped.put("totalCount", col.size());
-                wrapped.put("truncated", true);
-                return wrapped;
-            }
-            return out;
+            return sanitizeCollection(col, depth, MAX_LIST_ITEMS);
         }
         if (raw.getClass().isArray()) {
             int len = java.lang.reflect.Array.getLength(raw);
@@ -136,5 +145,49 @@ public class ResultProjector {
         } catch (IllegalArgumentException ignored) {
         }
         return String.valueOf(raw);
+    }
+
+    private Object sanitizePgObject(Object pgObj, int depth) {
+        try {
+            Object valObj = pgObj.getClass().getMethod("getValue").invoke(pgObj);
+            if (valObj == null) return null;
+            String val = String.valueOf(valObj).trim();
+            if (val.isEmpty()) return null;
+            Object typeObj = pgObj.getClass().getMethod("getType").invoke(pgObj);
+            String type = typeObj == null ? "" : String.valueOf(typeObj).toLowerCase(Locale.ROOT);
+            if ("json".equals(type) || "jsonb".equals(type)) {
+                try {
+                    Object parsed = objectMapper.readValue(val, Object.class);
+                    return sanitize(parsed, depth + 1);
+                } catch (Exception ignored) {
+                }
+            }
+            return sanitize(val, depth + 1);
+        } catch (Exception ignored) {
+            return String.valueOf(pgObj);
+        }
+    }
+
+    private Object sanitizeCollection(Collection<?> col, int depth, int maxItems) {
+        List<Object> out = new ArrayList<>();
+        int idx = 0;
+        for (Object item : col) {
+            if (idx >= maxItems) break;
+            out.add(sanitize(item, depth + 1));
+            idx++;
+        }
+        if (col.size() > maxItems) {
+            Map<String, Object> wrapped = new LinkedHashMap<>();
+            wrapped.put("items", out);
+            wrapped.put("totalCount", col.size());
+            wrapped.put("truncated", true);
+            return wrapped;
+        }
+        return out;
+    }
+
+    private static boolean isIgnorableEmpty(Object val) {
+        if (val instanceof Map<?, ?> m && m.isEmpty()) return true;
+        return val instanceof String s && s.isEmpty();
     }
 }

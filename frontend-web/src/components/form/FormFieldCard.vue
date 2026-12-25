@@ -329,9 +329,9 @@ const onDrop = (e: DragEvent) => {
   gap: 10px;
   padding: 13px 14px 11px 16px;
   border-radius: 10px;
-  background: linear-gradient(180deg, rgba(17, 31, 58, 0.96), rgba(12, 24, 48, 0.98));
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
-  box-shadow: 0 6px 18px rgba(2, 6, 18, 0.34);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
   cursor: pointer;
   user-select: none;
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease, opacity 0.16s ease;
@@ -343,17 +343,17 @@ const onDrop = (e: DragEvent) => {
 
 .ff-card:hover {
   border-color: var(--color-border-strong);
-  background: linear-gradient(180deg, rgba(23, 41, 75, 0.96), rgba(15, 30, 58, 0.98));
-  box-shadow: 0 10px 26px rgba(2, 6, 18, 0.44);
+  background: var(--color-surface-3);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44);
 }
 
 .ff-card.selected {
   border-color: var(--color-secondary);
-  background: linear-gradient(180deg, rgba(23, 45, 86, 0.98), rgba(14, 30, 60, 0.99));
+  background: var(--color-surface-3);
   box-shadow:
-    0 0 0 1px rgba(104, 159, 255, 0.62),
+    0 0 0 1px var(--color-secondary),
     0 0 0 4px rgba(22, 93, 255, 0.18),
-    0 14px 32px rgba(2, 6, 18, 0.52);
+    0 14px 32px rgba(0, 0, 0, 0.52);
 }
 
 .ff-card.is-dragging {
@@ -370,8 +370,8 @@ const onDrop = (e: DragEvent) => {
   right: 8px;
   height: 3px;
   border-radius: 999px;
-  background: linear-gradient(90deg, #689fff, #38bdf8);
-  box-shadow: 0 0 12px rgba(104, 159, 255, 0.85);
+  background: var(--color-primary);
+  box-shadow: none;
   z-index: 10;
   pointer-events: none;
 }
@@ -392,7 +392,7 @@ const onDrop = (e: DragEvent) => {
   bottom: 10px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--widget-accent, #689fff);
+  background: var(--widget-accent, #6aa1ff);
   opacity: 0.72;
   transition: opacity 0.16s ease, box-shadow 0.16s ease;
 }
@@ -400,7 +400,7 @@ const onDrop = (e: DragEvent) => {
 .ff-card:hover .ff-accent-bar,
 .ff-card.selected .ff-accent-bar {
   opacity: 1;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--widget-accent, #689fff) 65%, transparent);
+  box-shadow: none;
 }
 
 /* 悬浮快捷操作胶囊 */
@@ -413,9 +413,9 @@ const onDrop = (e: DragEvent) => {
   gap: 2px;
   padding: 3px 5px;
   border-radius: 8px;
-  background: rgba(12, 24, 48, 0.98);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border-strong);
-  box-shadow: 0 8px 22px rgba(2, 6, 18, 0.56);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.56);
   backdrop-filter: blur(10px);
   opacity: 0;
   pointer-events: none;
@@ -448,7 +448,7 @@ const onDrop = (e: DragEvent) => {
 }
 
 .ff-act-btn:hover:not(:disabled) {
-  background: rgba(104, 159, 255, 0.16);
+  background: var(--color-border);
   color: #ffffff;
 }
 
@@ -513,7 +513,7 @@ const onDrop = (e: DragEvent) => {
 .ff-card.selected .ff-drag-handle {
   opacity: 1;
   color: var(--text-secondary);
-  background: rgba(104, 159, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .ff-drag-handle:active {
@@ -529,9 +529,9 @@ const onDrop = (e: DragEvent) => {
   justify-content: center;
   font-size: 12.5px;
   flex-shrink: 0;
-  color: var(--widget-accent, #689fff);
-  background: color-mix(in srgb, var(--widget-accent, #689fff) 16%, rgba(10, 16, 34, 0.85));
-  border: 1px solid color-mix(in srgb, var(--widget-accent, #689fff) 32%, transparent);
+  color: var(--widget-accent, #6aa1ff);
+  background: color-mix(in srgb, var(--widget-accent, #6aa1ff) 16%, var(--color-surface-1));
+  border: 1px solid color-mix(in srgb, var(--widget-accent, #6aa1ff) 32%, transparent);
 }
 
 .ff-label-wrap {
@@ -580,8 +580,8 @@ const onDrop = (e: DragEvent) => {
   padding: 1px 7px;
   border-radius: 5px;
   color: var(--widget-accent, #7fb0ff);
-  background: color-mix(in srgb, var(--widget-accent, #689fff) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--widget-accent, #689fff) 30%, transparent);
+  background: color-mix(in srgb, var(--widget-accent, #6aa1ff) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--widget-accent, #6aa1ff) 30%, transparent);
   white-space: nowrap;
 }
 
@@ -592,7 +592,7 @@ const onDrop = (e: DragEvent) => {
   border-radius: 4px;
   color: #93c5fd;
   background: rgba(22, 93, 255, 0.18);
-  border: 1px solid rgba(104, 159, 255, 0.32);
+  border: 1px solid var(--color-border-strong);
 }
 
 /* 拟真控件预览区 */
@@ -607,8 +607,8 @@ const onDrop = (e: DragEvent) => {
   height: 34px;
   padding: 0 10px;
   border-radius: 7px;
-  background: rgba(10, 16, 34, 0.78);
-  border: 1px solid rgba(38, 63, 102, 0.85);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -616,7 +616,7 @@ const onDrop = (e: DragEvent) => {
 }
 
 .ff-card.selected .mock-input {
-  border-color: rgba(104, 159, 255, 0.34);
+  border-color: var(--color-border-strong);
 }
 
 .mock-placeholder {
@@ -673,7 +673,7 @@ const onDrop = (e: DragEvent) => {
 .mock-chip.muted {
   color: var(--text-muted);
   background: rgba(142, 163, 194, 0.1);
-  border-color: rgba(104, 159, 255, 0.18);
+  border-color: var(--color-border);
 }
 
 .mock-checkbox-group {
@@ -684,8 +684,8 @@ const onDrop = (e: DragEvent) => {
   min-height: 34px;
   padding: 6px 10px;
   border-radius: 8px;
-  background: rgba(7, 16, 33, 0.45);
-  border: 1px solid rgba(104, 159, 255, 0.12);
+  background: var(--color-surface-0);
+  border: 1px solid var(--color-border);
 }
 
 .mock-checkbox-item {
@@ -701,7 +701,7 @@ const onDrop = (e: DragEvent) => {
   height: 13px;
   border-radius: 3px;
   border: 1.5px solid #4c6a96;
-  background: rgba(12, 24, 48, 0.8);
+  background: var(--color-surface-2);
   position: relative;
 }
 
@@ -742,8 +742,8 @@ const onDrop = (e: DragEvent) => {
 .mock-richtext {
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid rgba(104, 159, 255, 0.15);
-  background: rgba(7, 16, 33, 0.62);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-0);
 }
 
 .mock-rt-toolbar {
@@ -754,14 +754,14 @@ const onDrop = (e: DragEvent) => {
   font-size: 10.5px;
   font-weight: 600;
   color: #7890b5;
-  background: rgba(17, 31, 58, 0.65);
-  border-bottom: 1px solid rgba(104, 159, 255, 0.12);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .rt-sep {
   width: 1px;
   height: 10px;
-  background: rgba(104, 159, 255, 0.2);
+  background: var(--color-border-strong);
 }
 
 .mock-rt-body {
@@ -774,8 +774,8 @@ const onDrop = (e: DragEvent) => {
 .mock-subtable {
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid rgba(104, 159, 255, 0.15);
-  background: rgba(7, 16, 33, 0.62);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-0);
   font-size: 11px;
 }
 
@@ -783,8 +783,8 @@ const onDrop = (e: DragEvent) => {
   display: grid;
   grid-template-columns: 28px 1fr 1fr;
   padding: 5px 10px;
-  background: rgba(17, 31, 58, 0.72);
-  border-bottom: 1px solid rgba(104, 159, 255, 0.12);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border);
   color: #8ea3c2;
   font-weight: 600;
 }
@@ -802,7 +802,7 @@ const onDrop = (e: DragEvent) => {
   height: 7px;
   width: 72%;
   border-radius: 999px;
-  background: rgba(104, 159, 255, 0.16);
+  background: var(--color-border);
 }
 
 .mock-skeleton-bar.short {
@@ -821,8 +821,8 @@ const onDrop = (e: DragEvent) => {
 .ff-key-slot {
   font-size: 11px;
   color: var(--color-faint);
-  background: rgba(7, 16, 33, 0.45);
-  border: 1px solid rgba(104, 159, 255, 0.1);
+  background: var(--color-surface-0);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 5px;
   padding: 1px 7px;
   max-width: 65%;

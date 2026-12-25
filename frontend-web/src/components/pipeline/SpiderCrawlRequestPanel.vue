@@ -422,7 +422,7 @@ const props = withDefaults(
 const emit = defineEmits<{ change: [] }>()
 
 const HTTP_METHODS = [
-  { value: 'GET', color: '#689fff' },
+  { value: 'GET', color: '#6aa1ff' },
   { value: 'POST', color: '#4ade80' },
   { value: 'PUT', color: '#fbbf24' },
   { value: 'PATCH', color: '#c4b5fd' },
@@ -786,7 +786,7 @@ const subTabs = computed(() => [
   gap: 4px;
   padding: 4px;
   border-radius: 8px;
-  background: rgba(10, 18, 36, 0.85);
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
 }
 
@@ -810,13 +810,13 @@ const subTabs = computed(() => [
 
 .req-subtab:hover {
   color: var(--text-primary);
-  background: rgba(104, 159, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .req-subtab.active {
   color: #ffffff;
   background: rgba(22, 93, 255, 0.22);
-  border-color: rgba(104, 159, 255, 0.42);
+  border-color: var(--color-secondary);
   font-weight: 600;
 }
 
@@ -846,7 +846,7 @@ const subTabs = computed(() => [
   gap: 10px;
   padding: 12px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.62);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
 }
 
@@ -874,7 +874,7 @@ const subTabs = computed(() => [
   flex-direction: column;
   gap: 6px;
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(38, 63, 102, 0.65);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .req-presets {
@@ -887,7 +887,7 @@ const subTabs = computed(() => [
   height: 24px;
   padding: 0 8px;
   border-radius: 5px;
-  border: 1px solid rgba(104, 159, 255, 0.28);
+  border: 1px solid var(--color-border-strong);
   background: rgba(22, 93, 255, 0.1);
   color: #93c5fd;
   font-size: 11.5px;
@@ -957,8 +957,8 @@ const subTabs = computed(() => [
 .kv-empty {
   padding: 12px 10px;
   border-radius: 6px;
-  background: rgba(10, 18, 36, 0.55);
-  border: 1px dashed rgba(38, 63, 102, 0.85);
+  background: var(--color-surface-1);
+  border: 1px dashed var(--color-border);
   font-size: 12px;
   color: var(--text-muted);
   text-align: center;
@@ -973,7 +973,7 @@ const subTabs = computed(() => [
   width: 100%;
   height: 32px;
   border-radius: 6px;
-  border: 1px dashed rgba(104, 159, 255, 0.42);
+  border: 1px dashed var(--color-secondary);
   background: rgba(22, 93, 255, 0.08);
   color: #93c5fd;
   font-size: 12px;
@@ -994,8 +994,8 @@ const subTabs = computed(() => [
   gap: 3px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: rgba(10, 18, 36, 0.78);
-  border: 1px solid rgba(38, 63, 102, 0.7);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
 }
 
 .req-preview-label {
@@ -1017,8 +1017,8 @@ const subTabs = computed(() => [
   gap: 10px;
   padding: 9px 10px;
   border-radius: 6px;
-  background: rgba(10, 18, 36, 0.65);
-  border: 1px solid rgba(38, 63, 102, 0.78);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-border);
 }
 
 .req-session-text {
@@ -1069,7 +1069,7 @@ const subTabs = computed(() => [
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--color-border);
-  background: rgba(10, 18, 36, 0.72);
+  background: var(--color-surface-1);
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;

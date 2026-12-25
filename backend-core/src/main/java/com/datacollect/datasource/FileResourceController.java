@@ -38,6 +38,15 @@ public class FileResourceController {
         return Result.ok(fileService.folders(folderPath));
     }
 
+    public record CreateFolderRequest(String parentPath, String folderName) {}
+
+    @PostMapping("/folders")
+    public Result<Map<String, Object>> createFolder(@RequestBody CreateFolderRequest request) {
+        return Result.ok(fileService.createFolder(
+                request != null ? request.parentPath() : "/",
+                request != null ? request.folderName() : null));
+    }
+
     @DeleteMapping("/folders")
     public Result<Void> deleteFolder(@RequestParam String folderPath) {
         fileService.deleteFolder(folderPath);

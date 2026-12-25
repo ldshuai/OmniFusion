@@ -1560,8 +1560,8 @@ const documentedApiCount = computed(() => apis.value.filter((a) => Boolean(a.doc
 const publishedProductCount = computed(() => products.value.filter((p) => Boolean(p.published)).length)
 
 const darkTooltip = {
-  backgroundColor: 'rgba(10, 18, 36, 0.96)',
-  borderColor: '#355585',
+  backgroundColor: '#1c1e23',
+  borderColor: '#2e313b',
   borderWidth: 1,
   textStyle: { color: '#e9eff8', fontSize: 12 }
 }
@@ -1574,7 +1574,7 @@ const renderResourceCharts = () => {
     resTypeChart = echarts.init(resTypeChartRef.value)
     const c = resourceTypeCounts.value
     const pieData = [
-      { name: '数据库表', value: c.DB_TABLE, key: 'DB_TABLE', itemStyle: { color: '#689fff' } },
+      { name: '数据库表', value: c.DB_TABLE, key: 'DB_TABLE', itemStyle: { color: '#6aa1ff' } },
       { name: '数据文件', value: c.DATA_FILE, key: 'DATA_FILE', itemStyle: { color: '#2dd4bf' } },
       { name: '表输出', value: c.TABLE_OUTPUT, key: 'TABLE_OUTPUT', itemStyle: { color: '#a78bfa' } }
     ]
@@ -1633,13 +1633,13 @@ const renderResourceCharts = () => {
         type: 'value',
         minInterval: 1,
         axisLabel: { color: '#8ea3c2', fontSize: 11 },
-        splitLine: { lineStyle: { color: '#1b3154', type: 'dashed' } }
+        splitLine: { lineStyle: { color: '#272932', type: 'dashed' } }
       },
       yAxis: {
         type: 'category',
         data: labels,
         axisLabel: { color: '#c4d2e8', fontSize: 11.5 },
-        axisLine: { lineStyle: { color: '#263f66' } }
+        axisLine: { lineStyle: { color: '#2a2d36' } }
       },
       series: [
         {
@@ -3015,7 +3015,7 @@ onUnmounted(() => {
   height: 18px;
   line-height: 18px;
   border-radius: 999px;
-  background: rgba(104, 159, 255, 0.14);
+  background: var(--color-border);
   color: var(--color-info);
 }
 
@@ -3044,7 +3044,7 @@ onUnmounted(() => {
 .overview-chart-card {
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: rgba(10, 18, 36, 0.58);
+  background: var(--color-surface-1);
   padding: 12px 14px 8px;
 }
 
@@ -3144,7 +3144,7 @@ onUnmounted(() => {
 .panel-box {
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: rgba(10, 18, 36, 0.55);
+  background: var(--color-surface-1);
   overflow: hidden;
 }
 
@@ -3158,7 +3158,7 @@ onUnmounted(() => {
 .tag-panel {
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: rgba(10, 18, 36, 0.55);
+  background: var(--color-surface-1);
   padding: 12px;
   min-height: 280px;
   display: flex;
@@ -3182,8 +3182,8 @@ onUnmounted(() => {
 .tag-dim-group {
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.55);
-  border: 1px solid rgba(38, 63, 102, 0.6);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
 }
 
 .tag-dim-group-head {
@@ -3242,7 +3242,7 @@ onUnmounted(() => {
   gap: 12px;
   padding: 12px 18px;
   border-bottom: 1px solid var(--color-border);
-  background: rgba(10, 18, 36, 0.6);
+  background: var(--color-surface-1);
 }
 
 .gov-pane-body {
@@ -3275,7 +3275,7 @@ onUnmounted(() => {
   margin-bottom: 12px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: rgba(10, 18, 36, 0.65);
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
 }
 
@@ -3283,7 +3283,7 @@ onUnmounted(() => {
   border: 1px solid var(--color-border);
   border-radius: 8px;
   overflow: hidden;
-  background: #071021;
+  background: var(--color-surface-0);
 }
 
 .editor-shell-bar {
@@ -3291,14 +3291,14 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 6px 10px;
-  background: rgba(17, 31, 58, 0.88);
+  background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border);
   font-size: 11.5px;
   color: var(--text-muted);
 }
 
 .editor-textarea {
-  background: #071021 !important;
+  background: var(--color-surface-0) !important;
   border: none !important;
   border-radius: 0 !important;
   color: #dbeafe !important;
@@ -3312,7 +3312,7 @@ onUnmounted(() => {
   border: 1px solid var(--color-border);
   border-radius: 8px;
   padding: 8px 12px 12px;
-  background: rgba(10, 18, 36, 0.45);
+  background: var(--color-surface-1);
 }
 
 .param-builder-bar {
@@ -3377,7 +3377,7 @@ onUnmounted(() => {
   margin-bottom: 12px;
   border-radius: 8px;
   background: rgba(22, 93, 255, 0.12);
-  border: 1px solid rgba(104, 159, 255, 0.35);
+  border: 1px solid var(--color-border-strong);
   font-size: 12.5px;
   color: var(--text-primary);
 }
@@ -3391,7 +3391,7 @@ onUnmounted(() => {
   padding: 8px 12px;
   margin-bottom: 12px;
   border-radius: 8px;
-  background: rgba(10, 18, 36, 0.7);
+  background: var(--color-surface-1);
   border: 1px solid var(--color-border);
 }
 
@@ -3399,7 +3399,7 @@ onUnmounted(() => {
   padding: 10px 12px;
   margin-bottom: 10px;
   border-radius: 8px;
-  background: rgba(17, 31, 58, 0.55);
+  background: var(--color-surface-2);
   border: 1px solid var(--color-border);
 }
 
@@ -3429,7 +3429,7 @@ onUnmounted(() => {
   border: 1px solid var(--color-border);
   border-radius: 8px;
   overflow: hidden;
-  background: #071021;
+  background: var(--color-surface-0);
 }
 
 .code-panel-bar {
@@ -3437,14 +3437,14 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   padding: 6px 12px;
-  background: rgba(17, 31, 58, 0.85);
+  background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border);
   font-size: 11.5px;
   color: var(--text-muted);
 }
 
 .code-box {
-  background: #071021;
+  background: var(--color-surface-0);
   color: #cfe0ff;
   border: none;
   padding: 12px 14px;

@@ -54,8 +54,17 @@ public class SourceAndFileTools {
         registry.registerHandler("datasource_get_table_schema", (ctx, args) ->
                 Map.of("columns", dataSourceService.getTableSchema(reqLong(args, "id"), reqStr(args, "tableName"))));
 
-        registry.registerHandler("datasource_stats", (ctx, args) ->
-                dataSourceService.statsTable(reqLong(args, "id"), reqStr(args, "tableName")));
+        registry.registerHandler("datasource_stats", (ctx, args) -> {
+            long id = reqLong(args, "id");
+            String tableName = reqStr(args, "tableName");
+            List<String> columns = optStrList(args, "columns");
+            List<String> groupBy = optStrList(args, "groupBy");
+            if (!columns.isEmpty() || !groupBy.isEmpty()) {
+                int topN = args.get("topN") instanceof Number n ? n.intValue() : 20;
+                return dataSourceService.statsColumnDistribution(id, tableName, columns, groupBy, topN);
+            }
+            return dataSourceService.statsTable(id, tableName);
+        });
 
         registry.registerHandler("datasource_query", (ctx, args) -> {
             long id = reqLong(args, "id");
@@ -129,5 +138,14 @@ public class SourceAndFileTools {
         Object v = args.get(key);
         if (v == null || String.valueOf(v).isBlank()) return null;
         return String.valueOf(v).trim();
+    }
+
+    private static List<String> optStrList(Map<String, Object> args, String key) {
+        Object v = args.get(key);
+        if (!(v instanceof List<?> list) || list.isEmpty()) return List.of();
+        return list.stream()
+                .filter(item -> item != null && !String.valueOf(item).isBlank())
+                .map(item -> String.valueOf(item).trim())
+                .toList();
     }
 }

@@ -2,6 +2,7 @@ package com.datacollect.governance.mcp.tools;
 
 import com.datacollect.ai.interaction.DraftService;
 import com.datacollect.etl.DagModels;
+import com.datacollect.etl.EtlOperatorMeta;
 import com.datacollect.etl.GraphPatchService;
 import com.datacollect.governance.mcp.ToolRegistry;
 import com.datacollect.realtime.RealtimeJobManager;
@@ -11,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -50,8 +52,26 @@ public class RealtimeAndSpiderTools {
     @SuppressWarnings("unchecked")
     public void register() {
         // ---- Realtime (11 项) ----
-        registry.registerHandler("realtime_list_operators", (ctx, args) ->
-                Map.of("operators", realtimeOperatorRegistry.listGrouped()));
+        registry.registerHandler("realtime_list_operators", (ctx, args) -> {
+            List<Map<String, Object>> grouped = realtimeOperatorRegistry.listGrouped().stream().map(grp -> {
+                Map<String, Object> g = new LinkedHashMap<>();
+                g.put("category", grp.get("category"));
+                List<EtlOperatorMeta.OperatorDef> ops = (List<EtlOperatorMeta.OperatorDef>) grp.get("operators");
+                List<Map<String, Object>> compact = ops == null ? List.of() : ops.stream().map(o -> {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("operatorKey", o.operatorKey());
+                    item.put("name", o.name());
+                    if (o.description() != null && !o.description().isBlank()) {
+                        item.put("description", o.description());
+                    }
+                    item.put("paramSchema", EtlAndOpsTools.compactParamSchema(o.paramSchema()));
+                    return item;
+                }).toList();
+                g.put("operators", compact);
+                return g;
+            }).toList();
+            return Map.of("operators", grouped);
+        });
 
         registry.registerHandler("realtime_validate", (ctx, args) ->
                 realtimeJobManager.validate(convertDag(graphPatchService.resolveRaw(ctx.ownerId(), reqStr(args, "dagRef")))));
@@ -126,7 +146,7 @@ public class RealtimeAndSpiderTools {
                 spiderService.getById(reqLong(args, "id")));
 
         registry.registerHandler("spider_create", (ctx, args) -> {
-            Map<String, Object> body = draftService.resolvePayload(ctx.ownerId(), reqStr(args, "payloadRef"));
+            Map<String, Object> body = draftService.resolvePayload(ctx.ownerId(), reqStr(args, "payloadRef"), "spider_create");
             String name = reqStr(body, "name");
             String desc = optStr(body, "description");
             Map<String, Object> flow = body.get("flow") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
@@ -136,7 +156,7 @@ public class RealtimeAndSpiderTools {
 
         registry.registerHandler("spider_update", (ctx, args) -> {
             long id = reqLong(args, "id");
-            Map<String, Object> body = draftService.resolvePayload(ctx.ownerId(), reqStr(args, "payloadRef"));
+            Map<String, Object> body = draftService.resolvePayload(ctx.ownerId(), reqStr(args, "payloadRef"), "spider_update");
             String desc = optStr(body, "description");
             Map<String, Object> flow = body.get("flow") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
             spiderService.update(id, reqStr(body, "name"), desc == null ? "" : desc, flow);
@@ -150,9 +170,9 @@ public class RealtimeAndSpiderTools {
         });
 
         registry.registerHandler("spider_debug", (ctx, args) -> {
-            Map<String, Object> body = draftService.resolvePayload(ctx.ownerId(), reqStr(args, "payloadRef"));
+            Map<String, Object> body = draftService.resolvePayload(ctx.ownerId(), reqStr(args, "payloadRef"), "spider_debug");
             Map<String, Object> flow = body.get("flow") instanceof Map<?, ?> m ? (Map<String, Object>) m : body;
-            return spiderService.debugFlow(flow);
+            return debugReceipt(spiderService.debugFlow(flow), Boolean.TRUE.equals(args.get("compact")));
         });
 
         registry.registerHandler("spider_run", (ctx, args) -> {
@@ -207,5 +227,19 @@ public class RealtimeAndSpiderTools {
         Object v = args.get(key);
         if (v == null || String.valueOf(v).isBlank()) return null;
         return String.valueOf(v).trim();
+    }
+
+    static Map<String, Object> debugReceipt(Map<String, Object> result, boolean compact) {
+        if (!compact || !(result.get("outputs") instanceof List<?> rows)) return result;
+        var summary = new java.util.LinkedHashMap<>(result);
+        summary.remove("variables"); // Contains the full extracted data and encoded rows.
+        summary.put("outputCount", rows.size());
+        summary.put("compact", true);
+        if (rows.size() > 4) {
+            var sample = new java.util.ArrayList<Object>(rows.subList(0, 2));
+            sample.addAll(rows.subList(rows.size() - 2, rows.size()));
+            summary.put("outputs", sample);
+        }
+        return summary;
     }
 }

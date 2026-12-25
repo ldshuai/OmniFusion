@@ -168,6 +168,9 @@ public class ToolRegistry {
             }
         }
 
+        if ("sandbox_stage_inputs".equals(def.name()) && !safeArgs.containsKey("fileIds")
+                && !safeArgs.containsKey("folderPaths") && !safeArgs.containsKey("datasourceIds"))
+            errors.add("请选择文件、目录或数据源");
         boolean forbidExtra = Boolean.FALSE.equals(schema.get("additionalProperties"));
         if (forbidExtra) {
             for (String key : safeArgs.keySet()) {
@@ -194,6 +197,9 @@ public class ToolRegistry {
             if (val instanceof String text && spec.get("minLength") instanceof Number limit
                     && text.codePointCount(0,text.length()) < limit.intValue()) errors.add(entry.getKey()+" 长度不足");
             if (val instanceof List<?> list) {
+                if (spec.get("minItems") instanceof Number min && list.size()<min.intValue()) {
+                    errors.add(entry.getKey()+" 不能为空");
+                }
                 if (spec.get("maxItems") instanceof Number max && list.size()>max.intValue()) {
                     errors.add(entry.getKey()+" 超出数组上限");
                     continue;

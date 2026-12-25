@@ -43,13 +43,13 @@ function renderChart() {
     xAxis: {
       type: 'category',
       data: props.categories || [],
-      axisLine: { lineStyle: { color: '#55759e' } },
-      axisLabel: { color: '#b8cbe4', fontSize: 12, interval: 0, rotate: (props.categories?.length || 0) > 5 ? 24 : 0 }
+      axisLine: { lineStyle: { color: '#2a2d36' } },
+      axisLabel: { color: '#a1a1aa', fontSize: 12, interval: 0, rotate: (props.categories?.length || 0) > 5 ? 24 : 0 }
     },
     yAxis: {
       type: 'value',
-      splitLine: { lineStyle: { color: '#30496e', type: 'dashed' } },
-      axisLabel: { color: '#b8cbe4', fontSize: 12 }
+      splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.06)', type: 'dashed' } },
+      axisLabel: { color: '#a1a1aa', fontSize: 12 }
     },
     series: [
       {
@@ -57,13 +57,13 @@ function renderChart() {
         data: props.values || [],
         barMaxWidth: 32,
         itemStyle: {
-          color: '#7aaaff',
+          color: '#6aa1ff',
           borderRadius: [4, 4, 0, 0]
         },
         label: {
           show: true,
           position: 'top',
-          color: '#e9eff8',
+          color: '#ededef',
           fontSize: 12,
           formatter: (p: any) => `${p.value}`
         }
@@ -98,16 +98,16 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .ai-chart-wrap {
-  border: 1px solid #30496e;
-  border-radius: 6px;
-  padding: 8px 10px 4px;
-  background: #111f3a;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 10px 12px 6px;
+  background: var(--color-surface-2);
 }
 
 .ai-chart-title {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: #e9eff8;
+  color: var(--text-primary);
   margin-bottom: 4px;
 }
 

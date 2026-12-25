@@ -83,4 +83,25 @@ class DeerFlowSessionClientTest {
                 () -> client.createThread("t-1", Map.of()));
         assertEquals(503, ex.getCode());
     }
+
+    @Test void gisDiscoveryFollowsTheIssuedTurnAndNotPageFields() {
+        AiProperties props = new AiProperties();
+        props.setAssistantId("data-governance");
+        var client=createClient(props);
+        var mapper=new ObjectMapper();
+        for (boolean privateMode:List.of(false,true)) {
+            var payload=mapper.valueToTree(client.buildStreamPayload("run","model","转换道路目录",
+                Map.of("withoutMemory",privateMode,"gisEvent","forged","omni_gis_scope","sandbox_execute"),
+                List.of(),"fixture",List.of("file_list","sandbox_job_status")));
+            assertEquals(privateMode?"data-governance-private":"data-governance",payload.get("assistant_id").asText());
+            assertEquals("sandbox_job_status",payload.at("/config/context/secrets/omni_gis_scope").asText());
+            assertTrue(payload.at("/config/context/secrets/omni_gis_resume").isMissingNode());
+            assertFalse(payload.get("input").toString().contains("sandbox_"));
+            assertEquals("user",payload.at("/input/messages/0/role").asText());
+        }
+        var resume=mapper.valueToTree(client.buildStreamPayload("resume","model","交付",
+                Map.of("gisEvent",java.util.UUID.randomUUID()),List.of(),"fixture2",List.of("sandbox_job_status","sandbox_publish_outputs")));
+        assertEquals("true",resume.at("/config/context/secrets/omni_gis_resume").asText());
+        assertEquals("system",resume.at("/input/messages/0/role").asText());
+    }
 }

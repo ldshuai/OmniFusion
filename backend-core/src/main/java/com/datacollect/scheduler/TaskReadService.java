@@ -53,4 +53,38 @@ public class TaskReadService {
                 instanceId
         );
     }
+
+    public Long findInstanceIdByNodeLogId(Long nodeLogId) {
+        List<Long> rows = jdbc.queryForList(
+                "SELECT instance_id FROM task_node_log WHERE id = ? LIMIT 1",
+                Long.class,
+                nodeLogId
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public Map<String, Object> getInstance(Long instanceId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, task_type, task_id, status, trigger_type, input_rows, output_rows, engine_used, flink_job_id, error_message, started_at, finished_at " +
+                "FROM task_instance WHERE id = ? LIMIT 1",
+                instanceId
+        );
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    public java.util.Optional<TaskInstanceTerminalEvent> probeTerminalEvent(Long instanceId) {
+        Map<String, Object> row = getInstance(instanceId);
+        if (row == null) return java.util.Optional.empty();
+        String st = String.valueOf(row.getOrDefault("status", "")).trim().toUpperCase();
+        if (!"SUCCESS".equals(st) && !"SUCCEEDED".equals(st) && !"FAILED".equals(st) && !"CANCELED".equals(st) && !"CANCELLED".equals(st)) {
+            return java.util.Optional.empty();
+        }
+        String taskType = String.valueOf(row.getOrDefault("task_type", ""));
+        Long taskId = row.get("task_id") instanceof Number n ? n.longValue() : null;
+        long inRows = row.get("input_rows") instanceof Number n ? n.longValue() : 0L;
+        long outRows = row.get("output_rows") instanceof Number n ? n.longValue() : 0L;
+        String err = row.get("error_message") == null ? null : String.valueOf(row.get("error_message"));
+        return java.util.Optional.of(new TaskInstanceTerminalEvent(
+                instanceId, taskType, taskId, taskType + "#" + taskId, st, inRows, outRows, err, null));
+    }
 }

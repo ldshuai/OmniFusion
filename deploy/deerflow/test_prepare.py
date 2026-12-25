@@ -45,3 +45,149 @@ class NativeStoreTest(unittest.TestCase):
                     self.assertEqual((dest / "first/SKILL.md").read_text(), "edited")
                     self.assertFalse((dest / "second").exists())
                     self.assertEqual(config.read_text(), '{"mcpServers": {}}')
+
+
+class GisUpgradeTest(unittest.TestCase):
+    def test_postgis_upgrades_only_original_content(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp)
+            with patch.dict(os.environ, DEER_FLOW_HOME=tmp, DEER_FLOW_EXTENSIONS_CONFIG_PATH=tmp):
+                module = runpy.run_path(str(Path(__file__).with_name("prepare.py")))
+            (user / ".omni-gis-skills-v1").touch()
+            path = user / "skills/custom/omni-gis-vector/SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.write_text("v1")
+            soul = user / "agents/data-governance-private/SOUL.md"
+            soul.parent.mkdir(parents=True)
+            soul.write_text("定制。GIS 仅支持文件，pending_resume")
+            seed = Path(__file__).resolve().parents[2] / "integration/deerflow/agents/skills"
+            upgrade = module["_upgrade_postgis"]
+            with patch.dict(upgrade.__globals__, SKILLS_SEED=seed,
+                            GIS_V1={"omni-gis-vector": hashlib.sha256(b"v1").hexdigest()}):
+                upgrade(user)
+                self.assertIn("writeDatasourceIds", path.read_text())
+                self.assertTrue(soul.read_text().startswith("定制。GIS 支持文件和授权 PostGIS"))
+                self.assertTrue((user / ".omni-gis-skills-v2").exists())
+                path.write_text("custom")
+                upgrade(user)
+                self.assertEqual(path.read_text(), "custom")
+
+    def test_upgrade_existing_customizations_and_retry(self):
+        import json
+        import yaml
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            owner = str(uuid4())
+            user = home / "users" / owner
+            ext = home / "extensions.json"
+            ext.write_text(json.dumps({"skills": {"omni-gis-vector": {"enabled": False}},
+                                       "mcpServers": {"omni_platform": {"url": "custom"}}}))
+            with patch.dict(os.environ, DEER_FLOW_HOME=tmp, GIS_ENABLED="true",
+                            DEER_FLOW_EXTENSIONS_CONFIG_PATH=str(ext), OMNI_AGENT_OWNER=owner):
+                module = runpy.run_path(str(Path(__file__).with_name("prepare.py")))
+                names = module["GIS_SKILLS"]
+                for agent in (*module["GIS_AGENTS"], "other"):
+                    folder = user / "agents" / agent
+                    folder.mkdir(parents=True)
+                    (folder / "config.yaml").write_text(yaml.safe_dump({
+                        "name": agent, "skills": ["custom", names[0]], "tool_groups": ["file:read"],
+                        "mcp_plugins": ["omni_platform"], "model": "custom",
+                        "memory_enabled": agent != "data-governance-private",
+                    }))
+                    (folder / "SOUL.md").write_text("keep my prompt")
+                (user / ".omni-native-skills-v1").write_text("original")
+                other = user / "agents/other/config.yaml"
+                original = other.read_bytes()
+                custom = user / "skills/custom" / names[0] / "SKILL.md"
+                custom.parent.mkdir(parents=True)
+                custom.write_text("edited")
+                prepare = module["prepare"]
+                marker = user / ".omni-gis-skills-v1"
+                with patch.dict(prepare.__globals__, SKILLS_SEED=home / "missing"):
+                    with self.assertRaises(FileNotFoundError):
+                        prepare()
+                self.assertFalse(marker.exists())
+                seed = Path(__file__).resolve().parents[2] / "integration/deerflow/agents/skills"
+                with patch.dict(prepare.__globals__, SKILLS_SEED=seed):
+                    prepare()
+                    self.assertTrue(marker.exists())
+                    self.assertEqual(other.read_bytes(), original)
+                    self.assertEqual(custom.read_text(), "edited")
+                    self.assertEqual((user / ".omni-native-skills-v1").read_text(), "original")
+                    for agent in module["GIS_AGENTS"]:
+                        folder = user / "agents" / agent
+                        cfg = yaml.safe_load((folder / "config.yaml").read_text())
+                        self.assertEqual(cfg["skills"], ["custom", *names])
+                        self.assertEqual(cfg["tool_groups"], ["file:read"])
+                        self.assertEqual(cfg["mcp_plugins"], ["omni_platform"])
+                        self.assertEqual(cfg["memory_enabled"], agent != "data-governance-private")
+                        self.assertEqual(cfg["model"], "custom")
+                        self.assertEqual((folder / "SOUL.md").read_text(), "keep my prompt")
+                    registry = json.loads(ext.read_text())
+                    self.assertFalse(registry["skills"][names[0]]["enabled"])
+                    self.assertEqual(registry["mcpServers"]["omni_platform"]["url"], "custom")
+                    self.assertEqual(set(registry["skills"]), set(names))
+                    def snapshot():
+                        return {p:(p.read_bytes(), p.stat().st_mtime_ns) for p in home.rglob("*") if p.is_file()}
+                    before = snapshot()
+                    prepare()
+                    self.assertEqual(snapshot(), before)
+
+
+class SqlAnalystUpgradeTest(unittest.TestCase):
+    def test_upgrade_sql_analyst_is_idempotent_and_gated(self):
+        import json
+        import yaml
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            owner = str(uuid4())
+            user = home / "users" / owner
+            ext = home / "extensions.json"
+            ext.write_text(json.dumps({"skills": {}, "mcpServers": {"omni_platform": {"url": "custom"}}}))
+            seed = Path(__file__).resolve().parents[2] / "integration/deerflow/agents/skills"
+
+            for agent in ("data-governance", "data-governance-private"):
+                folder = user / "agents" / agent
+                folder.mkdir(parents=True)
+                (folder / "config.yaml").write_text(yaml.safe_dump({
+                    "name": agent,
+                    "skills": ["omni-source"],
+                    "tool_groups": ["file:read"],
+                    "allowed_subagents": [],
+                }))
+            (user / ".omni-native-skills-v1").write_text("done")
+
+            # Disabled by default: nothing upgraded
+            with patch.dict(os.environ, DEER_FLOW_HOME=tmp, SQL_ANALYST_ENABLED="false",
+                            DEER_FLOW_EXTENSIONS_CONFIG_PATH=str(ext), OMNI_AGENT_OWNER=owner):
+                module = runpy.run_path(str(Path(__file__).with_name("prepare.py")))
+                prepare = module["prepare"]
+                with patch.dict(prepare.__globals__, SKILLS_SEED=seed):
+                    prepare()
+            self.assertFalse((user / ".omni-sql-analyst-v1").exists())
+            self.assertFalse((user / "skills/custom/omni-sql-analyst").exists())
+
+            # Enabled: upgrades allowed_subagents, skill, and extensions_config idempotently
+            with patch.dict(os.environ, DEER_FLOW_HOME=tmp, SQL_ANALYST_ENABLED="true",
+                            DEER_FLOW_EXTENSIONS_CONFIG_PATH=str(ext), OMNI_AGENT_OWNER=owner):
+                module = runpy.run_path(str(Path(__file__).with_name("prepare.py")))
+                prepare = module["prepare"]
+                with patch.dict(prepare.__globals__, SKILLS_SEED=seed):
+                    prepare()
+                    self.assertTrue((user / ".omni-sql-analyst-v1").exists())
+                    self.assertTrue((user / "skills/custom/omni-sql-analyst/SKILL.md").is_file())
+                    for agent in ("data-governance", "data-governance-private"):
+                        cfg = yaml.safe_load((user / "agents" / agent / "config.yaml").read_text())
+                        self.assertEqual(cfg["allowed_subagents"], ["sql-analyst"])
+                        self.assertEqual(cfg["tool_groups"], ["file:read"])
+                    registry = json.loads(ext.read_text())
+                    self.assertTrue(registry["skills"]["omni-sql-analyst"]["enabled"])
+
+                    def snapshot():
+                        return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in home.rglob("*") if p.is_file()}
+
+                    before = snapshot()
+                    prepare()
+                    self.assertEqual(snapshot(), before)

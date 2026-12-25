@@ -22,6 +22,13 @@
           </div>
 
           <div class="proj-hero-acts">
+            <button
+              v-if="project.status === 'active'"
+              class="primary-cta"
+              @click="emit('new-project-chat', project.id)"
+            >
+              <FormOutlined /> 新建对话
+            </button>
             <button class="ghost-btn" @click="openRename">重命名</button>
             <button v-if="project.status === 'active'" class="ghost-btn" @click="archive">归档</button>
             <button v-else class="ghost-btn accent" @click="restore">恢复活跃</button>
@@ -29,27 +36,8 @@
           </div>
         </div>
 
-        <div v-if="project.status === 'active'" class="proj-composer" :class="{ busy: sending }">
-          <textarea
-            v-model="quickText"
-            rows="2"
-            :disabled="sending"
-            placeholder="在此项目中直接发起新对话，项目指令、记忆与文档架将自动生效…"
-            @keydown.enter.exact.prevent="startQuickChat"
-          />
-          <div class="proj-composer-bar">
-            <span class="composer-hint">按 Enter 发送，Shift + Enter 换行</span>
-            <button
-              class="primary-send"
-              :disabled="sending || !quickText.trim()"
-              @click="startQuickChat"
-            >
-              <ArrowUpOutlined /> {{ sending ? '创建中…' : '开始对话' }}
-            </button>
-          </div>
-        </div>
-        <div v-else class="archived-banner">
-          该项目已归档：已有会话仍可继续阅读与运行，文档架保持只读；如需上传或编辑，请先恢复项目。
+        <div v-if="project.status === 'archived'" class="archived-banner">
+          该项目已归档：已有会话仍可继续阅读与运行，文档架保持只读；如需新建对话、上传或编辑，请先恢复项目。
         </div>
       </header>
 
@@ -114,45 +102,31 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import { ArrowUpOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
+import { FolderOpenOutlined, FormOutlined } from '@ant-design/icons-vue'
 import {
   aiProjectState as ps,
   archiveExistingProject,
   currentProject,
-  openChatView,
   removeExistingProject,
   renameExistingProject,
   restoreExistingProject,
 } from '../../../stores/aiProjectStore'
-import { blankChat, loadModelsAndConversations, sendV2Message } from '../../../stores/aiV2Store'
+import { loadModelsAndConversations } from '../../../stores/aiV2Store'
 import ProjectThreadsTab from './ProjectThreadsTab.vue'
 import ProjectInstructionsTab from './ProjectInstructionsTab.vue'
 import ProjectDocumentsTab from './ProjectDocumentsTab.vue'
 
-const emit = defineEmits<{ (e: 'open-conversation', id: string): void }>()
+const emit = defineEmits<{
+  (e: 'open-conversation', id: string): void
+  (e: 'new-project-chat', projectId: string): void
+}>()
 
 const project = computed(() => currentProject.value)
 const convCount = computed(() => (project.value ? (ps.projectConversations[project.value.id] || []).length : 0))
 const hasInstructions = computed(() => Boolean(project.value?.instructions?.trim()))
 
-const quickText = ref('')
-const sending = ref(false)
 const renameOpen = ref(false)
 const renameVal = ref('')
-
-async function startQuickChat() {
-  if (!project.value || !quickText.value.trim() || sending.value) return
-  sending.value = true
-  try {
-    const text = quickText.value.trim()
-    quickText.value = ''
-    blankChat()
-    openChatView()
-    await sendV2Message(text, project.value.id)
-  } finally {
-    sending.value = false
-  }
-}
 
 function openRename() {
   if (!project.value) return
@@ -239,7 +213,7 @@ function formatDate(raw?: string) {
   height: 42px;
   border-radius: 12px;
   background: var(--brand-soft);
-  border: 1px solid rgba(104, 159, 255, 0.28);
+  border: 1px solid var(--color-border-strong);
   color: var(--color-info);
   display: inline-flex;
   align-items: center;
@@ -300,6 +274,25 @@ function formatDate(raw?: string) {
   gap: 6px;
   flex-shrink: 0;
 }
+.primary-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--gradient-primary);
+  color: #fff !important;
+  font-size: 13px;
+  font-weight: 600;
+  transition: filter 0.15s, transform 0.12s;
+}
+.primary-cta:hover {
+  filter: brightness(1.08);
+}
+.primary-cta:active {
+  transform: translateY(0.5px);
+}
 .ghost-btn {
   height: 32px;
   padding: 0 12px;
@@ -316,7 +309,7 @@ function formatDate(raw?: string) {
   color: var(--color-foreground);
 }
 .ghost-btn.accent {
-  border-color: rgba(104, 159, 255, 0.45);
+  border-color: var(--color-secondary);
   color: var(--color-info);
   background: var(--brand-soft);
 }
@@ -324,58 +317,6 @@ function formatDate(raw?: string) {
   border-color: rgba(248, 113, 113, 0.5);
   color: var(--color-destructive);
   background: rgba(248, 113, 113, 0.1);
-}
-.proj-composer {
-  border: 1px solid var(--color-border-strong);
-  border-radius: 16px;
-  background: var(--color-surface-2);
-  padding: 12px 14px 10px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.24);
-  transition: border-color 0.18s, box-shadow 0.18s;
-}
-.proj-composer:focus-within {
-  border-color: var(--color-ring);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28), 0 0 0 2px rgba(104, 159, 255, 0.18);
-}
-.proj-composer textarea {
-  display: block;
-  width: 100%;
-  resize: none;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--color-foreground);
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.55;
-}
-.proj-composer textarea::placeholder {
-  color: var(--color-faint);
-}
-.proj-composer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 8px;
-}
-.composer-hint {
-  font-size: 12px;
-  color: var(--color-faint);
-}
-.primary-send {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: 99px;
-  background: var(--gradient-primary);
-  color: #fff !important;
-  font-size: 13px;
-  font-weight: 600;
-}
-.primary-send:disabled {
-  opacity: 0.4;
 }
 .archived-banner {
   padding: 11px 14px;
@@ -406,7 +347,7 @@ function formatDate(raw?: string) {
 }
 .proj-nav button:hover {
   color: var(--color-foreground);
-  background: rgba(104, 159, 255, 0.06);
+  background: rgba(255, 255, 255, 0.04);
 }
 .proj-nav button.on {
   color: var(--color-foreground);

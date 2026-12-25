@@ -1,0 +1,6 @@
+# CPython 3.10, linux/amd64. GIS native libraries and their Python bindings
+# come from the same Jammy package set in ubuntu.lock.
+psycopg==3.2.9 --hash=sha256:01a8dadccdaac2123c916208c96e06631641c0566b22005493f09663c7a8d3b6
+typing-extensions==4.15.0 --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548
+SQLAlchemy==2.0.41 --hash=sha256:81c24e0c0fde47a9723c81d5806569cddef103aebbf79dbc9fcbb617153dea30
+greenlet==3.2.3 --hash=sha256:49c8cfb18fb419b3d08e011228ef8a25882397f3a859b9fe1436946140b6756b

@@ -69,11 +69,11 @@
         <b>{{ headerTitle }}</b>
         <button
           v-if="!compact && ps.viewMode === 'chat' && activeConversationProject"
-          class="subtle"
+          class="project-badge"
           title="打开所属项目"
           @click="openProjectView(activeConversationProject.id, 'threads')"
         >
-          <FolderOutlined /> {{ activeConversationProject.name }}
+          <FolderOutlined /> <span>{{ activeConversationProject.name }}</span>
         </button>
         <a-select
           v-if="compact && !s.activeId && activeProjects.length"
@@ -117,6 +117,7 @@
       <ProjectDetailView
         v-if="!compact && ps.viewMode === 'project'"
         @open-conversation="openConvFromProject"
+        @new-project-chat="startNewProjectChat"
       />
       <ProjectTrashView v-else-if="!compact && ps.viewMode === 'trash'" />
       <template v-else>
@@ -129,7 +130,22 @@
           <article v-for="(m, i) in s.messages" :key="m.id" :class="m.role">
             <template v-if="m.role === 'user'">
               <div class="bubble">{{ m.body }}</div>
-              <div v-for="file in m.artifacts" :key="file.fileRef" style="display: flex; align-items: center; gap: 6px">
+              <div v-if="resourceArtifacts(m).length" class="res-pills">
+                <button
+                  v-for="r in resourceArtifacts(m)"
+                  :key="(r.resourceType || r.kind) + ':' + (r.parentId || '') + ':' + r.id"
+                  type="button"
+                  class="res-pill"
+                  :class="['kind-' + (r.resourceType || 'datasource'), { stale: r.stale }]"
+                  :title="r.stale ? '该资源当前可能已不存在' : '点击前往对应业务页面'"
+                  @click="openResource(r)"
+                >
+                  <component :is="resourceIcon(r.resourceType)" />
+                  <span class="res-pill-label">{{ r.label }}</span>
+                  <span v-if="r.stale" class="res-pill-stale">已失效</span>
+                </button>
+              </div>
+              <div v-for="file in fileArtifacts(m)" :key="file.fileRef" style="display: flex; align-items: center; gap: 6px">
                 <button class="subtle" @click="inspect({ file })">
                   <PaperClipOutlined /> {{ file.name || file.resourceRef || '会话附件' }}
                 </button>
@@ -159,10 +175,36 @@
               <div class="by"><Brand />数据治理助手</div>
               <Prose :text="m.body" @inspect="inspect" />
               <span class="pulse" v-if="busy && i === s.messages.length - 1">生成中…</span>
-              <div v-for="a in m.artifacts" :key="a.id">
-                <button class="subtle" @click="inspect(a.resourceRef ? { file: a } : { data: a })">
+              <div v-for="a in m.artifacts" :key="a.artifactId || a.id">
+                <GisAttachment v-if="(a.kind === 'gis' || a.kind === 'sql') && a.artifactId" :conversation="s.activeId" :file="a" />
+                <button v-else class="subtle" @click="inspect(a.resourceRef ? { file: a } : { data: a })">
                   {{ a.name || '查看产物' }}
                 </button>
+              </div>
+              <div
+                class="token-usage"
+                v-if="!busy && tokenUsage(s.messages[i - 1]?.turn)"
+                :title="
+                  '输入: ' +
+                  tokenUsage(s.messages[i - 1]?.turn)!.inputTokens.toLocaleString() +
+                  ' / 输出: ' +
+                  tokenUsage(s.messages[i - 1]?.turn)!.outputTokens.toLocaleString() +
+                  ' / 总计: ' +
+                  tokenUsage(s.messages[i - 1]?.turn)!.totalTokens.toLocaleString()
+                "
+              >
+                <span class="token-label">
+                  <svg class="token-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6" />
+                    <path d="M18.09 10.37A6 6 0 1 1 10.34 18" />
+                    <path d="M7 6h1v4" />
+                    <path d="m16.71 13.88.7.71-2.82 2.82" />
+                  </svg>
+                  Tokens
+                </span>
+                <span>输入: {{ formatTokens(tokenUsage(s.messages[i - 1]?.turn)!.inputTokens) }}</span>
+                <span>输出: {{ formatTokens(tokenUsage(s.messages[i - 1]?.turn)!.outputTokens) }}</span>
+                <span>总计: {{ formatTokens(tokenUsage(s.messages[i - 1]?.turn)!.totalTokens) }}</span>
               </div>
               <div class="actions" v-if="!busy">
                 <button title="复制回答" @click="copy(m.body)"><CopyOutlined /></button>
@@ -177,6 +219,7 @@
               </div>
             </template>
           </article>
+          <GisJobs />
           <div v-if="s.activePlan" class="progress" @click="inspect({ panel: true })">
             <ProfileOutlined /> {{ s.activePlan.goal }} · {{ completed }}/{{ s.activePlan.steps.length }}
             <progress :value="completed" :max="s.activePlan.steps.length || 1" />
@@ -188,9 +231,19 @@
       </div>
       <div class="welcome" v-if="empty">
         <Brand />
-        <h1>{{ compact ? '从当前页面开始' : '今天想处理什么数据？' }}</h1>
+        <h1>{{ compact ? '从当前页面开始' : pendingActiveProject ? `在「${pendingActiveProject.name}」中开始新对话` : '今天想处理什么数据？' }}</h1>
       </div>
       <div class="composer">
+        <div v-if="!compact && empty && !s.activeId && pendingActiveProject" class="project-scope-bar">
+          <div class="project-scope-main">
+            <FolderOutlined class="project-scope-ico" />
+            <div class="project-scope-text">
+              <strong>当前归属项目：{{ pendingActiveProject.name }}</strong>
+              <span>发送首条消息时创建会话，自动应用项目指令、记忆与文档架</span>
+            </div>
+          </div>
+          <button type="button" class="project-scope-clear" @click="clearPendingProject">改为普通会话</button>
+        </div>
         <button class="latest" v-if="!following && !empty" @click="bottom"><ArrowDownOutlined /> 回到最新</button>
         <div v-if="s.connectionNotice" class="notice" role="status">
           {{ clean(s.connectionNotice) }}
@@ -230,7 +283,9 @@
 </template>
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import GisAttachment from './GisAttachment.vue'
+import GisJobs from './GisJobs.vue'
 import { Modal, message } from 'ant-design-vue'
 import {
   MenuFoldOutlined,
@@ -254,8 +309,12 @@ import {
   ReloadOutlined,
   MessageOutlined,
   PaperClipOutlined,
+  DatabaseOutlined,
+  TableOutlined,
+  DeploymentUnitOutlined,
+  SafetyCertificateOutlined,
 } from '@ant-design/icons-vue'
-import { closeAiSidebar } from '../../stores/aiAssistant'
+import { closeAiSidebar, openAiSidebar } from '../../stores/aiAssistant'
 import {
   aiV2State as s,
   activeConversation,
@@ -282,7 +341,7 @@ import {
   type ProjectDetailTab,
 } from '../../stores/aiProjectStore'
 import http from '../../api/http'
-import { copy, clean, examples, domains } from './helpers'
+import { copy, clean, examples, domains, formatTokens, tokenUsage } from './helpers'
 import Composer from './Composer.vue'
 import Activity from './Activity.vue'
 import Brand from './Brand.vue'
@@ -294,6 +353,30 @@ import ProjectTrashView from './projects/ProjectTrashView.vue'
 import './chat.css'
 const props = defineProps<{ compact?: boolean }>()
 const route = useRoute()
+const router = useRouter()
+function resourceArtifacts(m: MessageItem) {
+  return (m.artifacts || []).filter((a: any) => a?.kind === 'resource_ref')
+}
+function fileArtifacts(m: MessageItem) {
+  return (m.artifacts || []).filter((a: any) => a?.kind !== 'resource_ref')
+}
+function resourceIcon(type?: string) {
+  if (type === 'table') return TableOutlined
+  if (type === 'etl_pipeline') return DeploymentUnitOutlined
+  if (type === 'quality_plan') return SafetyCertificateOutlined
+  return DatabaseOutlined
+}
+function openResource(r: any) {
+  const type = r?.resourceType || r?.kind
+  openAiSidebar()
+  if (type === 'etl_pipeline' && r?.id) {
+    void router.push(`/pipelines/etl/${r.id}`)
+  } else if (type === 'quality_plan') {
+    void router.push('/quality')
+  } else {
+    void router.push('/datasources')
+  }
+}
 const rail = ref(innerWidth >= 1024),
   topic = ref('etl'),
   following = ref(true),
@@ -312,6 +395,11 @@ const showNonChatView = computed(() => !props.compact && ps.viewMode !== 'chat')
 const activeConversationProject = computed(() =>
   findProjectById(activeConversation.value?.projectId || (!s.activeId ? s.pendingProjectId : null)),
 )
+const pendingActiveProject = computed(() => {
+  if (s.activeId || !s.pendingProjectId) return null
+  const found = findProjectById(s.pendingProjectId)
+  return found && found.status === 'active' ? found : null
+})
 const compactJumpProjectId = computed(() => activeConversation.value?.projectId || ps.compactProjectId || '')
 const headerTitle = computed(() => {
   if (props.compact) return '数据治理助手'
@@ -364,19 +452,46 @@ function openTrash() {
   openTrashView()
   closeNarrow()
 }
+function syncRouteQuery(nextQuery: Record<string, string>) {
+  if (props.compact) return
+  const cur = route.query
+  const same =
+    (cur.project || '') === (nextQuery.project || '') &&
+    (cur.tab || '') === (nextQuery.tab || '') &&
+    (cur.newChatProject || '') === (nextQuery.newChatProject || '')
+  if (!same) {
+    void router.replace({ query: nextQuery })
+  }
+}
+function clearPendingProject() {
+  if (s.sending) return
+  s.pendingProjectId = ''
+  s.connectionNotice = ''
+  syncRouteQuery({})
+  editor.value?.focus()
+}
 function fresh() {
   if (s.sending) return
   openChatView()
   s.pendingProjectId = props.compact ? ps.compactProjectId || '' : ''
   blankChat()
+  syncRouteQuery({})
   closeNarrow()
   editor.value?.focus()
 }
-function startNewProjectChat(projectId: string) {
+function startNewProjectChat(projectId: string, syncUrl = true) {
   if (s.sending) return
+  const target = findProjectById(projectId)
+  if (!target || target.status !== 'active') {
+    message.warning('目标项目不存在或已归档，无法新建对话')
+    s.pendingProjectId = ''
+    if (syncUrl) syncRouteQuery({})
+    return
+  }
   openChatView()
   blankChat()
-  s.pendingProjectId = projectId
+  s.pendingProjectId = target.id
+  if (syncUrl) syncRouteQuery({ newChatProject: target.id })
   closeNarrow()
   editor.value?.focus()
 }
@@ -388,6 +503,7 @@ async function select(id: string) {
   if (s.sending) return
   openChatView()
   s.pendingProjectId = ''
+  syncRouteQuery({})
   closeNarrow()
   await selectV2Conversation(id)
   bottom()
@@ -508,9 +624,20 @@ async function older() {
   el.scrollTop += el.scrollHeight - h
 }
 watch(
+  () => ps.viewMode,
+  (mode) => {
+    if (mode !== 'chat' && !props.compact && route.query.newChatProject) {
+      syncRouteQuery({})
+    }
+  },
+)
+watch(
   () => s.activeId,
   (id, previous) => {
     // Sending the first message assigns an ID to the current draft.
+    if (id && !props.compact && route.query.newChatProject) {
+      syncRouteQuery({})
+    }
     if (!(s.sending && !previous && id)) closeNarrow()
     bottom()
   },
@@ -522,28 +649,32 @@ watch(
   },
   { flush: 'post' },
 )
-onMounted(async () => {
-  bottom()
-  if (!ps.projects.length) {
-    await loadProjects().catch(() => {})
+function applyRouteProjectIntent() {
+  if (props.compact) return
+  if (route.query.newChatProject) {
+    startNewProjectChat(String(route.query.newChatProject), false)
+    if (!s.pendingProjectId) syncRouteQuery({})
+    return
   }
-  if (!props.compact && route.query.project) {
+  if (route.query.project) {
     const pid = String(route.query.project)
     const tab = (['threads', 'instructions', 'documents'].includes(String(route.query.tab))
       ? String(route.query.tab)
       : 'threads') as ProjectDetailTab
     openProjectView(pid, tab)
   }
+}
+onMounted(async () => {
+  bottom()
+  if (!ps.projects.length) {
+    await loadProjects().catch(() => {})
+  }
+  applyRouteProjectIntent()
 })
 watch(
-  () => [route.query.project, route.query.tab],
-  ([pid, tab]) => {
-    if (!props.compact && pid) {
-      const safeTab = (['threads', 'instructions', 'documents'].includes(String(tab))
-        ? String(tab)
-        : 'threads') as ProjectDetailTab
-      openProjectView(String(pid), safeTab)
-    }
+  () => [route.query.project, route.query.tab, route.query.newChatProject],
+  () => {
+    applyRouteProjectIntent()
   },
 )
 onUnmounted(() => clearTimeout(debounce))

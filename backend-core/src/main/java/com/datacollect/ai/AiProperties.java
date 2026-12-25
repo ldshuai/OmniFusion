@@ -47,6 +47,14 @@ public class AiProperties {
     private boolean qualityEnabled = true;
     private boolean catalogEnabled = true;
     private boolean etlDraftEnabled = true;
+    private boolean sqlAnalystEnabled = false;
+    private int sqlQueryTimeoutSeconds = 15;
+    private int sqlExportTimeoutSeconds = 60;
+    private int sqlDefaultJsonRows = 200;
+    private int sqlMaxJsonRows = 1000;
+    private int sqlMaxExportRows = 50000;
+    private long sqlMaxExportBytes = 52_428_800L;
+    private int sqlMaxConcurrentPerUser = 2;
 
     public boolean isEnabled() {
         return enabled;
@@ -198,6 +206,70 @@ public class AiProperties {
 
     public void setEtlDraftEnabled(boolean etlDraftEnabled) {
         this.etlDraftEnabled = etlDraftEnabled;
+    }
+
+    public boolean isSqlAnalystEnabled() {
+        return sqlAnalystEnabled;
+    }
+
+    public void setSqlAnalystEnabled(boolean sqlAnalystEnabled) {
+        this.sqlAnalystEnabled = sqlAnalystEnabled;
+    }
+
+    public int getSqlQueryTimeoutSeconds() {
+        return Math.max(1, Math.min(300, sqlQueryTimeoutSeconds));
+    }
+
+    public void setSqlQueryTimeoutSeconds(int sqlQueryTimeoutSeconds) {
+        this.sqlQueryTimeoutSeconds = sqlQueryTimeoutSeconds;
+    }
+
+    public int getSqlExportTimeoutSeconds() {
+        return Math.max(5, Math.min(600, sqlExportTimeoutSeconds));
+    }
+
+    public void setSqlExportTimeoutSeconds(int sqlExportTimeoutSeconds) {
+        this.sqlExportTimeoutSeconds = sqlExportTimeoutSeconds;
+    }
+
+    public int getSqlDefaultJsonRows() {
+        return Math.max(1, Math.min(getSqlMaxJsonRows(), sqlDefaultJsonRows));
+    }
+
+    public void setSqlDefaultJsonRows(int sqlDefaultJsonRows) {
+        this.sqlDefaultJsonRows = sqlDefaultJsonRows;
+    }
+
+    public int getSqlMaxJsonRows() {
+        return Math.max(1, Math.min(2000, sqlMaxJsonRows));
+    }
+
+    public void setSqlMaxJsonRows(int sqlMaxJsonRows) {
+        this.sqlMaxJsonRows = sqlMaxJsonRows;
+    }
+
+    public int getSqlMaxExportRows() {
+        return Math.max(1, Math.min(200_000, sqlMaxExportRows));
+    }
+
+    public void setSqlMaxExportRows(int sqlMaxExportRows) {
+        this.sqlMaxExportRows = sqlMaxExportRows;
+    }
+
+    public long getSqlMaxExportBytes() {
+        return Math.max(1024L, Math.min(200L * 1024 * 1024, sqlMaxExportBytes));
+    }
+
+    public void setSqlMaxExportBytes(long sqlMaxExportBytes) {
+        this.sqlMaxExportBytes = sqlMaxExportBytes;
+    }
+
+    public int getSqlMaxConcurrentPerUser() {
+        return Math.max(1, Math.min(16, sqlMaxConcurrentPerUser));
+    }
+
+    public void setSqlMaxConcurrentPerUser(int sqlMaxConcurrentPerUser) {
+        this.sqlMaxConcurrentPerUser = sqlMaxConcurrentPerUser;
     }
 
     public List<String> getAllowedModels() {

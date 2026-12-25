@@ -1,0 +1,81 @@
+# Linux only. Use docker-compose.gis.yml as the entry point.
+x-home: &home
+  type: bind
+  source: ${DEER_FLOW_HOST_BASE_DIR:?prepare a dedicated absolute DeerFlow home first}
+  target: /app/backend/.deer-flow
+  bind:
+    create_host_path: false
+
+services:
+  deerflow-gateway:
+    environment:
+      GIS_ENABLED: ${GIS_ENABLED:-false}
+      DEER_FLOW_HOST_BASE_DIR: ${DEER_FLOW_HOST_BASE_DIR}
+    volumes:
+      - *home
+
+  core-service:
+    environment:
+      OMNI_DEERFLOW_HOME: /app/deerflow-home
+      GIS_ENABLED: ${GIS_ENABLED:-false}
+      GIS_ACCEPT_NEW_JOBS: ${GIS_ACCEPT_NEW_JOBS:-true}
+      GIS_DB_ENDPOINTS: ${GIS_DB_ENDPOINTS:-postgres:5432=${LAN_IP:?}:${POSTGRES_PORT:-15432}}
+      GIS_READ_ONLY_DATASOURCE_IDS: ${GIS_READ_ONLY_DATASOURCE_IDS:-}
+      GIS_INLINE_WAIT_SECONDS: ${GIS_INLINE_WAIT_SECONDS:-20}
+      GIS_RECONCILE_INTERVAL_SECONDS: ${GIS_RECONCILE_INTERVAL_SECONDS:-60}
+      GIS_SANDBOX_GID: ${GIS_SANDBOX_GID:-1000}
+      OMNI_MINIO_EXTERNAL_ENDPOINT: http://${LAN_IP:?}:${MINIO_PORT:-19000}
+      GIS_RUNNER_URL: http://gis-runner:8090
+      GIS_RUNNER_TOKEN: ${GIS_RUNNER_TOKEN:?}
+    volumes:
+      - <<: *home
+        target: /app/deerflow-home
+
+  gis-runner:
+    stop_grace_period: 2m
+    profiles: [ai, full]
+    image: ${GIS_RUNNER_IMAGE:-omnifusion/gis-runner:local}
+    build:
+      context: ./deerflow
+      dockerfile: GisRunner.Dockerfile
+      additional_contexts:
+        gateway: service:deerflow-gateway
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    environment:
+      DEER_FLOW_PROJECT_ROOT: /app
+      DEER_FLOW_HOME: /app/backend/.deer-flow
+      DEER_FLOW_HOST_BASE_DIR: ${DEER_FLOW_HOST_BASE_DIR}
+      DEER_FLOW_CONFIG_PATH: /app/backend/gis-config.yaml
+      DEER_FLOW_SANDBOX_HOST: host.docker.internal
+      DEER_FLOW_SANDBOX_CONTAINER_USER: ${DEER_FLOW_SANDBOX_CONTAINER_USER:-}
+      DEER_FLOW_SANDBOX_CPUS: "4"
+      DEER_FLOW_SANDBOX_MEMORY: 8g
+      GIS_SANDBOX_IMAGE: ${GIS_SANDBOX_IMAGE:-omnifusion/gis-aio-sandbox:1.1.0}
+      GIS_CONTAINER_PREFIX: ${COMPOSE_PROJECT_NAME}-gis-sandbox
+      GIS_RUNNER_TOKEN: ${GIS_RUNNER_TOKEN:?}
+      OMNI_CORE_CALLBACK_URL: ${OMNI_CORE_CALLBACK_URL:-http://core-service:8080}
+      GIS_ENABLED: ${GIS_ENABLED:-false}
+      GIS_PROVIDER_KEEPALIVE_SECONDS: ${GIS_PROVIDER_KEEPALIVE_SECONDS:-60}
+      GIS_JOB_HEARTBEAT_SECONDS: ${GIS_JOB_HEARTBEAT_SECONDS:-30}
+      GIS_CALLBACK_RETRY_MAX: ${GIS_CALLBACK_RETRY_MAX:-5}
+      GIS_WORK_HOST_ROOT: ${GIS_WORK_HOST_ROOT:-}
+      GIS_REQUIRE_WORK_QUOTA: ${GIS_REQUIRE_WORK_QUOTA:-true}
+      GIS_SANDBOX_GID: ${GIS_SANDBOX_GID:-1000}
+      GIS_MAX_CONCURRENT_JOBS: ${GIS_MAX_CONCURRENT_JOBS:-1}
+    volumes:
+      - *home
+      # The existing home is only a placeholder for disabled installations.
+      - type: bind
+        source: ${GIS_WORK_HOST_ROOT:-${DEER_FLOW_HOST_BASE_DIR:?}}
+        target: /app/gis-work
+        bind:
+          create_host_path: false
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./deerflow/gis-config.yaml:/app/backend/gis-config.yaml:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/ready',timeout=5)"]
+      interval: 15s
+      timeout: 7s
+      start_period: 45s
+      retries: 4

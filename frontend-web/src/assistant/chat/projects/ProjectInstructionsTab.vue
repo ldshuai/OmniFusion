@@ -324,7 +324,7 @@ async function trackFact(factId: string) {
 }
 .meter-track {
   height: 2px;
-  background: rgba(104, 159, 255, 0.12);
+  background: var(--color-border);
 }
 .meter-fill {
   height: 100%;

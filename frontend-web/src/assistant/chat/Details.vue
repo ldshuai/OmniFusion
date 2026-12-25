@@ -19,7 +19,9 @@
       <label
         ><input type="checkbox" v-model="s.pageEnabled" /> 关联页面 · {{ page?.targetRef || '当前页面' }}</label
       >
-      <p v-for="(r, i) in s.refs" :key="r">{{ r }} <button @click="s.refs.splice(i, 1)">移除</button></p>
+      <p v-for="(r, i) in s.refs" :key="r.kind + ':' + (r.parentId || '') + ':' + r.id">
+        {{ r.label }} <button @click="s.refs.splice(i, 1)">移除</button>
+      </p>
       <p v-for="a in s.draftFiles" :key="a.fileRef">{{ a.name || a.resourceRef }}</p>
       <button class="subtle" @click="emit('refs')">＋ 引用资源</button>
       <h3>前往业务页面</h3>
