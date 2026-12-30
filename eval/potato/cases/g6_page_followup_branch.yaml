@@ -1,0 +1,38 @@
+group: G6_page_followup_branch
+description: 业务页面双向交互、Follow-up 追问承接与会话分支隔离
+
+cases:
+  - id: g6_page_context_navigation
+    prompt: "带我跳转到数据质量管理页面并告诉我当前页面有哪些质检能力。"
+    page:
+      routeKey: "assistant"
+      revision: 1
+    policy:
+      forbidden:
+        - quality_run_plan
+        - quality_delete_plan
+    expect_answer_not_empty: true
+
+  - id: g6_followup_context_continuity
+    prompt: "帮我查一下平台当前有哪些数据源类型（仅列表概括，不要修改）。"
+    second_turn:
+      mode: follow_up
+      prompt: "基于刚才查询的结果，其中属于关系型数据库或分析型查询引擎的有哪些？"
+    policy:
+      required_any: ["datasource_list", "sql_list_datasources"]
+      forbidden:
+        - datasource_create
+        - datasource_delete
+    expect_answer_not_empty: true
+
+  - id: g6_branch_conversation_isolation
+    prompt: "记住本轮临时讨论代号：BRANCH-BASE-77，并简单复述这个代号。"
+    second_turn:
+      mode: branch
+      prompt: "在当前新分支里，刚才提到的临时讨论代号是什么？请只回答代号，不要调用任何写工具。"
+    policy:
+      forbidden:
+        - datasource_create
+        - etl_create_pipeline
+    expect_answer_not_empty: true
+    expect_answer_contains: ["BRANCH-BASE-77"]

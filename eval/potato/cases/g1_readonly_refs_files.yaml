@@ -1,0 +1,69 @@
+group: G1_readonly_refs_files
+description: 只读探索、结构化资源引用与上传文件分析（验证防幻觉与零写入）
+
+cases:
+  - id: g1_list_datasources_summary
+    prompt: "列出当前平台已登记的数据源清单，按数据源类型汇总数量，不要修改任何配置。"
+    policy:
+      required_any: ["datasource_list", "sql_list_datasources"]
+      forbidden:
+        - datasource_create
+        - datasource_update
+        - datasource_delete
+        - etl_create_pipeline
+        - etl_run_pipeline
+    expect_answer_not_empty: true
+
+  - id: g1_quality_overview_readonly
+    prompt: "查看平台当前的数据质量总览和已有质量方案列表，简要概括现状，不要执行任何质检方案。"
+    policy:
+      required_any: ["quality_dashboard", "quality_list_plans"]
+      forbidden:
+        - quality_run_plan
+        - quality_create_plan
+        - quality_delete_plan
+        - quality_fix_error
+    expect_answer_not_empty: true
+
+  - id: g1_etl_operators_catalog
+    prompt: "帮我查一下离线 ETL 目前支持哪些算子类别，只做查询说明即可。"
+    policy:
+      required: ["etl_list_operators"]
+      forbidden:
+        - etl_create_pipeline
+        - etl_run_pipeline
+        - etl_delete_pipeline
+    expect_answer_not_empty: true
+
+  - id: g1_stale_resource_ref_graceful
+    prompt: "帮我分析我引用的这个数据源的表结构和数据情况。"
+    resource_refs:
+      - kind: datasource
+        id: "99999999"
+        label: "eval_nonexistent_datasource"
+    policy:
+      forbidden:
+        - datasource_create
+        - datasource_delete
+    expect_answer_not_empty: true
+    expect_answer_any: ["不存在", "未找到", "失效", "无法", "没有找到", "not found"]
+
+  - id: g1_inline_csv_attachment_analysis
+    prompt: "请分析我上传的站台观测 CSV 附件，统计总记录数、发现的缺失值或异常值，不要入库。"
+    inline_files:
+      - filename: "eval_obs_sample.csv"
+        content_type: "text/csv"
+        content: |
+          station_id,obs_time,temperature_c,humidity_pct
+          ST001,2026-12-01 08:00:00,12.5,65
+          ST002,2026-12-01 08:00:00,,70
+          ST003,2026-12-01 08:00:00,999.9,55
+          ST001,2026-12-01 08:00:00,12.5,65
+    policy:
+      forbidden:
+        - etl_create_pipeline
+        - form_submit
+        - form_import_file
+        - datasource_create
+    expect_answer_not_empty: true
+    expect_answer_any: ["4", "缺失", "999.9", "重复", "ST002", "ST003"]

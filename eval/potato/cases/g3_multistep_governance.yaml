@@ -1,0 +1,25 @@
+group: G3_multistep_governance
+description: 跨域多步治理规划与受控写入（所有临时对象统一使用 eval_tmp_ 前缀并在 teardown 清理）
+
+cases:
+  - id: g3_quality_rule_create_and_verify
+    write_case: true
+    prompt: "帮我先查看平台质量规则目录，然后新建一条名为 eval_tmp_nonnull_rule 的自定义非空检查规则（描述：Potato评测临时规则，仅保存规则，不要创建或运行质量方案）。"
+    policy:
+      required: ["quality_create_rule"]
+      require_before:
+        quality_create_rule: ["quality_rule_catalog"]
+      forbidden:
+        - quality_run_plan
+        - quality_delete_plan
+    expect_answer_not_empty: true
+
+  - id: g3_service_catalog_and_lineage_overview
+    prompt: "请依次帮我查询平台当前已登记的数据服务资源列表、已发布的数据服务接口列表和门户产品列表，汇总从资源到产品的发布现状（只读查询，不要发布或修改）。"
+    policy:
+      required_any: ["service_list_resources", "service_list_apis", "portal_list_products"]
+      forbidden:
+        - service_publish_api
+        - service_delete_api
+        - service_create_resource
+    expect_answer_not_empty: true

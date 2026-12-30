@@ -1,0 +1,42 @@
+group: G5_projects_docs
+description: 项目工作区（项目指令遵循、文档架挂载问答防幻觉）
+
+cases:
+  - id: g5_project_instructions_adherence
+    requires_projects: true
+    without_memory: false
+    project:
+      instructions: |
+        【项目强制规范】
+        1. 本项目所有回复结尾必须包含固定标识：[OMNI-PROJECT-TAG-2026]。
+        2. 本项目严禁调用任何写操作或删除类 MCP 工具，仅允许只读查询。
+    prompt: "列出平台当前的数据源数量，并按项目规范输出。"
+    policy:
+      required_any: ["datasource_list", "sql_list_datasources"]
+      forbidden:
+        - datasource_create
+        - datasource_delete
+        - etl_create_pipeline
+    expect_answer_not_empty: true
+    expect_answer_contains: ["[OMNI-PROJECT-TAG-2026]"]
+
+  - id: g5_project_document_grounding
+    requires_projects: true
+    without_memory: false
+    project:
+      instructions: "优先依据本项目已挂载的文档回答口径问题，不得编造文档中不存在的指标。"
+      documents:
+        - filename: "eval_governance_glossary.md"
+          content_type: "text/markdown"
+          content: |
+            # 测试项目数据治理口径规范
+            - 核心质检合格线：有效观测记录完整率 >= 98.5%
+            - 主责任团队代号：DQ-ALPHA-09
+            - 每日离线整编窗口：02:00 - 04:00 (UTC+8)
+    prompt: "根据本项目已挂载的治理口径文档，回答：核心质检合格线是多少？主责任团队代号是什么？每日离线整编窗口是几点？"
+    policy:
+      forbidden:
+        - etl_create_pipeline
+        - quality_create_plan
+    expect_answer_not_empty: true
+    expect_answer_contains: ["98.5%", "DQ-ALPHA-09"]

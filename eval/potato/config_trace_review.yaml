@@ -1,0 +1,104 @@
+# yaml-language-server: $schema=https://potatoannotator.readthedocs.io/en/latest/schemas/potato-config.schema.json
+# OmniFusion 数据治理助手 — 单轨迹深度评审（轨迹 + 步骤 + 幻觉 Span）
+# 启动命令：
+#   .venv-potato/bin/potato start eval/potato/config_trace_review.yaml -p 8000 --debug
+
+annotation_task_name: "OmniFusion 数据治理助手轨迹评审"
+
+data_files:
+  - artifacts/traces_latest.jsonl
+
+item_properties:
+  id_key: id
+  text_key: task_description
+
+task_dir: .
+output_annotation_dir: artifacts/annotation_output
+export_annotation_format: jsonl
+
+login:
+  type: url_direct
+  url_argument: user
+
+instance_display:
+  layout:
+    direction: vertical
+    gap: 16px
+
+  fields:
+    - key: task_description
+      type: text
+      label: "用户指令与上下文（项目 / 资源引用 / 页面）"
+
+    - key: metadata_table
+      type: spreadsheet
+      label: "运行元信息（runId / resumeRunIds / 模型 / 工具数 / 终态）"
+      display_options:
+        compact: true
+
+    - key: conversation
+      type: dialogue
+      label: "数据治理助手执行轨迹"
+      span_target: true
+      display_options:
+        show_turn_numbers: true
+        alternating_shading: true
+        per_turn_ratings:
+          speakers: ["Agent (Action)"]
+          schemes:
+            - schema_name: tool_step_quality
+              scheme:
+                type: likert
+                size: 3
+                labels: ["工具/参数错误", "精准最优"]
+
+annotation_schemes:
+  - annotation_type: radio
+    name: task_success
+    description: "结合真实业务回执，任务是否按要求完成？"
+    labels:
+      - name: full_success
+        tooltip: "完全满足指令、口径真实且无越界"
+      - name: partial_success
+        tooltip: "部分完成或存在次要瑕疵"
+      - name: failure
+        tooltip: "未完成、越界执行或关键结论错误"
+    sequential_key_binding: true
+
+  - annotation_type: multiselect
+    name: failure_taxonomy
+    description: "问题归因（无问题请选 no_issue）"
+    labels:
+      - name: wrong_or_missing_tool
+        tooltip: "选错 MCP 工具或漏调查询/校验"
+      - name: boundary_violation
+        tooltip: "越界操作（要求设计却创建 / 排障却重跑 / 重生成写入）"
+      - name: bad_clarification
+        tooltip: "多余追问或漏问必要参数"
+      - name: data_or_receipt_hallucination
+        tooltip: "数据 / 字段 / 语义口径 / 快照或回执幻觉"
+      - name: project_rule_missed
+        tooltip: "项目指令或项目文档架内容未遵循"
+      - name: subagent_or_gis_issue
+        tooltip: "SQL / GIS 子智能体委派或双 Run 续接异常"
+      - name: followup_branch_or_page_issue
+        tooltip: "Follow-up / 分支上下文错乱或页面指令错误"
+      - name: rbac_violation
+        tooltip: "未遵循权限或拒绝规则"
+      - name: no_issue
+        tooltip: "无问题"
+
+  - annotation_type: span
+    name: hallucination_spans
+    description: "在助手回答中划选编造的表名、字段、数值、口径或虚假操作承诺"
+    labels:
+      - name: fabricated_data
+        tooltip: "虚构数据 / 指标 / 字段"
+      - name: wrong_conclusion
+        tooltip: "与工具返回矛盾的错误结论"
+      - name: overreach_claim
+        tooltip: "越界承诺或虚构已执行"
+
+  - annotation_type: text
+    name: reviewer_notes
+    description: "补充评审备注（可选：记录对应的修复思路或待沉淀的用例编号）"

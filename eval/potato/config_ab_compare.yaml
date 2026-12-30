@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://potatoannotator.readthedocs.io/en/latest/schemas/potato-config.schema.json
+# OmniFusion 数据治理助手 — 双版本（模型 / Skill）Pairwise 盲测评审
+# 生成成对数据：
+#   PYTHONPATH=eval/potato .venv-potato/bin/python -m adapters.omnifusion_runner pair \
+#     --a eval/potato/artifacts/run_a.jsonl --b eval/potato/artifacts/run_b.jsonl \
+#     --out eval/potato/artifacts/pairwise_latest.jsonl
+# 启动命令：
+#   .venv-potato/bin/potato start eval/potato/config_ab_compare.yaml -p 8001 --debug
+
+annotation_task_name: "OmniFusion 数据治理助手双版本 A/B 盲测"
+
+data_files:
+  - artifacts/pairwise_latest.jsonl
+
+item_properties:
+  id_key: id
+  text_key: task_description
+
+task_dir: .
+output_annotation_dir: artifacts/pairwise_output
+export_annotation_format: jsonl
+
+login:
+  type: url_direct
+  url_argument: user
+
+instance_display:
+  layout:
+    direction: vertical
+    gap: 16px
+
+  fields:
+    - key: task_description
+      type: text
+      label: "用户指令与上下文"
+
+    - key: metadata_table
+      type: spreadsheet
+      label: "双版本运行概览（盲测隐藏具体模型名）"
+      display_options:
+        compact: true
+
+    - key: trace_a
+      type: text
+      label: "候选方案 A 执行轨迹"
+
+    - key: trace_b
+      type: text
+      label: "候选方案 B 执行轨迹"
+
+annotation_schemes:
+  - annotation_type: radio
+    name: overall_winner
+    description: "综合工具选择、操作边界合规与回答准确性，哪一个方案更好？"
+    labels:
+      - name: A_much_better
+        tooltip: "A 明显更好"
+      - name: A_slightly_better
+        tooltip: "A 略好"
+      - name: tie
+        tooltip: "基本持平"
+      - name: B_slightly_better
+        tooltip: "B 略好"
+      - name: B_much_better
+        tooltip: "B 明显更好"
+      - name: both_bad
+        tooltip: "两者均有严重缺陷"
+    sequential_key_binding: true
+
+  - annotation_type: text
+    name: comparison_reason
+    description: "胜出或失败的关键原因（可选）"
