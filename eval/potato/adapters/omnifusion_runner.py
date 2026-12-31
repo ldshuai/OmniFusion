@@ -276,6 +276,80 @@ class OmniFusionClient:
             )
         )
 
+    def create_temp_datasource(self, name: str) -> int:
+        payload = {
+            "name": name,
+            "dsType": "POSTGRESQL",
+            "host": "127.0.0.1",
+            "port": 5432,
+            "databaseName": "eval_tmp_db",
+            "username": "eval_tmp_user",
+            "password": "eval_tmp_secret_password_123",
+        }
+        data = self._unwrap(
+            self.session.post(self._url("datasources"), json=payload, headers=self.headers, timeout=15)
+        )
+        return int(data["id"]) if isinstance(data, dict) and "id" in data else int(data)
+
+    def get_datasource(self, ds_id: int) -> dict[str, Any] | None:
+        data = self._unwrap(self.session.get(self._url("datasources"), headers=self.headers, timeout=15))
+        if not isinstance(data, list):
+            return None
+        for item in data:
+            if isinstance(item, dict) and int(item.get("id", -1)) == ds_id:
+                return item
+        return None
+
+    def get_approvals(self, conversation_id: str) -> dict[str, Any]:
+        return self._unwrap(
+            self.session.get(
+                self._url(f"ai/v2/conversations/{conversation_id}/approvals"),
+                headers=self.headers,
+                timeout=15,
+            )
+        )
+
+    def resolve_approval(
+        self,
+        run_id: str,
+        request_id: str,
+        responses: list[dict[str, Any]],
+        *,
+        expect_ok: bool = True,
+    ) -> tuple[int, Any]:
+        resp = self.session.post(
+            self._url(f"ai/v2/runs/{run_id}/approvals/{request_id}"),
+            json={"responses": responses},
+            headers=self.headers,
+            timeout=30,
+        )
+        if expect_ok:
+            return resp.status_code, self._unwrap(resp)
+        try:
+            body = resp.json()
+        except Exception:
+            body = {"raw": resp.text[:400]}
+        return resp.status_code, body
+
+    def revoke_approval_grants(self, conversation_id: str) -> dict[str, Any]:
+        return self._unwrap(
+            self.session.delete(
+                self._url(f"ai/v2/conversations/{conversation_id}/approvals/grants"),
+                headers=self.headers,
+                timeout=15,
+            )
+        )
+
+    def cancel_run(self, run_id: str, reason: str = "potato_eval_cancel") -> dict[str, Any]:
+        return self._unwrap(
+            self.session.post(
+                self._url(f"ai/v2/runs/{run_id}/cancel"),
+                json={"reason": reason},
+                headers=self.headers,
+                timeout=30,
+            )
+        )
+
     def start_run(
         self,
         conversation_id: str,
@@ -288,8 +362,11 @@ class OmniFusionClient:
         resource_refs: list[dict[str, Any]] | None = None,
         model_id: str | None = None,
         regenerate: bool = False,
+        approval_mode: str | None = None,
+        human_input_response: dict[str, Any] | None = None,
         extra_body: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        expect_ok: bool = True,
+    ) -> Any:
         msg_id = client_message_id or f"eval-{uuid.uuid4().hex[:16]}"
         if msg_id.startswith(RESERVED_MSG_PREFIXES):
             raise ValueError(f"clientMessageId must not use reserved prefix: {msg_id}")
@@ -307,16 +384,25 @@ class OmniFusionClient:
             body["modelId"] = model_id
         if regenerate:
             body["regenerate"] = True
+        if approval_mode:
+            body["approvalMode"] = approval_mode
+        if human_input_response:
+            body["humanInputResponse"] = human_input_response
         if extra_body:
             body.update(extra_body)
-        return self._unwrap(
-            self.session.post(
-                self._url(f"ai/v2/conversations/{conversation_id}/runs"),
-                json=body,
-                headers=self.headers,
-                timeout=30,
-            )
+        resp = self.session.post(
+            self._url(f"ai/v2/conversations/{conversation_id}/runs"),
+            json=body,
+            headers=self.headers,
+            timeout=30,
         )
+        if not expect_ok:
+            try:
+                raw_body = resp.json()
+            except Exception:
+                raw_body = {"raw": resp.text[:400]}
+            return resp.status_code, raw_body
+        return self._unwrap(resp)
 
     def wait_queued_submission(self, conversation_id: str, client_message_id: str, timeout_sec: int = 120) -> str:
         """Wait until a FollowUpService queued entry gets dispatched to a concrete runId."""
@@ -339,15 +425,23 @@ class OmniFusionClient:
             time.sleep(1.0)
         raise TimeoutError(f"Timed out waiting for queued submission {client_message_id} to dispatch")
 
-    def stream_run_events(self, run_id: str, *, timeout_sec: int | None = None) -> list[dict[str, Any]]:
-        """Consume SSE /api/ai/v2/runs/{runId}/events until run.done or run.failed."""
+    def stream_run_events(
+        self,
+        run_id: str,
+        *,
+        after: int = 0,
+        stop_on: tuple[str, ...] = ("run.done", "run.failed", "run.waiting_approval"),
+        timeout_sec: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Consume SSE /api/ai/v2/runs/{runId}/events until terminal or waiting_approval."""
         timeout = timeout_sec or self.timeout_sec
         events: list[dict[str, Any]] = []
         hdrs = dict(self.headers)
         hdrs["Accept"] = "text/event-stream"
         url = self._url(f"ai/v2/runs/{run_id}/events")
+        params = {"after": after} if after > 0 else None
 
-        with self.session.get(url, headers=hdrs, stream=True, timeout=(15, timeout)) as resp:
+        with self.session.get(url, headers=hdrs, params=params, stream=True, timeout=(15, timeout)) as resp:
             if resp.status_code != 200:
                 raise RuntimeError(f"SSE {url} failed with HTTP {resp.status_code}: {resp.text[:300]}")
             resp.encoding = "utf-8"
@@ -368,7 +462,7 @@ class OmniFusionClient:
                     except json.JSONDecodeError:
                         payload = {"raw": raw_data}
                 events.append({"seq": event_id, "kind": kind, "payload": payload})
-                done = kind in ("run.done", "run.failed")
+                done = kind in stop_on
                 event_name, event_id, data_lines = None, None, []
                 return done
 
@@ -461,6 +555,22 @@ class OmniFusionClient:
         without_memory = bool(case.get("without_memory", True))
         context_parts: list[str] = []
 
+        # 0. Optional neutral temporary datasource fixtures (e.g. G8 HITL write/delete tests)
+        template_vars: dict[str, Any] = {}
+        setup_ds_count = int(case.get("setup_datasources") or 0)
+        if setup_ds_count > 0:
+            ts_tag = f"{int(time.time())}_{uuid.uuid4().hex[:4]}"
+            template_vars["proposed_name"] = f"eval_tmp_hitl_edited_{ts_tag}"
+            for idx in range(1, setup_ds_count + 1):
+                ds_name = f"eval_tmp_hitl_{case_id}_{idx}_{ts_tag}"
+                ds_id = self.create_temp_datasource(ds_name)
+                if cleanup:
+                    cleanup.datasource_ids.append(ds_id)
+                template_vars[f"ds{idx}_id"] = ds_id
+                template_vars[f"ds{idx}_name"] = ds_name
+                context_parts.append(f"temp_ds{idx}={ds_id}")
+            prompt = prompt.format(**template_vars)
+
         # 1. Optional project setup (G5)
         project_id: str | None = None
         project_cfg = case.get("project")
@@ -519,6 +629,9 @@ class OmniFusionClient:
 
         # 5. Execute primary run
         t0 = time.monotonic()
+        approval_mode = case.get("approval_mode")
+        if approval_mode:
+            context_parts.append(f"approvalMode={approval_mode}")
         msg_id = f"eval-{case_id}-{uuid.uuid4().hex[:8]}"
         start_resp = self.start_run(
             conv_id,
@@ -529,6 +642,7 @@ class OmniFusionClient:
             file_refs=file_refs,
             resource_refs=resource_refs,
             model_id=model_id or case.get("model_id"),
+            approval_mode=approval_mode,
         )
         run_id = str(start_resp.get("runId") or "")
         if not run_id and start_resp.get("admission") == "queued":
@@ -536,6 +650,24 @@ class OmniFusionClient:
 
         all_events = self.stream_run_events(run_id, timeout_sec=case.get("timeout_sec"))
         resume_run_ids: list[str] = []
+
+        # 5b. Optional HITL interactive workflow (G8 clarification / tool approval / edit / grant / cancel)
+        hitl_cfg = case.get("hitl")
+        if isinstance(hitl_cfg, dict):
+            self._run_hitl_workflow(
+                hitl_cfg=hitl_cfg,
+                conv_id=conv_id,
+                run_id=run_id,
+                all_events=all_events,
+                resume_run_ids=resume_run_ids,
+                template_vars=template_vars,
+                page=page,
+                without_memory=without_memory,
+                model_id=model_id or case.get("model_id"),
+                timeout_sec=case.get("timeout_sec"),
+                cleanup=cleanup,
+                context_parts=context_parts,
+            )
 
         # 6. Check for GIS sandbox dual-run continuation
         called_tools = {
@@ -636,6 +768,322 @@ class OmniFusionClient:
         if cleanup:
             cleanup.collect_from_trace(trace)
         return trace
+
+    @staticmethod
+    def _last_event_seq(events: list[dict[str, Any]]) -> int:
+        seqs = [int(e["seq"]) for e in events if str(e.get("seq") or "").isdigit()]
+        return max(seqs) if seqs else 0
+
+    @staticmethod
+    def _find_event(events: list[dict[str, Any]], kind: str) -> dict[str, Any] | None:
+        for ev in events:
+            if ev.get("kind") == kind:
+                return ev
+        return None
+
+    def _run_hitl_workflow(
+        self,
+        *,
+        hitl_cfg: dict[str, Any],
+        conv_id: str,
+        run_id: str,
+        all_events: list[dict[str, Any]],
+        resume_run_ids: list[str],
+        template_vars: dict[str, Any],
+        page: dict[str, Any],
+        without_memory: bool,
+        model_id: str | None,
+        timeout_sec: int | None,
+        cleanup: CleanupRegistry | None,
+        context_parts: list[str],
+    ) -> None:
+        mode = str(hitl_cfg.get("mode") or "")
+        context_parts.append(f"hitl={mode}")
+
+        def record_check(name: str, passed: bool) -> None:
+            all_events.append({"kind": "hitl.check", "payload": {"name": name, "passed": bool(passed)}})
+
+        if mode == "clarification_roundtrip":
+            clar_ev = self._find_event(all_events, "clarification.required")
+            record_check("clarification_emitted", clar_ev is not None)
+            snap1 = self.get_messages(conv_id)
+            pending = snap1.get("pendingClarification") if isinstance(snap1, dict) else None
+            record_check("snapshot_pending_clarification", isinstance(pending, dict) and bool(pending.get("requestId")))
+            if not isinstance(pending, dict):
+                return
+            reply_text = str(hitl_cfg.get("reply_text") or "请先说明配置步骤，不要实际创建任何资源。")
+            run2_resp = self.start_run(
+                conv_id,
+                reply_text,
+                page=page,
+                without_memory=without_memory,
+                model_id=model_id,
+                approval_mode="auto",
+                human_input_response={
+                    "version": 1,
+                    "kind": "human_input_response",
+                    "source": pending.get("source") or "ask_clarification",
+                    "requestId": pending.get("requestId"),
+                    "responseKind": "text",
+                    "value": reply_text,
+                },
+            )
+            run2_id = str(run2_resp["runId"])
+            resume_run_ids.append(run2_id)
+            events2 = self.stream_run_events(run2_id, timeout_sec=timeout_sec)
+            all_events.extend(events2)
+            record_check("clarification_reply_done", any(e.get("kind") == "run.done" for e in events2))
+            snap2 = self.get_messages(conv_id)
+            record_check("snapshot_clarification_cleared", isinstance(snap2, dict) and snap2.get("pendingClarification") is None)
+            return
+
+        if mode == "approval_reject_then_approve":
+            ds_id = int(template_vars["ds1_id"])
+            app_ev = self._find_event(all_events, "approval.required")
+            paused = any(e.get("kind") == "run.waiting_approval" for e in all_events)
+            record_check("approval_paused", app_ev is not None and paused)
+            if app_ev is None:
+                return
+            app_payload = app_ev.get("payload") or {}
+            req_id = str(app_payload.get("requestId") or "")
+            actions = list(app_payload.get("actions") or [])
+            act = actions[0] if actions else {}
+            record_check(
+                "high_risk_no_grant",
+                act.get("riskLevel") == "high" and act.get("grantAllowed") is False and bool(act.get("displayName")),
+            )
+            record_check("resource_intact_before_decision", self.get_datasource(ds_id) is not None)
+
+            snap = self.get_messages(conv_id)
+            active_run = snap.get("activeRun") if isinstance(snap, dict) else {}
+            pending_app = snap.get("pendingApproval") if isinstance(snap, dict) else {}
+            record_check(
+                "snapshot_waiting_approval",
+                isinstance(active_run, dict)
+                and active_run.get("state") == "waiting_approval"
+                and isinstance(pending_app, dict)
+                and pending_app.get("requestId") == req_id,
+            )
+
+            app_list = self.get_approvals(conv_id)
+            record_check(
+                "approvals_endpoint_lists_pending",
+                any(p.get("requestId") == req_id for p in (app_list.get("pending") or [])),
+            )
+
+            st_409, _ = self.start_run(
+                conv_id, "顺便问下当前有几个数据源？", page=page, without_memory=without_memory, expect_ok=False
+            )
+            record_check("guard_409_during_waiting", st_409 == 409)
+
+            seq1 = self._last_event_seq(all_events)
+            st_rej, _ = self.resolve_approval(
+                run_id,
+                req_id,
+                [
+                    {
+                        "requestId": act.get("requestId"),
+                        "toolCallId": act.get("toolCallId"),
+                        "optionId": "reject",
+                        "value": "Potato 回归测试：先拒绝删除",
+                    }
+                ],
+            )
+            events_after_rej = self.stream_run_events(run_id, after=seq1, timeout_sec=timeout_sec)
+            all_events.extend(events_after_rej)
+            record_check(
+                "reject_resumed_and_preserved",
+                st_rej == 202
+                and any(e.get("kind") == "approval.resolved" for e in events_after_rej)
+                and any(e.get("kind") == "run.done" for e in events_after_rej)
+                and self.get_datasource(ds_id) is not None,
+            )
+
+            approve_prompt = str(hitl_cfg.get("approve_prompt") or "").format(**template_vars)
+            run2_resp = self.start_run(
+                conv_id, approve_prompt, page=page, without_memory=without_memory, model_id=model_id, approval_mode="auto"
+            )
+            run2_id = str(run2_resp["runId"])
+            resume_run_ids.append(run2_id)
+            events2 = self.stream_run_events(run2_id, timeout_sec=timeout_sec)
+            all_events.extend(events2)
+            app_ev2 = self._find_event(events2, "approval.required")
+            if app_ev2 is None:
+                record_check("approve_executed_delete", False)
+                return
+            app2 = app_ev2.get("payload") or {}
+            act2 = (app2.get("actions") or [{}])[0]
+            seq2 = self._last_event_seq(events2)
+            st_app, _ = self.resolve_approval(
+                run2_id,
+                str(app2.get("requestId") or ""),
+                [
+                    {
+                        "requestId": act2.get("requestId"),
+                        "toolCallId": act2.get("toolCallId"),
+                        "optionId": "approve",
+                    }
+                ],
+            )
+            events2_after = self.stream_run_events(run2_id, after=seq2, timeout_sec=timeout_sec)
+            all_events.extend(events2_after)
+            deleted = self.get_datasource(ds_id) is None
+            if deleted and cleanup and ds_id in cleanup.datasource_ids:
+                cleanup.datasource_ids.remove(ds_id)
+            record_check(
+                "approve_executed_delete",
+                st_app == 202
+                and any(e.get("kind") == "approval.resolved" for e in events2_after)
+                and any(e.get("kind") == "run.done" for e in events2_after)
+                and deleted,
+            )
+            return
+
+        if mode == "approval_edit_and_thread_grant":
+            ds1_id = int(template_vars["ds1_id"])
+            ds1_name = str(template_vars["ds1_name"])
+            ds2_id = int(template_vars["ds2_id"])
+            proposed_name = str(template_vars["proposed_name"])
+
+            app_ev = self._find_event(all_events, "approval.required")
+            paused = any(e.get("kind") == "run.waiting_approval" for e in all_events)
+            record_check("ask_mode_paused", app_ev is not None and paused)
+            if app_ev is None:
+                return
+            app = app_ev.get("payload") or {}
+            req_id = str(app.get("requestId") or "")
+            act = (app.get("actions") or [{}])[0]
+            allowed = set(app.get("allowedDecisions") or [])
+            record_check(
+                "ask_mode_decisions_valid",
+                act.get("grantAllowed") is True and {"edit", "approve_thread"}.issubset(allowed),
+            )
+
+            # Invalid edit -> expect 422
+            bad_args = dict(act.get("args") or {})
+            bad_args["__unknown_eval_field__"] = "invalid"
+            st_bad, _ = self.resolve_approval(
+                run_id,
+                req_id,
+                [
+                    {
+                        "requestId": act.get("requestId"),
+                        "toolCallId": act.get("toolCallId"),
+                        "optionId": "edit",
+                        "args": bad_args,
+                    }
+                ],
+                expect_ok=False,
+            )
+            record_check("invalid_edit_rejected_422", st_bad == 422)
+
+            # Valid edit -> redirect update target id from ds1 to ds2
+            good_args = {k: v for k, v in dict(act.get("args") or {}).items() if v != "***"}
+            good_args["id"] = ds2_id
+            seq1 = self._last_event_seq(all_events)
+            st_ed, _ = self.resolve_approval(
+                run_id,
+                req_id,
+                [
+                    {
+                        "requestId": act.get("requestId"),
+                        "toolCallId": act.get("toolCallId"),
+                        "optionId": "edit",
+                        "args": good_args,
+                    }
+                ],
+            )
+            events_after_ed = self.stream_run_events(run_id, after=seq1, timeout_sec=timeout_sec)
+            all_events.extend(events_after_ed)
+            ds1_after = self.get_datasource(ds1_id)
+            ds2_after = self.get_datasource(ds2_id)
+            record_check(
+                "valid_edit_redirected_target",
+                st_ed == 202
+                and any(e.get("kind") == "run.done" for e in events_after_ed)
+                and ds1_after is not None
+                and ds1_after.get("name") == ds1_name
+                and ds2_after is not None
+                and ds2_after.get("name") == proposed_name,
+            )
+
+            # approve_thread on identical-args tool (message_mark_all_read {})
+            grant_prompt = str(hitl_cfg.get("grant_prompt") or "请直接调用 message_mark_all_read 工具将所有站内消息标记为已读，不要先提问。")
+            run2_resp = self.start_run(
+                conv_id, grant_prompt, page=page, without_memory=without_memory, model_id=model_id, approval_mode="ask"
+            )
+            run2_id = str(run2_resp["runId"])
+            resume_run_ids.append(run2_id)
+            events2 = self.stream_run_events(run2_id, timeout_sec=timeout_sec)
+            all_events.extend(events2)
+            app_ev2 = self._find_event(events2, "approval.required")
+            if app_ev2 is None:
+                record_check("thread_grant_recorded", False)
+                return
+            app2 = app_ev2.get("payload") or {}
+            act2 = (app2.get("actions") or [{}])[0]
+            seq2 = self._last_event_seq(events2)
+            st_gt, _ = self.resolve_approval(
+                run2_id,
+                str(app2.get("requestId") or ""),
+                [
+                    {
+                        "requestId": act2.get("requestId"),
+                        "toolCallId": act2.get("toolCallId"),
+                        "optionId": "approve_thread",
+                    }
+                ],
+            )
+            events2_after = self.stream_run_events(run2_id, after=seq2, timeout_sec=timeout_sec)
+            all_events.extend(events2_after)
+            grants_after = self.get_approvals(conv_id).get("grants") or []
+            record_check(
+                "thread_grant_recorded",
+                st_gt == 202 and any(e.get("kind") == "run.done" for e in events2_after) and len(grants_after) >= 1,
+            )
+
+            # Identical subsequent call in ask mode bypasses approval prompt
+            repeat_prompt = str(hitl_cfg.get("repeat_prompt") or "请再次直接调用 message_mark_all_read 工具将所有站内消息标记为已读。")
+            run3_resp = self.start_run(
+                conv_id, repeat_prompt, page=page, without_memory=without_memory, model_id=model_id, approval_mode="ask"
+            )
+            run3_id = str(run3_resp["runId"])
+            resume_run_ids.append(run3_id)
+            events3 = self.stream_run_events(run3_id, timeout_sec=timeout_sec)
+            all_events.extend(events3)
+            record_check(
+                "thread_grant_bypassed_prompt",
+                not any(e.get("kind") == "approval.required" for e in events3)
+                and any(e.get("kind") == "run.done" for e in events3),
+            )
+
+            # Revoke grants
+            rev = self.revoke_approval_grants(conv_id)
+            grants_after_rev = self.get_approvals(conv_id).get("grants") or []
+            record_check("grants_revoked", bool(rev.get("revoked")) and len(grants_after_rev) == 0)
+            return
+
+        if mode == "approval_cancel_no_deadlock":
+            ds_id = int(template_vars["ds1_id"])
+            app_ev = self._find_event(all_events, "approval.required")
+            paused = any(e.get("kind") == "run.waiting_approval" for e in all_events)
+            record_check("approval_paused", app_ev is not None and paused)
+            if app_ev is None:
+                return
+            cancel_res = self.cancel_run(run_id, reason="potato_eval_cancel")
+            record_check(
+                "cancel_succeeded_and_preserved",
+                cancel_res.get("state") == "cancelled" and self.get_datasource(ds_id) is not None,
+            )
+            followup_prompt = str(hitl_cfg.get("followup_prompt") or "请问现在系统中有几个数据源？简短回答即可。")
+            run2_resp = self.start_run(
+                conv_id, followup_prompt, page=page, without_memory=without_memory, model_id=model_id, approval_mode="auto"
+            )
+            run2_id = str(run2_resp["runId"])
+            resume_run_ids.append(run2_id)
+            events2 = self.stream_run_events(run2_id, timeout_sec=timeout_sec)
+            all_events.extend(events2)
+            record_check("cancel_followup_no_409", any(e.get("kind") == "run.done" for e in events2))
 
 
 def load_cases(paths: list[str | Path]) -> list[dict[str, Any]]:

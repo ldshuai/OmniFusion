@@ -57,15 +57,26 @@ PYTHONPATH=eval/potato .venv-potato/bin/python -m adapters.omnifusion_runner pro
 .venv-potato/bin/pytest eval/potato/tests/test_governance_eval.py -k "g1_" -v
 ```
 
-### 4.2 全量 G1–G7 评测并记录基线（包含受控 `eval_tmp_*` 写用例需加 `--run-write-cases`）
+### 4.2 全量 G1–G8 评测并记录基线（包含受控 `eval_tmp_*` 写用例与 G8 HITL 回归需加 `--run-write-cases`）
 
 ```bash
 .venv-potato/bin/pytest eval/potato/tests/test_governance_eval.py \
   --run-write-cases \
   --potato-threshold policy_compliance=1.0 \
   --potato-threshold authz_respected=1.0 \
+  --potato-threshold hitl_ok=1.0 \
   --potato-threshold required_tools_hit=0.85 \
   --potato-experiment gov-baseline-v1
+```
+
+### 4.2.1 单独运行 G8 Human-in-the-Loop（澄清 + 工具审批）回归
+
+```bash
+# 仅跑无副作用的 G8 用例（只读免打扰 + L1 结构化澄清）
+.venv-potato/bin/pytest eval/potato/tests/test_governance_eval.py -k "g8_" -v
+
+# 全量 G8 回归（含 L2 always_ask 拦截/拒批、ask 改参/会话授权撤销、取消防死锁，自动清理 eval_tmp_hitl_*）
+.venv-potato/bin/pytest eval/potato/tests/test_governance_eval.py -k "g8_" --run-write-cases --potato-threshold hitl_ok=1.0 -v
 ```
 
 ### 4.3 修改 Skill / 提示词 / 切换模型后对比基线

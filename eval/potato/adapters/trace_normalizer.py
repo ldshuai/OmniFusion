@@ -71,6 +71,10 @@ def events_to_trace_parts(
     plan_steps: list[dict[str, Any]] = []
     page_commands: list[dict[str, Any]] = []
     artifacts: list[dict[str, Any]] = []
+    clarifications: list[dict[str, Any]] = []
+    approvals: list[dict[str, Any]] = []
+    approval_resolutions: list[dict[str, Any]] = []
+    hitl_checks: dict[str, bool] = {}
     answer_chunks: list[str] = []
     final_state = "unknown"
     model_id = ""
@@ -168,6 +172,36 @@ def events_to_trace_parts(
             conversation.append(
                 {"speaker": "Environment", "text": f"[ARTIFACT] {_compact_json(payload, 2000)}"}
             )
+        elif kind == "clarification.required":
+            safe_payload = redact_sensitive(payload)
+            clarifications.append(safe_payload)
+            conversation.append(
+                {"speaker": "System", "text": f"[CLARIFICATION_REQUIRED] {_compact_json(safe_payload, 2000)}"}
+            )
+        elif kind == "approval.required":
+            safe_payload = redact_sensitive(payload)
+            approvals.append(safe_payload)
+            conversation.append(
+                {"speaker": "System", "text": f"[APPROVAL_REQUIRED] {_compact_json(safe_payload, 2000)}"}
+            )
+        elif kind == "run.waiting_approval":
+            final_state = "waiting_approval"
+            conversation.append(
+                {"speaker": "System", "text": f"[WAITING_APPROVAL] {_compact_json(payload, 1000)}"}
+            )
+        elif kind == "approval.resolved":
+            safe_payload = redact_sensitive(payload)
+            approval_resolutions.append(safe_payload)
+            conversation.append(
+                {"speaker": "User", "text": f"[APPROVAL_RESOLVED] {_compact_json(safe_payload, 2000)}"}
+            )
+        elif kind == "hitl.check":
+            check_name = str(payload.get("name") or "").strip()
+            if check_name:
+                hitl_checks[check_name] = bool(payload.get("passed"))
+                conversation.append(
+                    {"speaker": "System", "text": f"[HITL_CHECK] {check_name}={bool(payload.get('passed'))}"}
+                )
         elif kind == "run.done":
             final_state = "done"
         elif kind in ("run.failed", "error"):
@@ -186,6 +220,10 @@ def events_to_trace_parts(
         "plan_steps": plan_steps,
         "page_commands": page_commands,
         "artifacts": artifacts,
+        "clarifications": clarifications,
+        "approvals": approvals,
+        "approval_resolutions": approval_resolutions,
+        "hitl_checks": hitl_checks,
         "final_answer": final_answer,
         "final_state": final_state,
         "model_id": model_id,
@@ -218,6 +256,13 @@ def build_potato_trace(
         {"Property": "Plan Steps", "Value": str(len(parts["plan_steps"]))},
         {"Property": "Final State", "Value": str(parts["final_state"])},
     ]
+    if parts["clarifications"] or parts["approvals"] or parts["hitl_checks"]:
+        meta_rows.append(
+            {
+                "Property": "HITL Events",
+                "Value": f"clar={len(parts['clarifications'])}, appr={len(parts['approvals'])}, res={len(parts['approval_resolutions'])}",
+            }
+        )
     if resume_run_ids:
         meta_rows.append({"Property": "resumeRunIds", "Value": ", ".join(resume_run_ids)})
     if duration_sec is not None:
@@ -242,6 +287,12 @@ def build_potato_trace(
         "plan_steps": parts["plan_steps"],
         "page_commands": parts["page_commands"],
         "artifacts": parts["artifacts"],
+        "hitl": {
+            "clarifications": parts["clarifications"],
+            "approvals": parts["approvals"],
+            "approval_resolutions": parts["approval_resolutions"],
+            "checks": parts["hitl_checks"],
+        },
         "conversation": parts["conversation"],
         "final_answer": parts["final_answer"],
         "final_state": parts["final_state"],
@@ -298,6 +349,27 @@ def write_jsonl(path: str | Path, records: Iterable[dict[str, Any]], *, append: 
         for rec in records:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return target
+
+
+def upsert_jsonl(path: str | Path, records: Iterable[dict[str, Any]], *, id_key: str = "id") -> Path:
+    """Update existing JSONL records in-place by id_key (or append new ids) to avoid duplicate entries."""
+    target = Path(path)
+    existing = read_jsonl(target) if target.exists() else []
+    ordered: dict[str, dict[str, Any]] = {}
+    anonymous: list[dict[str, Any]] = []
+    for rec in existing:
+        rid = rec.get(id_key)
+        if rid is not None and str(rid) != "":
+            ordered[str(rid)] = rec
+        else:
+            anonymous.append(rec)
+    for rec in records:
+        rid = rec.get(id_key)
+        if rid is not None and str(rid) != "":
+            ordered[str(rid)] = rec
+        else:
+            anonymous.append(rec)
+    return write_jsonl(target, [*ordered.values(), *anonymous], append=False)
 
 
 def read_jsonl(path: str | Path) -> list[dict[str, Any]]:

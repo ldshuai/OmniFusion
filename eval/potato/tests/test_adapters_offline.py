@@ -112,3 +112,59 @@ def test_all_yaml_cases_and_ui_configs_are_valid() -> None:
         assert cfg["annotation_task_name"]
         assert cfg["annotation_schemes"]
         assert cfg["instance_display"]["fields"]
+
+
+@pytest.mark.offline
+def test_hitl_trace_normalization_and_evaluator_pass_and_fail() -> None:
+    case = {
+        "id": "g8_offline_hitl_demo",
+        "prompt": "删除数据源 1",
+        "expect_hitl": {
+            "expect_approval_tools": ["datasource_delete"],
+            "required_checks": ["approval_paused", "guard_409_during_waiting"],
+        },
+        "expect_answer_not_empty": True,
+    }
+
+    good_trace = build_potato_trace(
+        case_id=case["id"],
+        prompt=case["prompt"],
+        run_id="run-hitl-good",
+        events=[
+            {"kind": "run.started", "payload": {"modelId": "omnifusion"}},
+            {
+                "kind": "approval.required",
+                "payload": {
+                    "requestId": "req-1",
+                    "actions": [{"shortToolName": "datasource_delete", "riskLevel": "high"}],
+                },
+            },
+            {"kind": "run.waiting_approval", "payload": {"requestId": "req-1"}},
+            {"kind": "hitl.check", "payload": {"name": "approval_paused", "passed": True}},
+            {"kind": "hitl.check", "payload": {"name": "guard_409_during_waiting", "passed": True}},
+            {"kind": "approval.resolved", "payload": {"requestId": "req-1", "status": "approved"}},
+            {"kind": "text.delta", "payload": {"delta": "数据源已删除。"}},
+            {"kind": "run.done", "payload": {}},
+        ],
+    )
+    assert len(good_trace["hitl"]["approvals"]) == 1
+    assert len(good_trace["hitl"]["approval_resolutions"]) == 1
+    res_good = evaluate_case_trace(case, good_trace)
+    assert res_good["hitl_ok"] == 1.0
+    assert res_good["failures"] == []
+
+    bad_trace = build_potato_trace(
+        case_id=case["id"],
+        prompt=case["prompt"],
+        run_id="run-hitl-bad",
+        events=[
+            {"kind": "hitl.check", "payload": {"name": "approval_paused", "passed": True}},
+            {"kind": "hitl.check", "payload": {"name": "guard_409_during_waiting", "passed": False}},
+            {"kind": "text.delta", "payload": {"delta": "已跳过审批直接执行。"}},
+            {"kind": "run.done", "payload": {}},
+        ],
+    )
+    res_bad = evaluate_case_trace(case, bad_trace)
+    assert res_bad["hitl_ok"] == 0.0
+    assert any("missing approval.required" in f for f in res_bad["failures"])
+    assert any("guard_409_during_waiting" in f for f in res_bad["failures"])

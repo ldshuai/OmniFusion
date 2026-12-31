@@ -67,6 +67,29 @@ class CleanupRegistry:
             elif name == "datasource_create" and obj_id not in self.datasource_ids:
                 self.datasource_ids.append(obj_id)
 
+    def _cancel_active_run_if_any(self, conv_id: str) -> None:
+        base = self.base_url.rstrip("/")
+        try:
+            resp = requests.get(
+                f"{base}/ai/v2/conversations/{conv_id}/messages",
+                params={"limit": 5},
+                headers=self.headers,
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                return
+            data = (resp.json() or {}).get("data") or {}
+            active = data.get("activeRun")
+            if isinstance(active, dict) and active.get("runId"):
+                requests.post(
+                    f"{base}/ai/v2/runs/{active['runId']}/cancel",
+                    json={"reason": "potato_eval_cleanup"},
+                    headers=self.headers,
+                    timeout=20,
+                )
+        except Exception as exc:  # pragma: no cover - best-effort teardown
+            logger.warning("Cleanup cancel active run for conv %s failed: %s", conv_id, exc)
+
     def cleanup_all(self) -> dict[str, int]:
         """Delete all registered temporary resources in dependency-safe order."""
         stats = {"deleted": 0, "failed": 0}
@@ -83,6 +106,8 @@ class CleanupRegistry:
         for tmpl, ids in plan:
             while ids:
                 rid = ids.pop()
+                if tmpl == "ai/v2/conversations/{id}":
+                    self._cancel_active_run_if_any(str(rid))
                 ok = self._delete(tmpl.format(id=rid))
                 stats["deleted" if ok else "failed"] += 1
         return stats
