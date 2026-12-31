@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { account } from '../../api/session'
 import { getInbox, lookup, writeInbox, type InboxSnapshot, type Receipt, type Write } from '../../api/aiInbox'
+import type { HumanInputResponse } from '../../api/aiV2'
 import type { Capabilities } from '../../api/panelControl'
 import { aiV2State as s, reloadRun, sendV2Message } from '../../stores/aiV2Store'
 import { requestUuid } from './panelActions'
@@ -18,6 +19,7 @@ function errorText(error: any) {
     QUEUE_CHANGED: '队列已切换，请重新确认。',
     PREDECESSOR_CANCELLED: '前序任务已取消，未添加待办。',
     INTERACTION_REQUIRED: '请先完成原任务的确认或审批。',
+    APPROVAL_REQUIRED: '当前存在待审批的高风险操作，请先在审批卡片中处理。',
     OUTCOME_UNKNOWN: '原任务结果尚未核实，请稍后再试。',
     DISPATCH_PENDING: '下一轮正在启动，请稍候或追加到队尾。',
     ALREADY_PLACED: '这条待办已启动，请查看运行进度。',
@@ -117,12 +119,12 @@ export function useInbox(caps: Ref<Capabilities | undefined>) {
       if (next.inboxRevision < Math.max(previous?.inboxRevision ?? 0, s.inboxRevision ?? 0)) return
       snapshot.value = next
       readError.value = ''
-      const run = s.runState === 'running' ? s.runId : ''
+      const run = (s.runState === 'running' || s.runState === 'waiting_approval') ? s.runId : ''
       const changed = run !== (next.activeRunId || '')
       const missed = !run && (s.inboxRevision != null
         ? s.inboxRevision < next.inboxRevision
         : previous && previous.items.length > next.items.length)
-      if (!s.sending && !s.loadingHistory && (changed || missed)) await reloadRun()
+      if (!s.sending && !s.submittingApproval && !s.loadingHistory && s.runState !== 'waiting_approval' && (changed || missed)) await reloadRun()
     } catch (e: any) {
       if (request !== reading) return
       if ([403, 404].includes(e.response?.status)) snapshot.value = undefined
@@ -233,7 +235,7 @@ export function useInbox(caps: Ref<Capabilities | undefined>) {
   }
 
   function submit(mode: 'ordinary' | 'follow' | 'append' | 'reply', onAbort: 'keep' | 'withdraw') {
-    if (blocked.value) return
+    if (blocked.value || s.runState === 'waiting_approval') return
     if (!enabled.value) return mode === 'ordinary' ? sendV2Message() : undefined
     const strategy: Record<string, unknown> = {}
     if (mode === 'reply') {
@@ -260,11 +262,31 @@ export function useInbox(caps: Ref<Capabilities | undefined>) {
     })
   }
 
+  function submitClarification(text: string, response: HumanInputResponse) {
+    if (blocked.value || s.sending || s.runState === 'running' || s.runState === 'waiting_approval') return Promise.resolve(false)
+    if (!enabled.value) {
+      return sendV2Message(text, undefined, undefined, response)
+    }
+    const strategy: Record<string, unknown> = {}
+    const replyRunId = reply.value || s.pendingClarification?.runId
+    if (reply.value && !readError.value) {
+      strategy.replyToRunId = replyRunId
+    }
+    return sendV2Message(text, undefined, async (payload, clearDraft) => {
+      const original: Write = {
+        kind: 'submit',
+        id: payload.clientMessageId,
+        body: JSON.parse(JSON.stringify({ ...payload, ...strategy })),
+      }
+      return perform({ id: original.id, kind: original.kind, original, clearDraft })
+    }, response)
+  }
+
   function command(kind: Exclude<Write['kind'], 'submit'>, body: Record<string, unknown>, entry?: string) {
     if (blocked.value || !enabled.value || readError.value) return
     const original: Write = { kind, body, entry, id: requestUuid() }
     return perform({ kind, id: original.id, original })
   }
   return { reply, snapshot, pending, busy, blocked, notice, readError, available, items, automatic, canAppend,
-    command, check, refresh, submit, focusList, missing, canRetry, dismissMissing }
+    command, check, refresh, submit, submitClarification, focusList, missing, canRetry, dismissMissing }
 }

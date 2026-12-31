@@ -4,20 +4,28 @@ import {
   createConversation,
   deleteConversation,
   exportConversation,
+  getApprovals,
   getMessages,
   getConversationContextUsage,
   getPlan,
   listModels,
+  revokeApprovalGrants,
   startRun,
   streamSse,
+  submitApproval,
   updateConversation,
+  type ApprovalDecisionInput,
+  type ApprovalRequest,
+  type ClarificationRequest,
   type ConversationItem,
   type GisJob,
   type ContextUsageBreakdown,
+  type HumanInputResponse,
   type MessageItem,
   type ModelOption,
   type PlanDetail,
   type ResourceRef,
+  type ThreadGrant,
   type ToolActivity,
 } from '../api/aiV2'
 import { account } from '../api/session'
@@ -62,11 +70,20 @@ export const aiV2State = reactive({
   jobs: {} as Record<string, GisJob>,
   activities: [] as ToolActivity[],
   activePlan: null as PlanDetail | null,
+  pendingClarification: null as ClarificationRequest | null,
+  pendingApproval: null as ApprovalRequest | null,
+  threadGrants: [] as ThreadGrant[],
+  loadingGrants: false,
+  revokingGrants: false,
+  submittingApproval: false,
+  approvalMode: ((typeof localStorage !== 'undefined' && localStorage.getItem('omni_ai_approval_mode') === 'ask')
+    ? 'ask'
+    : 'auto') as 'auto' | 'ask',
   contextUsage: null as ContextUsageBreakdown | null,
   loadingContextUsage: false,
 
   runId: '',
-  runState: 'idle' as 'idle' | 'running' | 'failed',
+  runState: 'idle' as 'idle' | 'running' | 'waiting_approval' | 'failed',
   lastSeqByRun: {} as Record<string, number>,
   connectionNotice: '',
 
@@ -121,6 +138,10 @@ export function blankChat() {
     messages: [],
     activities: [],
     activePlan: null,
+    pendingClarification: null,
+    pendingApproval: null,
+    threadGrants: [],
+    submittingApproval: false,
     contextUsage: null,
     loadingContextUsage: false,
     runId: '',
@@ -173,6 +194,10 @@ export function resetAllV2State() {
   aiV2State.messages = []
   aiV2State.activities = []
   aiV2State.activePlan = null
+  aiV2State.pendingClarification = null
+  aiV2State.pendingApproval = null
+  aiV2State.threadGrants = []
+  aiV2State.submittingApproval = false
   aiV2State.runId = ''
   aiV2State.runState = 'idle'
   aiV2State.lastSeqByRun = {}
@@ -351,6 +376,10 @@ export async function selectV2Conversation(id: string) {
   Object.assign(aiV2State, { ...emptyHistory, messages: [], runId: '', runState: 'idle', loadingHistory: true, contextUsage: null })
   aiV2State.activities = []
   aiV2State.activePlan = null
+  aiV2State.pendingClarification = null
+  aiV2State.pendingApproval = null
+  aiV2State.threadGrants = []
+  aiV2State.submittingApproval = false
   aiV2State.connectionNotice = ''
 
   const matched =
@@ -371,24 +400,28 @@ export async function selectV2Conversation(id: string) {
   if (version !== historyVersion) return
   aiV2State.inboxRevision = res.inboxRevision
   aiV2State.messages = res.items || []
+  aiV2State.pendingClarification = res.pendingClarification ?? null
+  aiV2State.pendingApproval = res.pendingApproval ?? null
   if (res.jobCursor != null) startJobFeed(id, res.jobCursor, res.jobs || [])
 
   aiV2State.hasOlder = res.items.length === historyPageSize
   void syncVerifiedPlan(res)
   void refreshV2ContextUsage(id)
+  void refreshV2Approvals(id)
   restoreRun(res)
 }
 
 function restoreRun(res: Snapshot) {
   stopV2Sse()
   reconnectAttempts = 0
-  if (res.activeRun?.state === 'running') {
+  if (res.activeRun?.state === 'running' || res.activeRun?.state === 'waiting_approval') {
     aiV2State.connectionNotice = ''
     const activeRunId = res.activeRun.runId
     const lastSeq = Number(res.activeRun.lastSeq || 0)
     aiV2State.runId = activeRunId
-    aiV2State.runState = 'running'
+    aiV2State.runState = res.activeRun.state === 'waiting_approval' ? 'waiting_approval' : 'running'
     aiV2State.lastSeqByRun[activeRunId] = lastSeq
+    aiV2State.pendingApproval = res.activeRun.state === 'waiting_approval' ? (res.pendingApproval ?? null) : null
     // 保证续传流式增量有可追加的助手消息占位
     const lastMsg = aiV2State.messages[aiV2State.messages.length - 1]
     if (!lastMsg || lastMsg.role !== 'assistant' || Object.values(aiV2State.jobs).some(j => j.resumeRunId === activeRunId)) {
@@ -399,10 +432,13 @@ function restoreRun(res: Snapshot) {
         body: res.activeRun.partialBody || '',
       })
     }
-    subscribeV2Run(activeRunId, lastSeq)
+    if (aiV2State.runState === 'running') {
+      subscribeV2Run(activeRunId, lastSeq)
+    }
   } else {
     aiV2State.runId = ''
     aiV2State.runState = 'idle'
+    aiV2State.pendingApproval = null
   }
 }
 
@@ -412,19 +448,29 @@ let draftVersion = 0
 watch(() => [aiV2State.draftText, aiV2State.draftFiles, aiV2State.refs, aiV2State.skill, aiV2State.regenerate],
   () => { draftVersion++ }, { deep: true, flush: 'sync' })
 
-export async function sendV2Message(explicitText?: string, projectId?: string | null, admit?: Admission): Promise<boolean> {
+export async function sendV2Message(
+  explicitText?: string,
+  projectId?: string | null,
+  admit?: Admission,
+  humanInputResponse?: HumanInputResponse,
+): Promise<boolean> {
   const s = aiV2State
   if (s.sending || s.loadingHistory) return false
   s.sending = true
   try {
-    return await submit(explicitText, projectId, admit)
+    return await submit(explicitText, projectId, admit, humanInputResponse)
   } finally {
     s.sending = false
   }
 }
-async function submit(explicitText?: string, explicitProjectId?: string | null, admit?: Admission): Promise<boolean> {
+async function submit(
+  explicitText?: string,
+  explicitProjectId?: string | null,
+  admit?: Admission,
+  humanInputResponse?: HumanInputResponse,
+): Promise<boolean> {
   const text = (explicitText ?? aiV2State.draftText).trim()
-  if (!text || (!admit && aiV2State.runState === 'running')) return false
+  if (!text || (!admit && (aiV2State.runState === 'running' || aiV2State.runState === 'waiting_approval'))) return false
 
   const before = historyVersion
   const version = draftVersion
@@ -468,7 +514,7 @@ async function submit(explicitText?: string, explicitProjectId?: string | null, 
   const payload = {
     clientMessageId,
     text: [skill ? '请使用技能 ' + skill + '。' : '', text].filter(Boolean).join('\n'),
-    regenerate: aiV2State.regenerate,
+    regenerate: humanInputResponse ? false : aiV2State.regenerate,
     page: {
       ...(aiV2State.pageEnabled ? getActivePageDescriptor() : {}),
       withoutMemory: aiV2State.withoutMemory,
@@ -476,9 +522,14 @@ async function submit(explicitText?: string, explicitProjectId?: string | null, 
     fileRefs: attachments.map((f) => f.fileRef),
     resourceRefs: refs,
     modelId: aiV2State.selectedModel || undefined,
+    approvalMode: aiV2State.approvalMode,
+    ...(humanInputResponse ? { humanInputResponse } : {}),
   }
   if (admit) {
     return admit(payload, () => {
+      if (id === aiV2State.activeId && before === historyVersion) {
+        aiV2State.pendingClarification = null
+      }
       if (explicitText !== undefined || version !== draftVersion || before !== historyVersion || id !== aiV2State.activeId) return
       aiV2State.draftText = ''
       aiV2State.draftFiles.splice(0)
@@ -487,6 +538,8 @@ async function submit(explicitText?: string, explicitProjectId?: string | null, 
       aiV2State.regenerate = false
     })
   }
+  const previousClarification = aiV2State.pendingClarification
+  aiV2State.pendingClarification = null
   const userMsg: MessageItem = {
     id: clientMessageId,
     ordinal: Number(aiV2State.messages[aiV2State.messages.length - 1]?.ordinal || 0) + 1,
@@ -537,6 +590,7 @@ async function submit(explicitText?: string, explicitProjectId?: string | null, 
   } catch (err: any) {
     if (before !== historyVersion) return false
     aiV2State.runState = 'failed'
+    aiV2State.pendingClarification = previousClarification
     aiV2State.messages.splice(-2)
     const status = err.response?.status
     const reason = err.response?.data?.message
@@ -588,10 +642,56 @@ export async function reloadRun(continued?: { runId: string; planId: string }) {
   const first = result.items[0]?.ordinal ?? 1
   s.messages = [...s.messages.filter((m) => m.ordinal < first), ...result.items]
   s.activities = []
+  s.pendingClarification = result.pendingClarification ?? null
+  s.pendingApproval = result.pendingApproval ?? null
   if (result.activeRun || refreshRunning) restoreRun(result)
   void refreshV2ContextUsage(id)
+  void refreshV2Approvals(id)
   void loadModelsAndConversations()
   await resolvePlan(result, request)
+}
+
+export async function refreshV2Approvals(convId?: string) {
+  const id = convId || aiV2State.activeId
+  if (!id) {
+    aiV2State.threadGrants = []
+    return
+  }
+  aiV2State.loadingGrants = true
+  try {
+    const res = await getApprovals(id)
+    if (aiV2State.activeId === id) {
+      aiV2State.threadGrants = Array.isArray(res?.grants) ? res.grants : []
+    }
+  } catch {
+    // 网关离线或暂不可达时保持现有列表
+  } finally {
+    if (aiV2State.activeId === id) aiV2State.loadingGrants = false
+  }
+}
+
+export async function revokeV2ApprovalGrants(convId?: string): Promise<boolean> {
+  const id = convId || aiV2State.activeId
+  if (!id || aiV2State.revokingGrants) return false
+  aiV2State.revokingGrants = true
+  try {
+    await revokeApprovalGrants(id)
+    if (aiV2State.activeId === id) {
+      aiV2State.threadGrants = []
+    }
+    return true
+  } finally {
+    aiV2State.revokingGrants = false
+  }
+}
+
+export function setV2ApprovalMode(mode: 'auto' | 'ask') {
+  aiV2State.approvalMode = mode
+  try {
+    localStorage.setItem('omni_ai_approval_mode', mode)
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function refreshV2ContextUsage(convId?: string) {
@@ -617,22 +717,50 @@ export async function refreshV2ContextUsage(convId?: string) {
 export async function stopV2Run(target: string) {
   const s = aiV2State
   const version = historyVersion
-  const current = () => version === historyVersion && target === s.runId && s.runState === 'running'
+  const current = () =>
+    version === historyVersion && target === s.runId && (s.runState === 'running' || s.runState === 'waiting_approval')
   if (!target || !current()) return
+  const wasWaitingApproval = s.runState === 'waiting_approval'
   stopV2Sse()
   try {
     const result = await cancelRun(target)
     if (!current()) return
     if (result.runId !== target || !['done', 'failed', 'cancelled'].includes(result.state)) throw new Error('运行状态尚未确认')
     s.runState = 'idle'
-    s.connectionNotice = result.state === 'cancelled' ? '已停止生成' : '本轮运行已结束'
+    s.pendingApproval = null
+    s.connectionNotice = result.state === 'cancelled' ? (wasWaitingApproval ? '已取消待审批操作' : '已停止生成') : '本轮运行已结束'
     await reloadRun()
   } catch (error) {
     if (current()) {
-      s.connectionNotice = '未能确认停止结果，正在恢复连接'
-      subscribeV2Run(target, s.lastSeqByRun[target] || 0)
+      s.connectionNotice = wasWaitingApproval ? '未能确认取消结果，请刷新会话核实' : '未能确认停止结果，正在恢复连接'
+      if (!wasWaitingApproval) subscribeV2Run(target, s.lastSeqByRun[target] || 0)
       throw error
     }
+  }
+}
+
+export async function submitV2Approval(requestId: string, responses: ApprovalDecisionInput[]): Promise<boolean> {
+  const s = aiV2State
+  if (s.submittingApproval || !s.runId || s.runState !== 'waiting_approval') return false
+  const targetRunId = s.runId
+  const version = historyVersion
+  s.submittingApproval = true
+  s.connectionNotice = ''
+  try {
+    await submitApproval(targetRunId, requestId, responses)
+    if (version !== historyVersion || s.runId !== targetRunId) return true
+    s.pendingApproval = null
+    s.runState = 'running'
+    reconnectAttempts = 0
+    subscribeV2Run(targetRunId, s.lastSeqByRun[targetRunId] ?? 0)
+    return true
+  } catch (err: any) {
+    if (version !== historyVersion) return false
+    const msg = err?.response?.data?.message || err?.message || '提交审批决策失败，请刷新会话核实'
+    s.connectionNotice = msg
+    return false
+  } finally {
+    if (version === historyVersion) s.submittingApproval = false
   }
 }
 
@@ -713,6 +841,19 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
           }
         }
         void refreshRunPlan()
+      } else if (evt.event === 'approval.required') {
+        if (evt.data && typeof evt.data === 'object' && evt.data.kind === 'hitl_approval') {
+          aiV2State.pendingApproval = evt.data as ApprovalRequest
+        }
+      } else if (evt.event === 'approval.resolved') {
+        aiV2State.pendingApproval = null
+      } else if (evt.event === 'run.waiting_approval') {
+        aiV2State.runState = 'waiting_approval'
+        stopV2Sse()
+      } else if (evt.event === 'clarification.required') {
+        if (evt.data && typeof evt.data === 'object' && evt.data.kind === 'human_input_request') {
+          aiV2State.pendingClarification = evt.data as ClarificationRequest
+        }
       } else if (evt.event === 'artifact') {
         const last = aiV2State.messages[aiV2State.messages.length - 1]
         if (last && last.role === 'assistant') {
@@ -729,11 +870,13 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
         }
       } else if (evt.event === 'run.done') {
         aiV2State.runState = 'idle'
+        aiV2State.pendingApproval = null
         stopV2Sse()
         void reloadRun()
       } else if (evt.event === 'run.failed') {
         const cancelled = evt.data?.state === 'cancelled'
         aiV2State.runState = cancelled ? 'idle' : 'failed'
+        aiV2State.pendingApproval = null
         aiV2State.connectionNotice = String(evt.data?.message || (cancelled ? '已停止生成' : '运行失败'))
         stopV2Sse()
         void reloadRun()

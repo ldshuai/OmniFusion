@@ -1,5 +1,5 @@
 import http from './http'
-import type { ResourceRef } from './aiV2'
+import type { HumanInputResponse, ResourceRef } from './aiV2'
 
 export interface InputPayload {
   text: string
@@ -8,6 +8,8 @@ export interface InputPayload {
   resourceRefs?: ResourceRef[]
   modelId?: string
   regenerate?: boolean
+  approvalMode?: 'auto' | 'ask'
+  humanInputResponse?: HumanInputResponse
 }
 
 export interface InboxEntry {

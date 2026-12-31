@@ -93,6 +93,24 @@
       >
       <input ref="picker" type="file" hidden multiple @change="pick" />
       <button class="subtle" @click="open('skills')"><AppstoreOutlined /> 技能</button>
+      <a-dropdown :trigger="['click']" placement="topLeft">
+        <button
+          type="button"
+          class="subtle"
+          :title="s.approvalMode === 'ask'
+            ? '严格确认（Ask）：除只读白名单外每次写操作均需人工确认'
+            : '智能审批（Auto）：常规明确写操作自动评估放行，高危操作强制确认'"
+        >
+          <SafetyCertificateOutlined />
+          {{ s.approvalMode === 'ask' ? '严格确认' : '智能审批' }}
+        </button>
+        <template #overlay>
+          <a-menu @click="({ key }: any) => setV2ApprovalMode(key === 'ask' ? 'ask' : 'auto')">
+            <a-menu-item key="auto">智能审批（Auto · 默认）</a-menu-item>
+            <a-menu-item key="ask">严格确认（Ask · 逐步审批）</a-menu-item>
+          </a-menu>
+        </template>
+      </a-dropdown>
       <ContextUsageRing />
       <a-select
         v-if="s.models.length > 1"
@@ -155,7 +173,7 @@ import {
 import { activePageDisplay as page } from '../PageRegistry'
 import InboxList from './InboxList.vue'
 import { useRunControl } from './useRunControl'
-import { aiV2State as s, updateV2ConversationMeta } from '../../stores/aiV2Store'
+import { aiV2State as s, setV2ApprovalMode, updateV2ConversationMeta } from '../../stores/aiV2Store'
 import { uploadAttachmentFile, type ResourceRefKind } from '../../api/aiV2'
 import { domains } from './helpers'
 import { resourceKey, resourceTypes } from './panelData'

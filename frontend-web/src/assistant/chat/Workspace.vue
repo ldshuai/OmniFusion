@@ -94,6 +94,7 @@
           <FolderOutlined /> 管理项目
         </router-link>
         <button v-if="compact || !rail" class="ic" title="新建对话" @click="fresh"><FormOutlined /></button>
+        <ApprovalGrantsPopover v-if="!showNonChatView" />
         <button v-if="!showNonChatView" aria-label="会话面板" title="会话面板" class="subtle" @click="inspect({ panel: true })">
           <ProfileOutlined /><span v-if="!compact">会话面板</span>
         </button>
@@ -230,11 +231,23 @@
             </template>
           </article>
           <GisJobs />
+          <ToolApprovalCard
+            v-if="s.runState === 'waiting_approval' && s.pendingApproval"
+            :request="s.pendingApproval"
+            :submitting="s.submittingApproval"
+            @submit="handleApprovalSubmit"
+          />
+          <ClarificationCard
+            v-if="!busy && s.runState !== 'waiting_approval' && s.pendingClarification"
+            :request="s.pendingClarification"
+            :submitting="s.sending || inbox.busy.value"
+            @submit="submitClarification"
+          />
           <button v-if="s.activePlan" class="progress" @click="inspect({ panel: true })">
             <ProfileOutlined /> {{ s.activePlan.goal }} · {{ s.activePlan.steps.length ? completed + '/' + s.activePlan.steps.length : '等待生成步骤' }}
             <progress v-if="s.activePlan.steps.length" :value="completed" :max="s.activePlan.steps.length" />
           </button>
-          <div v-if="!busy && s.messages[s.messages.length - 1]?.role === 'assistant'" class="follow">
+          <div v-if="!busy && s.runState !== 'waiting_approval' && !s.pendingClarification && s.messages[s.messages.length - 1]?.role === 'assistant'" class="follow">
             <button v-for="x in suggestions" :key="x" @click="fill(x)">{{ x }} <ArrowRightOutlined /></button>
           </div>
         </div>
@@ -255,11 +268,15 @@
           <button type="button" class="project-scope-clear" @click="clearPendingProject">改为普通会话</button>
         </div>
         <button class="latest" v-if="!following && !empty" @click="bottom"><ArrowDownOutlined /> 回到最新</button>
+        <div v-if="s.runState === 'waiting_approval'" class="notice" role="status">
+          当前有高风险操作待确认，请在上方审批卡片中批准或拒绝。
+          <button :disabled="s.submittingApproval" @click="cancelWaitingApproval">停止并取消待审批操作</button>
+        </div>
         <div v-if="s.connectionNotice" class="notice" role="status">
           {{ clean(s.connectionNotice) }}
           <button v-if="!busy && s.activeId" @click="select(s.activeId)">刷新会话</button>
         </div>
-        <Composer ref="editor" @sent="bottom" @inspect="inspect" />
+        <Composer v-show="s.runState !== 'waiting_approval'" ref="editor" @sent="bottom" @inspect="inspect" />
         <div class="examples" v-if="empty">
           <div class="tabs">
             <button v-for="(_, k) in examples" :key="k" :class="{ on: topic === k }" @click="topic = String(k)">
@@ -351,8 +368,10 @@ import {
   updateV2ConversationMeta,
   exportV2ConversationFile,
   deleteV2ConversationById,
+  stopV2Run,
+  submitV2Approval,
 } from '../../stores/aiV2Store'
-import type { ConversationItem, MessageItem } from '../../api/aiV2'
+import type { ApprovalDecisionInput, ConversationItem, HumanInputResponse, MessageItem } from '../../api/aiV2'
 import { importPlatformFileToProject } from '../../api/aiProjects'
 import {
   activeProjects,
@@ -371,6 +390,9 @@ import SqlResultVisualizer from '../../components/SqlResultVisualizer.vue'
 import { provideRunControl } from './useRunControl'
 import { completedSteps, copy, clean, examples, domains, formatTokens, tokenUsage } from './helpers'
 import Composer from './Composer.vue'
+import ClarificationCard from './ClarificationCard.vue'
+import ToolApprovalCard from './ToolApprovalCard.vue'
+import ApprovalGrantsPopover from './ApprovalGrantsPopover.vue'
 import Activity from './Activity.vue'
 import Brand from './Brand.vue'
 import Prose from './Prose.vue'
@@ -651,6 +673,22 @@ function fill(text: string) {
   s.draftText = text
   if (covered.value || innerWidth < 1024) closePanel()
   editor.value?.focus()
+}
+async function submitClarification(payload: { text: string; response: HumanInputResponse }) {
+  const ok = await inbox.submitClarification(payload.text, payload.response)
+  if (ok) bottom()
+}
+async function handleApprovalSubmit(payload: { requestId: string; responses: ApprovalDecisionInput[] }) {
+  const ok = await submitV2Approval(payload.requestId, payload.responses)
+  if (ok) bottom()
+}
+async function cancelWaitingApproval() {
+  if (!s.runId || s.submittingApproval) return
+  try {
+    await stopV2Run(s.runId)
+  } catch {
+    message.warning('取消待审批操作未能确认，请刷新会话')
+  }
 }
 function quote(m: MessageItem) {
   fill('关于「' + m.body.slice(0, 140) + '」\n')

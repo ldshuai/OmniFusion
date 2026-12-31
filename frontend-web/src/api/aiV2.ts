@@ -93,6 +93,93 @@ export interface MemorySnapshot {
   message?: string | null
 }
 
+export interface ClarificationOption {
+  id: string
+  label: string
+  value: string
+}
+
+export interface ClarificationField {
+  name: string
+  label: string
+  type: 'text' | 'textarea' | 'number' | 'select' | 'multi_select' | 'checkbox' | 'date'
+  required: boolean
+  placeholder?: string
+  description?: string
+  default?: unknown
+  options?: ClarificationOption[]
+}
+
+export interface ClarificationRequest {
+  version: 1 | 2
+  kind: 'human_input_request'
+  source: string
+  requestId: string
+  clarificationType: string
+  question: string
+  context?: string
+  inputMode: 'free_text' | 'choice_with_other' | 'form'
+  options?: ClarificationOption[]
+  fields?: ClarificationField[]
+  toolCallId?: string
+  runId?: string
+}
+
+export interface HumanInputResponse {
+  version: 1
+  kind: 'human_input_response'
+  source: string
+  requestId: string
+  responseKind: 'text' | 'option'
+  optionId?: string
+  value: string
+}
+
+export type ApprovalDecisionOption = 'approve' | 'reject' | 'edit' | 'approve_thread'
+
+export interface ApprovalAction {
+  requestId: string
+  toolCallId: string
+  toolName: string
+  shortToolName: string
+  displayName: string
+  toolDescription?: string
+  toolKind?: string
+  approvalPolicy?: string
+  riskLevel?: 'high' | 'medium' | 'low'
+  reason: string
+  args: Record<string, any>
+  argsSummary?: Record<string, any>
+  argsSchema?: Record<string, any>
+  sensitiveFields?: string[]
+  fingerprint?: string
+  grantAllowed: boolean
+}
+
+export interface ApprovalRequest {
+  version: number
+  kind: 'hitl_approval'
+  requestId: string
+  runId?: string
+  maxPayloadBytes?: number
+  actions: ApprovalAction[]
+  allowedDecisions: ApprovalDecisionOption[]
+  pendingToolCallIds: string[]
+}
+
+export interface ApprovalDecisionInput {
+  requestId: string
+  toolCallId: string
+  optionId: ApprovalDecisionOption
+  args?: Record<string, any>
+  value?: string
+}
+
+export interface ThreadGrant {
+  request_id: string
+  operation: Record<string, any>
+}
+
 export interface SseEvent {
   id: string
   event: string
@@ -142,6 +229,8 @@ export async function getMessages(conversationId: string, before?: number, limit
   jobCursor?: number
   lastSeq: number
   plan?: PlanDetail | null
+  pendingClarification?: ClarificationRequest | null
+  pendingApproval?: ApprovalRequest | null
   activeRun: { runId: string; state: string; lastSeq: number; planId?: string | null; partialBody?: string } | null
 }> {
   return (await http.get(`/ai/v2/conversations/${conversationId}/messages`, { params: { before, limit } })) as any
@@ -221,8 +310,31 @@ export async function startRun(conversationId: string, payload: {
   fileRefs?: string[]
   resourceRefs?: ResourceRef[]
   modelId?: string
+  approvalMode?: 'auto' | 'ask'
+  humanInputResponse?: HumanInputResponse
 }): Promise<{ runId: string; eventsUrl: string; reused: boolean }> {
   return (await http.post(`/ai/v2/conversations/${conversationId}/runs`, payload)) as any
+}
+
+export async function getApprovals(conversationId: string): Promise<{
+  pending: ApprovalRequest[]
+  grants: ThreadGrant[]
+}> {
+  return (await http.get(`/ai/v2/conversations/${conversationId}/approvals`)) as any
+}
+
+export async function submitApproval(
+  runId: string,
+  requestId: string,
+  responses: ApprovalDecisionInput[],
+): Promise<{ runId: string; eventsUrl: string; accepted: boolean; reused?: boolean }> {
+  return (await http.post(`/ai/v2/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(requestId)}`, {
+    responses,
+  })) as any
+}
+
+export async function revokeApprovalGrants(conversationId: string): Promise<{ revoked: boolean }> {
+  return (await http.delete(`/ai/v2/conversations/${conversationId}/approvals/grants`)) as any
 }
 
 export async function cancelRun(runId: string): Promise<{runId: string; state: string}> {
