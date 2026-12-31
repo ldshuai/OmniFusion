@@ -261,7 +261,17 @@ public class DeerFlowSessionClient {
 
     public record DispatchIdentity(String key, String run, String digest) {}
 
-    public record RunEvidence(String upstreamId, String status, String interaction, String question) {
+    public record RunEvidence(String upstreamId, String status, String interaction, String question,
+                              Map<String, Object> clarification, Map<String, Object> approval) {
+        public RunEvidence(String upstreamId, String status, String interaction, String question) {
+            this(upstreamId, status, interaction, question, null, null);
+        }
+
+        public RunEvidence(String upstreamId, String status, String interaction, String question,
+                           Map<String, Object> clarification) {
+            this(upstreamId, status, interaction, question, clarification, null);
+        }
+
         public boolean terminal() {
             return Set.of("success","error","interrupted","timeout","waiting_for_input").contains(status);
         }
@@ -284,8 +294,19 @@ public class DeerFlowSessionClient {
         String status = run.path("status").asText("");
         String interaction = "unknown";
         String question=null;
+        Map<String, Object> clarification = null;
+        Map<String, Object> approval = null;
         if ("waiting_for_input".equals(status)) {
-            interaction = "unknown";
+            approval = extractHitlApproval(run.path("metadata").path("hitl_approval"));
+            if (approval == null) {
+                try {
+                    var state = readEvidence(base + "/state", owner);
+                    approval = extractHitlApprovalFromState(state);
+                } catch (BusinessException ignored) {
+                    // keep unknown when state cannot be read
+                }
+            }
+            interaction = approval != null ? "pending_approval" : "unknown";
         } else if (!Set.of("pending","running").contains(status)) {
             try {
                 var state=readEvidence(base + "/state",owner);
@@ -297,8 +318,16 @@ public class DeerFlowSessionClient {
                     var messages=state.path("values").path("messages");
                     for(int i=messages.size()-1;i>=0;i--){
                         var item=messages.get(i);
-                        if ("human_input_request".equals(item.path("artifact").path("human_input").path("kind").asText())){
+                        var hiNode = item.path("artifact").path("human_input");
+                        if ("human_input_request".equals(hiNode.path("kind").asText())){
                             question=item.path("content").asText("");
+                            try {
+                                Map<String, Object> rawHi = objectMapper.convertValue(hiNode, new TypeReference<>() {});
+                                clarification = com.datacollect.ai.conversation.HumanInputSupport.normalizeRequest(
+                                        rawHi, item.path("tool_call_id").asText(null));
+                            } catch (Exception ignored) {
+                                // 降级保留纯文本 question
+                            }
                             break;
                         }
                     }
@@ -309,7 +338,60 @@ public class DeerFlowSessionClient {
                 interaction = "unknown";
             }
         }
-        return new RunEvidence(upstream,status,interaction,question);
+        return new RunEvidence(upstream,status,interaction,question,clarification,approval);
+    }
+
+    private Map<String, Object> extractHitlApproval(JsonNode node) {
+        if (node == null || !node.isObject() || !"hitl_approval".equals(node.path("kind").asText(""))) {
+            return null;
+        }
+        try {
+            return objectMapper.convertValue(node, new TypeReference<>() {});
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> extractHitlApprovalFromState(JsonNode state) {
+        if (state == null || !state.isObject()) return null;
+        List<Map<String, Object>> payloads = new ArrayList<>();
+        JsonNode tasks = state.path("tasks");
+        if (tasks.isArray()) {
+            for (JsonNode task : tasks) {
+                JsonNode interrupts = task.path("interrupts");
+                if (interrupts.isArray()) {
+                    for (JsonNode intr : interrupts) {
+                        Map<String, Object> p = extractHitlApproval(intr.path("value"));
+                        if (p != null) payloads.add(p);
+                    }
+                }
+            }
+        }
+        return combineApprovalPayloads(payloads);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> combineApprovalPayloads(List<Map<String, Object>> payloads) {
+        if (payloads == null || payloads.isEmpty()) return null;
+        if (payloads.size() == 1) return new LinkedHashMap<>(payloads.get(0));
+        Map<String, Object> first = payloads.get(0);
+        List<Object> actions = new ArrayList<>();
+        List<Object> pendingIds = new ArrayList<>();
+        List<Object> allowed = first.get("allowed_decisions") instanceof List<?> l
+                ? new ArrayList<>(l) : new ArrayList<>(List.of("approve", "reject"));
+        for (Map<String, Object> p : payloads) {
+            if (p.get("actions") instanceof List<?> a) actions.addAll(a);
+            if (p.get("pending_tool_call_ids") instanceof List<?> ids) pendingIds.addAll(ids);
+            if (p.get("allowed_decisions") instanceof List<?> dec) {
+                allowed.retainAll(dec);
+            }
+        }
+        Map<String, Object> combined = new LinkedHashMap<>(first);
+        combined.put("actions", actions);
+        combined.put("pending_tool_call_ids", pendingIds);
+        combined.put("allowed_decisions", allowed);
+        return combined;
     }
 
     // A confirmed interruption can leave either an empty checkpoint or just the
@@ -456,6 +538,23 @@ public class DeerFlowSessionClient {
             Consumer<String> onUpstreamRunId,
             Consumer<GatewayEvent> onEvent, DispatchIdentity identity
     ) {
+        streamRun(threadId, requestId, ownerDigest, modelId, userText, pageContext, fileRefs, toolScopes,
+                onUpstreamRunId, onEvent, identity, null);
+    }
+
+    public void streamRun(
+            String threadId,
+            String requestId,
+            String ownerDigest,
+            String modelId,
+            String userText,
+            Map<String, Object> pageContext,
+            List<String> fileRefs,
+            List<String> toolScopes,
+            Consumer<String> onUpstreamRunId,
+            Consumer<GatewayEvent> onEvent, DispatchIdentity identity,
+            Map<String, Object> humanInputResponse
+    ) {
         ensureEnabled();
         String validatedModel = resolveAndValidateModel(modelId);
         String scopeRef = "";
@@ -472,7 +571,8 @@ public class DeerFlowSessionClient {
                 scopeRef,
                 toolScopes
         );
-        Map<String, Object> payload = buildStreamPayload(requestId, validatedModel, userText, pageContext, fileRefs, toolToken, toolScopes);
+        Map<String, Object> payload = buildStreamPayload(requestId, validatedModel, userText, pageContext, fileRefs,
+                toolToken, toolScopes, humanInputResponse);
         long startNs = System.nanoTime();
         try {
             Long owner = parseOwnerIdFromDigest(ownerDigest);
@@ -524,6 +624,199 @@ public class DeerFlowSessionClient {
         } catch (Exception e) {
             auditLogger.record(requestId, ownerDigest, "gateway.stream", "", threadId, "ALLOW", elapsedMs(startNs), "IO_ERR");
             throw new BusinessException(503, "DeerFlow 流式连接中断，可通过事件序号恢复");
+        }
+    }
+
+    /**
+     * 通过 LangGraph Command(resume=...) 恢复因 hitl_approval 中断的运行，并重签短期 omni_tool_token。
+     */
+    public void resumeRun(
+            String threadId,
+            String requestId,
+            String ownerDigest,
+            String modelId,
+            Map<String, Object> pageContext,
+            List<String> fileRefs,
+            List<String> toolScopes,
+            List<Map<String, Object>> responses,
+            Consumer<String> onUpstreamRunId,
+            Consumer<GatewayEvent> onEvent,
+            DispatchIdentity identity
+    ) {
+        ensureEnabled();
+        String validatedModel = resolveAndValidateModel(modelId);
+        String scopeRef = "";
+        if (pageContext != null) {
+            Object convRef = pageContext.get("conversationId");
+            scopeRef = convRef != null && !String.valueOf(convRef).isBlank()
+                    ? String.valueOf(convRef)
+                    : String.valueOf(pageContext.getOrDefault("targetRef", ""));
+        }
+        String toolToken = tokenManager.issueToken(
+                requestId,
+                ownerDigest,
+                pageContext != null ? String.valueOf(pageContext.getOrDefault("routeKey", "global")) : "global",
+                scopeRef,
+                toolScopes
+        );
+        Map<String, Object> payload = buildResumePayload(requestId, validatedModel, pageContext, fileRefs,
+                toolToken, toolScopes, responses);
+        long startNs = System.nanoTime();
+        try {
+            Long owner = parseOwnerIdFromDigest(ownerDigest);
+            if (identity != null && owner == null) throw uncertain();
+            var builder = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/stream", owner);
+            if (identity != null) {
+                builder.header("Idempotency-Key", identity.key());
+                payload.put("on_disconnect", "continue");
+                payload.put("metadata", Map.of("omni_run_id", identity.run(),
+                        "omni_request_digest", identity.digest(), "omni_admission_key", identity.key()));
+            }
+            HttpRequest req = builder
+                    .timeout(Duration.ofSeconds(Math.max(30, properties.getGatewayTimeoutSeconds())))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .header("X-AI-Request-Id", requestId)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            if (resp.statusCode() != 200) {
+                String errBody = "";
+                try (InputStream in = resp.body()) {
+                    errBody = new String(in.readNBytes(2048), StandardCharsets.UTF_8);
+                } catch (Exception ignored) {}
+                auditLogger.record(requestId, ownerDigest, "gateway.resume", "", threadId, "DENY", elapsedMs(startNs), "HTTP_" + resp.statusCode());
+                if (resp.statusCode() == 409) {
+                    throw new BusinessException(409, "审批状态已变更或无待恢复的审批请求");
+                }
+                if (resp.statusCode() == 422) {
+                    throw new BusinessException(422, "审批响应参数不符合工具契约，请检查后重试");
+                }
+                log.warn("DeerFlow resumeRun rejected status={} body={}", resp.statusCode(), errBody);
+                throw new BusinessException(resp.statusCode() == 401 || resp.statusCode() == 403 ? 502 : 503,
+                        "DeerFlow 审批恢复请求失败，状态码: " + resp.statusCode());
+            }
+
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
+                if (identity != null) {
+                    String prefix = "/api/threads/" + enc(threadId) + "/runs/";
+                    String location = resp.headers().firstValue("Content-Location").orElse("");
+                    if (!location.startsWith(prefix) || !location.substring(prefix.length()).matches("[a-zA-Z0-9_-]{1,160}")) throw uncertain();
+                    String upstream = location.substring(prefix.length());
+                    verifiedRun(threadId, owner, identity, upstream);
+                    onUpstreamRunId.accept(upstream);
+                    parseSseStream(reader, observed -> {
+                        if (!observed.equals(upstream)) throw uncertain();
+                    }, onEvent);
+                } else {
+                    parseSseStream(reader, onUpstreamRunId, onEvent);
+                }
+            }
+            auditLogger.record(requestId, ownerDigest, "gateway.resume", "", threadId, "ALLOW", elapsedMs(startNs), "OK");
+        } catch (BusinessException e) {
+            throw e;
+        } catch (HttpTimeoutException e) {
+            auditLogger.record(requestId, ownerDigest, "gateway.resume", "", threadId, "ALLOW", elapsedMs(startNs), "TIMEOUT");
+            throw new BusinessException(504, "DeerFlow 审批恢复流响应超时，请核对运行状态");
+        } catch (Exception e) {
+            auditLogger.record(requestId, ownerDigest, "gateway.resume", "", threadId, "ALLOW", elapsedMs(startNs), "IO_ERR");
+            throw new BusinessException(503, "DeerFlow 审批恢复连接中断，可通过事件序号恢复");
+        }
+    }
+
+    /**
+     * 取消处于 waiting_approval 的挂起检查点：使用 DeerFlow all-reject 逃生通道清理中断。
+     */
+    public boolean rejectPendingApprovalBestEffort(
+            String threadId,
+            String requestId,
+            String ownerDigest,
+            String modelId,
+            List<Map<String, Object>> rejectResponses
+    ) {
+        if (!properties.isEnabled() || isBlank(threadId) || rejectResponses == null || rejectResponses.isEmpty()) {
+            return false;
+        }
+        try {
+            String validatedModel = resolveAndValidateModel(modelId);
+            String toolToken = tokenManager.issueToken(requestId, ownerDigest, "global", "", List.of());
+            Map<String, Object> payload = buildResumePayload(requestId, validatedModel, Map.of(), List.of(),
+                    toolToken, List.of(), rejectResponses);
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/stream",
+                    parseOwnerIdFromDigest(ownerDigest))
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .header("X-AI-Request-Id", requestId)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload), StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream in = resp.body()) {
+                if (resp.statusCode() == 409) {
+                    // 409 no_pending_approval means checkpoint already cleared
+                    return true;
+                }
+                if (resp.statusCode() != 200) {
+                    return false;
+                }
+                // Consume stream to let DeerFlow commit the all-reject resume transition
+                byte[] buf = new byte[4096];
+                while (in.read(buf) != -1) {
+                    // drain
+                }
+                return true;
+            }
+        } catch (Exception e) {
+            log.warn("DeerFlow all-reject approval cancel failed for threadId={}: {}", threadId, e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    public Map<String, Object> listToolApprovals(String threadId, Long omniOwnerId) {
+        if (isBlank(threadId) || !properties.isEnabled()) {
+            return Map.of("requests", List.of(), "grants", List.of());
+        }
+        try {
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId.trim()) + "/tool-approvals", omniOwnerId)
+                    .timeout(Duration.ofSeconds(8))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 200 && resp.body() != null && !resp.body().isBlank()) {
+                return objectMapper.readValue(resp.body(), new TypeReference<>() {});
+            }
+            if (resp.statusCode() == 404 || resp.statusCode() == 503) {
+                return Map.of("requests", List.of(), "grants", List.of());
+            }
+            log.warn("DeerFlow listToolApprovals returned status={} for threadId={}", resp.statusCode(), threadId);
+        } catch (Exception e) {
+            log.warn("DeerFlow listToolApprovals failed for threadId={}: {}", threadId, e.getClass().getSimpleName());
+        }
+        return Map.of("requests", List.of(), "grants", List.of());
+    }
+
+    public boolean revokeApprovalGrants(String threadId, Long omniOwnerId) {
+        ensureEnabled();
+        if (isBlank(threadId)) throw new BusinessException(400, "无效的线程标识");
+        try {
+            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId.trim()) + "/tool-approvals/grants", omniOwnerId)
+                    .timeout(Duration.ofSeconds(10))
+                    .DELETE()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                return true;
+            }
+            if (resp.statusCode() == 404) {
+                return false;
+            }
+            throw new BusinessException(502, "撤销会话授权失败，状态码: " + resp.statusCode());
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("DeerFlow revokeApprovalGrants failed for threadId={}: {}", threadId, e.getClass().getSimpleName());
+            throw new BusinessException(503, "DeerFlow 授权服务暂不可用");
         }
     }
 
@@ -800,6 +1093,12 @@ public class DeerFlowSessionClient {
 
     Map<String, Object> buildStreamPayload(String requestId, String modelId, String userText,
             Map<String,Object> pageContext, List<String> fileRefs, String omniToolToken, List<String> scopes) {
+        return buildStreamPayload(requestId, modelId, userText, pageContext, fileRefs, omniToolToken, scopes, null);
+    }
+
+    Map<String, Object> buildStreamPayload(String requestId, String modelId, String userText,
+            Map<String,Object> pageContext, List<String> fileRefs, String omniToolToken, List<String> scopes,
+            Map<String, Object> humanInputResponse) {
         Map<String, Object> configurable = new LinkedHashMap<>();
         if (pageContext != null) {
             for (String key : List.of("pageRef","tabId","revision","dirty","selection")) {
@@ -836,19 +1135,61 @@ public class DeerFlowSessionClient {
         if (properties.isSqlAnalystEnabled()) {
             context.put("subagent_enabled", true);
         }
+        if (pageContext != null && pageContext.get("approvalMode") instanceof String mode
+                && Set.of("auto", "ask").contains(mode.trim())) {
+            context.put("tool_approval_mode", mode.trim());
+        }
         context.putAll(configurable);
         if (fileRefs != null && !fileRefs.isEmpty()) {
             context.put("file_refs", fileRefs);
         }
 
+        Map<String, Object> userMsg = new LinkedHashMap<>();
+        userMsg.put("role", internal ? "system" : "user");
+        userMsg.put("content", userText);
+        if (!internal && humanInputResponse != null && !humanInputResponse.isEmpty()) {
+            userMsg.put("additional_kwargs", Map.of("human_input_response", humanInputResponse));
+        }
+
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("assistant_id", agent);
         // Only a server-created UUID (never a JSON string supplied by a client) denotes an internal turn.
-        body.put("input", Map.of("messages", List.of(Map.of("role", internal ? "system" : "user", "content", userText))));
+        body.put("input", Map.of("messages", List.of(userMsg)));
         body.put("config", config);
         body.put("context", context);
         body.put("stream_mode", List.of("messages-tuple", "values"));
         return body;
+    }
+
+    Map<String, Object> buildResumePayload(
+            String requestId,
+            String modelId,
+            Map<String, Object> pageContext,
+            List<String> fileRefs,
+            String omniToolToken,
+            List<String> scopes,
+            List<Map<String, Object>> responses
+    ) {
+        Map<String, Object> base = buildStreamPayload(requestId, modelId, "", pageContext, fileRefs,
+                omniToolToken, scopes, null);
+        base.remove("input");
+        List<Map<String, Object>> snakeResponses = new ArrayList<>();
+        if (responses != null) {
+            for (Map<String, Object> r : responses) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                Object reqId = r.get("request_id") != null ? r.get("request_id") : r.get("requestId");
+                Object callId = r.get("tool_call_id") != null ? r.get("tool_call_id") : r.get("toolCallId");
+                Object optId = r.get("option_id") != null ? r.get("option_id") : r.get("optionId");
+                item.put("request_id", reqId);
+                item.put("tool_call_id", callId);
+                item.put("option_id", optId);
+                if (r.get("args") != null) item.put("args", r.get("args"));
+                if (r.get("value") != null) item.put("value", r.get("value"));
+                snakeResponses.add(item);
+            }
+        }
+        base.put("command", Map.of("resume", Map.of("responses", snakeResponses)));
+        return base;
     }
 
     private void captureRunId(String eventType, String raw, Consumer<String> callback) {

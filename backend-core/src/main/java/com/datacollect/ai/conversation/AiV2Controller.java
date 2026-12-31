@@ -36,6 +36,8 @@ public class AiV2Controller {
 
     @Autowired
     private FollowUpService followUps;
+    @Autowired(required = false)
+    private ApprovalService approvalService;
     private final ConversationService conversationService;
     private final DeerFlowSessionClient deerFlow;
     private final PageBridge pageBridge;
@@ -375,8 +377,20 @@ public class AiV2Controller {
                     .toList()
                 : List.of();
         String modelId = strOrNull(body.get("modelId"));
+        String approvalMode = strOrNull(body.get("approvalMode"));
+        if (approvalMode != null && !Set.of("auto", "ask").contains(approvalMode)) {
+            throw new BusinessException(400, "不支持的审批模式: " + approvalMode);
+        }
+        Map<String, Object> effectivePage = new LinkedHashMap<>(page);
+        if (approvalMode != null) {
+            effectivePage.put("approvalMode", approvalMode);
+        }
+        Map<String, Object> humanInputResponse = HumanInputSupport.normalizeResponse(body.get("humanInputResponse"));
         List<String> scopes = resolveAuthorizedTools(user);
         if (Boolean.TRUE.equals(body.get("regenerate"))) {
+            if (humanInputResponse != null) {
+                throw new BusinessException(400, "重新生成不能携带澄清答复");
+            }
             scopes = scopes.stream().filter(name -> toolRegistry.findDefinition(name)
                     .map(t -> "read".equals(t.kind())).orElse(false)).toList();
         }
@@ -390,13 +404,58 @@ public class AiV2Controller {
             throw new BusinessException(403, "当前账号未授予任何可用的治理工具权限");
         }
         ConversationService.RunHandle handle = conversationService.startRun(
-                ownerId, id, clientMsgId, text, page, fileRefs, resourceRefs, modelId, scopes
+                ownerId, id, clientMsgId, text, effectivePage, fileRefs, resourceRefs, modelId, scopes, humanInputResponse
         );
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(Result.ok(Map.of(
                 "runId", handle.runId().toString(),
                 "eventsUrl", handle.eventsUrl(),
                 "reused", handle.reused()
         )));
+    }
+
+    @GetMapping("/conversations/{id}/approvals")
+    public Result<Map<String, Object>> listApprovals(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id
+    ) {
+        Long ownerId = requireUser(user);
+        if (approvalService == null) {
+            return Result.ok(Map.of("pending", List.of(), "grants", List.of()));
+        }
+        return Result.ok(approvalService.listApprovals(ownerId, id));
+    }
+
+    @PostMapping("/runs/{runId}/approvals/{requestId}")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<Result<Map<String, Object>>> resolveApproval(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID runId,
+            @PathVariable String requestId,
+            @RequestBody Map<String, Object> body
+    ) {
+        requireUser(user);
+        if (approvalService == null) {
+            throw new BusinessException(503, "审批服务未启用");
+        }
+        List<Map<String, Object>> responses = body != null && body.get("responses") instanceof List<?> l
+                ? l.stream().filter(item -> item instanceof Map<?, ?>)
+                    .map(item -> (Map<String, Object>) item).toList()
+                : List.of();
+        List<String> currentScopes = resolveAuthorizedTools(user);
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .body(Result.ok(approvalService.resolveApproval(user, runId, requestId, responses, currentScopes)));
+    }
+
+    @DeleteMapping("/conversations/{id}/approvals/grants")
+    public Result<Map<String, Object>> revokeApprovalGrants(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID id
+    ) {
+        Long ownerId = requireUser(user);
+        if (approvalService == null) {
+            return Result.ok(Map.of("revoked", false));
+        }
+        return Result.ok(approvalService.revokeGrants(ownerId, id));
     }
 
     @GetMapping(value = "/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

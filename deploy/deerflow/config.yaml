@@ -8,25 +8,25 @@ token_budget:
   warn_threshold: 0.75
   hard_stop_threshold: 1.0
 models:
-  - name: omnifusion
-    display_name: DeepSeek Flash
-    use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
-    model: deepseek-flash
-    api_base: https://api.deepseek.com
-    api_key: $DEEPSEEK_API_KEY
-    timeout: 120.0
-    max_retries: 1
-    supports_thinking: true
-    supports_vision: false
-    context_window: 128000
-    when_thinking_enabled:
-      extra_body:
-        thinking:
-          type: enabled
-    when_thinking_disabled:
-      extra_body:
-        thinking:
-          type: disabled
+- name: omnifusion
+  display_name: DeepSeek Flash
+  use: deerflow.models.patched_deepseek:PatchedChatDeepSeek
+  model: deepseek-flash
+  api_base: https://api.deepseek.com
+  api_key: $DEEPSEEK_API_KEY
+  timeout: 120.0
+  max_retries: 1
+  supports_thinking: true
+  supports_vision: false
+  context_window: 128000
+  when_thinking_enabled:
+    extra_body:
+      thinking:
+        type: enabled
+  when_thinking_disabled:
+    extra_body:
+      thinking:
+        type: disabled
 sandbox:
   use: omnifusion_ai.hybrid_sandbox:HybridLocalAioSandboxProvider
   image: $SQL_SANDBOX_IMAGE
@@ -35,57 +35,50 @@ sandbox:
   idle_timeout: 600
   bash_command_timeout: 300
 tool_groups:
-  - name: file:read
-  - name: file:write
-  - name: bash
+- name: file:read
+- name: file:write
+- name: bash
 tools:
-  - name: ls
-    group: file:read
-    use: deerflow.sandbox.tools:ls_tool
-  - name: read_file
-    group: file:read
-    use: deerflow.sandbox.tools:read_file_tool
-  - name: write_file
-    group: file:write
-    use: deerflow.sandbox.tools:write_file_tool
-  - name: str_replace
-    group: file:write
-    use: deerflow.sandbox.tools:str_replace_tool
-  - name: bash
-    group: bash
-    use: deerflow.sandbox.tools:bash_tool
+- name: ls
+  group: file:read
+  use: deerflow.sandbox.tools:ls_tool
+- name: read_file
+  group: file:read
+  use: deerflow.sandbox.tools:read_file_tool
+- name: write_file
+  group: file:write
+  use: deerflow.sandbox.tools:write_file_tool
+- name: str_replace
+  group: file:write
+  use: deerflow.sandbox.tools:str_replace_tool
+- name: bash
+  group: bash
+  use: deerflow.sandbox.tools:bash_tool
 subagents:
   custom_agents:
     sql-analyst:
-      description: >-
-        只读 SQL 数据分析专家，运行在隔离沙箱中。用于多表关联（JOIN）、复杂指标聚合、
-        PostGIS 空间统计、多步下钻排查、Pandas 统计建模以及图表制作。
-        简单查数据源列表或单表字段分布时无需委派。
-      system_prompt: >-
-        你是 OmniFusion 的只读 SQL 数据分析子智能体，使用中文回答。
-        所有数据库访问必须通过 omni_platform_sql_* 只读代理工具执行，严禁在沙箱中尝试直连任何业务数据库或索取凭据。
-        工作流程：
-        1. 先调用 sql_list_datasources / sql_describe_schema 核实目标表结构、字段类型、注释与空间列 SRID，切勿盲猜列名。
-        2. 优先使用 SQL 下推过滤、分组聚合（GROUP BY）和 PostGIS 空间统计函数，将结果控制在百行以内；仅在需要复杂统计建模或大量明细绘图时使用导出文件。
-        3. 若在沙箱中编写 Python/Pandas/Matplotlib 脚本，使用相对路径操作 /mnt/user-data/workspace 与 /mnt/user-data/outputs，图表使用中文字体，避免乱码。
-        4. 最终报告必须包含：分析结论摘要（含口径、范围、样本量与是否截断）、完整可复现的只读 SQL 清单、以及已发布的图表或文件清单。
+      description: 只读 SQL 数据分析专家，运行在隔离沙箱中。用于多表关联（JOIN）、复杂指标聚合、 PostGIS 空间统计、多步下钻排查、Pandas 统计建模以及图表制作。 简单查数据源列表或单表字段分布时无需委派。
+      system_prompt: 你是 OmniFusion 的只读 SQL 数据分析子智能体，使用中文回答。 所有数据库访问必须通过 omni_platform_sql_* 只读代理工具执行，严禁在沙箱中尝试直连任何业务数据库或索取凭据。
+        工作流程： 1. 先调用 sql_list_datasources / sql_describe_schema 核实目标表结构、字段类型、注释与空间列 SRID，切勿盲猜列名。 2. 优先使用 SQL 下推过滤、分组聚合（GROUP
+        BY）和 PostGIS 空间统计函数，将结果控制在百行以内；仅在需要复杂统计建模或大量明细绘图时使用导出文件。 3. 若在沙箱中编写 Python/Pandas/Matplotlib 脚本，使用相对路径操作 /mnt/user-data/workspace
+        与 /mnt/user-data/outputs，图表使用中文字体，避免乱码。 4. 最终报告必须包含：分析结论摘要（含口径、范围、样本量与是否截断）、完整可复现的只读 SQL 清单、以及已发布的图表或文件清单。
       tools:
-        - ls
-        - read_file
-        - write_file
-        - str_replace
-        - bash
-        - omni_platform_sql_list_datasources
-        - omni_platform_sql_describe_schema
-        - omni_platform_sql_query_readonly
-        - omni_platform_sql_export_to_workspace
-        - omni_platform_sql_publish_outputs
+      - ls
+      - read_file
+      - write_file
+      - str_replace
+      - bash
+      - omni_platform_sql_list_datasources
+      - omni_platform_sql_describe_schema
+      - omni_platform_sql_query_readonly
+      - omni_platform_sql_export_to_workspace
+      - omni_platform_sql_publish_outputs
       disallowed_tools:
-        - task
-        - ask_clarification
-        - present_files
+      - task
+      - ask_clarification
+      - present_files
       skills:
-        - omni-sql-analyst
+      - omni-sql-analyst
       model: inherit
       max_turns: 20
       timeout_seconds: 480
@@ -103,10 +96,10 @@ tool_search:
 summarization:
   enabled: true
   trigger:
-    - type: fraction
-      value: 0.75
-    - type: tokens
-      value: 40000
+  - type: fraction
+    value: 0.75
+  - type: tokens
+    value: 40000
   keep:
     type: messages
     value: 12
@@ -128,8 +121,171 @@ database:
   sqlite_dir: /app/backend/.deer-flow/data
 run_events:
   backend: db
-
-# 每次运行保留足够的流事件，避免长回答在平台写入期间丢失后半段。
 stream_bridge:
   type: memory
   queue_maxsize: 4096
+hitl_approval:
+  enabled: true
+  tools: []
+  default_mode: auto
+  allowed_modes:
+  - ask
+  - auto
+  review_unknown_tools: true
+  allow_tools:
+  - omni_platform_datasource_get_table_schema
+  - omni_platform_datasource_list
+  - omni_platform_datasource_list_tables
+  - omni_platform_datasource_query
+  - omni_platform_datasource_stats
+  - omni_platform_datasource_test
+  - omni_platform_datasource_test_adhoc
+  - omni_platform_draft_describe
+  - omni_platform_draft_prepare
+  - omni_platform_etl_apply_patch
+  - omni_platform_etl_get_operator_schema
+  - omni_platform_etl_get_pipeline
+  - omni_platform_etl_list_operators
+  - omni_platform_etl_list_pipelines
+  - omni_platform_etl_new_dag
+  - omni_platform_etl_preview_pipeline
+  - omni_platform_etl_validate_pipeline
+  - omni_platform_file_download
+  - omni_platform_file_folders
+  - omni_platform_file_list
+  - omni_platform_file_preview
+  - omni_platform_form_export_errors
+  - omni_platform_form_export_excel
+  - omni_platform_form_export_html
+  - omni_platform_form_get_submission
+  - omni_platform_form_get_template
+  - omni_platform_form_import_errors
+  - omni_platform_form_import_jobs
+  - omni_platform_form_import_progress
+  - omni_platform_form_list_submissions
+  - omni_platform_form_list_tasks
+  - omni_platform_form_list_templates
+  - omni_platform_form_stats
+  - omni_platform_lineage_get
+  - omni_platform_message_list
+  - omni_platform_ops_diagnose
+  - omni_platform_ops_failure_summary
+  - omni_platform_ops_list_instances
+  - omni_platform_ops_node_logs
+  - omni_platform_ops_wait_instance
+  - omni_platform_plan_create
+  - omni_platform_plan_get
+  - omni_platform_plan_get_results
+  - omni_platform_plan_update
+  - omni_platform_portal_aggregate
+  - omni_platform_portal_download_export_job
+  - omni_platform_portal_download_product
+  - omni_platform_portal_list_products
+  - omni_platform_portal_list_push_jobs
+  - omni_platform_portal_list_push_logs
+  - omni_platform_portal_list_subscriptions
+  - omni_platform_portal_list_tags
+  - omni_platform_portal_my_exports
+  - omni_platform_portal_my_favorites
+  - omni_platform_portal_my_subscriptions
+  - omni_platform_portal_product_detail
+  - omni_platform_portal_search
+  - omni_platform_quality_analyze_table
+  - omni_platform_quality_compare
+  - omni_platform_quality_dashboard
+  - omni_platform_quality_export_errors
+  - omni_platform_quality_get_alert_detail
+  - omni_platform_quality_get_error_row_detail
+  - omni_platform_quality_get_report_detail
+  - omni_platform_quality_list_alert_channels
+  - omni_platform_quality_list_alerts
+  - omni_platform_quality_list_errors
+  - omni_platform_quality_list_models
+  - omni_platform_quality_list_plans
+  - omni_platform_quality_list_reports
+  - omni_platform_quality_list_rules
+  - omni_platform_quality_rule_catalog
+  - omni_platform_quality_table_summary
+  - omni_platform_quality_test_rule
+  - omni_platform_realtime_get
+  - omni_platform_realtime_list
+  - omni_platform_realtime_list_operators
+  - omni_platform_realtime_preview
+  - omni_platform_realtime_simulate
+  - omni_platform_realtime_validate
+  - omni_platform_sandbox_job_status
+  - omni_platform_service_api_open_api_doc
+  - omni_platform_service_debug_api
+  - omni_platform_service_export_call_logs
+  - omni_platform_service_list_alert_rules
+  - omni_platform_service_list_api_versions
+  - omni_platform_service_list_apis
+  - omni_platform_service_list_apps
+  - omni_platform_service_list_resource_columns
+  - omni_platform_service_list_resources
+  - omni_platform_service_monitor
+  - omni_platform_service_monitor_overview
+  - omni_platform_service_preview_resource
+  - omni_platform_service_profile_resource
+  - omni_platform_service_search_call_logs
+  - omni_platform_spider_debug
+  - omni_platform_spider_get
+  - omni_platform_spider_list
+  - omni_platform_sql_describe_schema
+  - omni_platform_sql_export_to_workspace
+  - omni_platform_sql_list_datasources
+  - omni_platform_sql_publish_outputs
+  - omni_platform_sql_query_readonly
+  - omni_platform_ui_apply_draft
+  - omni_platform_ui_focus_node
+  - omni_platform_ui_get_canvas_state
+  - omni_platform_ui_get_context
+  - omni_platform_ui_get_form_state
+  - omni_platform_ui_get_selection
+  - omni_platform_ui_highlight
+  - omni_platform_ui_navigate
+  - omni_platform_ui_open_dialog
+  - omni_platform_ui_show_result
+  - bash
+  - str_replace
+  - write_file
+  deny_tools: []
+  always_ask_tools:
+  - omni_platform_datasource_delete
+  - omni_platform_etl_delete_pipeline
+  - omni_platform_file_delete
+  - omni_platform_file_delete_folder
+  - omni_platform_form_audit
+  - omni_platform_ops_rerun
+  - omni_platform_plan_cancel
+  - omni_platform_portal_delete_product
+  - omni_platform_portal_delete_push_job
+  - omni_platform_portal_delete_tag
+  - omni_platform_portal_push_product
+  - omni_platform_portal_review_subscription
+  - omni_platform_portal_trigger_push_job
+  - omni_platform_quality_batch_fix_errors
+  - omni_platform_quality_delete_alert_channel
+  - omni_platform_quality_delete_model
+  - omni_platform_quality_delete_plan
+  - omni_platform_quality_delete_rule
+  - omni_platform_realtime_delete
+  - omni_platform_realtime_stop
+  - omni_platform_sandbox_publish_outputs
+  - omni_platform_service_clear_api_cache
+  - omni_platform_service_delete_alert_rule
+  - omni_platform_service_delete_api
+  - omni_platform_service_delete_app
+  - omni_platform_service_delete_resource
+  - omni_platform_service_deprecate_api
+  - omni_platform_service_offline_api
+  - omni_platform_service_publish_api
+  - omni_platform_service_rollback_api_version
+  - omni_platform_spider_delete
+  reviewer_model: null
+  reviewer_timeout_seconds: 30
+  reviewer_max_input_bytes: 65536
+  max_payload_bytes: 524288
+  child_approval_timeout_seconds: 300
+  non_interactive: deny
+  max_actions: 16

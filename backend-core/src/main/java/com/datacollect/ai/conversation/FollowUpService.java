@@ -112,17 +112,21 @@ public class FollowUpService {
                 SELECT r.id,r.state,r.client_message_id,d.state AS dispatch_state,d.interaction_state
                 FROM ai_run r LEFT JOIN ai_run_dispatch d ON d.run_id=r.id
                 LEFT JOIN ai_inbox_schedule s ON s.conversation_id=r.conversation_id
-                WHERE r.conversation_id=? ORDER BY (r.state='running') DESC,(r.id=s.latest_run_id) DESC,r.created_at DESC,r.id LIMIT 1
+                WHERE r.conversation_id=? ORDER BY (r.state IN ('running','waiting_approval')) DESC,(r.id=s.latest_run_id) DESC,r.created_at DESC,r.id LIMIT 1
                 """,id);
     }
     private String hardBlock(UUID id){
+        if (one("SELECT id FROM ai_run WHERE conversation_id=? AND state='waiting_approval' LIMIT 1", id) != null) {
+            return "APPROVAL_REQUIRED";
+        }
         var row=one("""
             SELECT d.state,d.interaction_state FROM ai_run_dispatch d JOIN ai_run r ON r.id=d.run_id
             WHERE r.conversation_id=? AND r.state<>'running' AND
              (d.state NOT IN ('settled','cancelled') OR d.interaction_state IS DISTINCT FROM 'clear')
-            ORDER BY (d.interaction_state='pending'),r.created_at DESC LIMIT 1
+            ORDER BY (d.interaction_state='pending_approval') DESC,(d.interaction_state='pending') DESC,r.created_at DESC LIMIT 1
             """,id);
         if(row==null)return null;
+        if ("pending_approval".equals(row.get("interaction_state"))) return "APPROVAL_REQUIRED";
         return "pending".equals(row.get("interaction_state"))?"INTERACTION_REQUIRED":"OUTCOME_UNKNOWN";
     }
     private UUID pendingReply(UUID id) {
@@ -163,7 +167,7 @@ public class FollowUpService {
     }
     void guardChange(UUID id){
         guard(id,false);
-        if(!queue(id).isEmpty() || one("SELECT id FROM ai_run WHERE conversation_id=? AND state='running'",id)!=null)
+        if(!queue(id).isEmpty() || one("SELECT id FROM ai_run WHERE conversation_id=? AND state IN ('running','waiting_approval')",id)!=null)
             throw conflict("DISPATCH_PENDING","请先处理运行中的任务和待办");
     }
     @Transactional
@@ -190,7 +194,8 @@ public class FollowUpService {
     }
 
     private record Input(String text, Map<String,Object> page,List<String> fileRefs,
-                         List<Map<String,Object>> resourceRefs,String modelId,boolean regenerate){}
+                         List<Map<String,Object>> resourceRefs,String modelId,boolean regenerate,
+                         Map<String,Object> humanInputResponse, String approvalMode){}
     private Input input(Map<String,Object> body){
         List<String> files=new ArrayList<>();
         if(body.containsKey("fileRefs")){
@@ -208,8 +213,19 @@ public class FollowUpService {
         if(body.containsKey("page") && !(body.get("page") instanceof Map))throw invalid();
         var page=select((Map<?,?>)body.getOrDefault("page",Map.of()),"pageRef","tabId","revision","dirty",
                 "selection","routeKey","targetRef","withoutMemory");
+        Map<String,Object> humanInputResponse = null;
+        if(body.containsKey("humanInputResponse") && body.get("humanInputResponse")!=null){
+            try { humanInputResponse = HumanInputSupport.normalizeResponse(body.get("humanInputResponse")); }
+            catch (BusinessException ex) { throw invalid(); }
+        }
+        String approvalMode = null;
+        if (body.containsKey("approvalMode") && body.get("approvalMode") != null) {
+            approvalMode = text(body.get("approvalMode"));
+            if (!Set.of("auto", "ask").contains(approvalMode)) throw invalid();
+        }
         return new Input(text(body.get("text")),page,files,refs,
-                body.get("modelId")==null?null:text(body.get("modelId")),Boolean.TRUE.equals(body.get("regenerate")));
+                body.get("modelId")==null?null:text(body.get("modelId")),Boolean.TRUE.equals(body.get("regenerate")),
+                humanInputResponse, approvalMode);
     }
     private static Map<String,Object> select(Map<?,?> raw,String...fields){
         Map<String,Object> m=new LinkedHashMap<>();
@@ -309,11 +325,12 @@ public class FollowUpService {
         if(!Set.of("keep","withdraw").contains(policy))throw invalid();
         var in=input(body);
         if(body.containsKey("replyToRunId") && (!dispatch || follow || in.regenerate || !in.fileRefs.isEmpty() || !in.resourceRefs.isEmpty()))throw invalid();
+        if(in.humanInputResponse()!=null && (follow || in.regenerate))throw invalid();
         if(follow && in.regenerate)throw invalid();
         var legacy=one("SELECT * FROM ai_run WHERE conversation_id=? AND client_message_id=?",id,key);
         if(legacy!=null){
             var model=in.modelId==null?conv.get("model"):in.modelId;
-            String old=conversations.legacyDigest(in.text,model.toString(),in.fileRefs,in.resourceRefs,in.page);
+            String old=conversations.legacyDigest(in.text,model.toString(),in.fileRefs,in.resourceRefs,in.page,in.humanInputResponse());
             if(follow||!old.equals(legacy.get("request_digest")))throw conflict("KEY_CONFLICT","提交标识已使用");
             return Map.of("runId",legacy.get("id"),"eventsUrl","/api/ai/v2/runs/"+legacy.get("id")+"/events",
                     "reused",true,"admission","started","status",legacy.get("state"));
@@ -325,12 +342,14 @@ public class FollowUpService {
             throw new BusinessException(403,"账号或工具权限已变化，请重新登录");
         if(Boolean.TRUE.equals(conv.get("archived")))throw conflict("INVALID_CONTEXT","会话已归档");
         var current=current(id);
+        boolean waitingApproval = current != null && "waiting_approval".equals(current.get("state"));
         boolean busy=current!=null && "running".equals(current.get("state"));
         var s=schedule(id);
         var pending=queue(id);
         UUID target=null,batch=null;
         boolean immediate=!follow;
         if(!follow){
+            if(waitingApproval)throw conflict("APPROVAL_REQUIRED","当前会话存在待审批操作，请先批准、拒绝或取消");
             if(busy)throw conflict("CONVERSATION_BUSY","当前会话已有运行中的任务");
             if(idle.equals("reject"))throw conflict("CONVERSATION_IDLE","当前会话已空闲");
             if(body.containsKey("replyToRunId")){
@@ -384,8 +403,12 @@ public class FollowUpService {
 
     private void place(Map<String,Object> conv,Map<String,Object> row,Input in,List<String> scopes){
         UUID id=(UUID)conv.get("id");
+        Map<String, Object> page = in.page == null ? new LinkedHashMap<>() : new LinkedHashMap<>(in.page);
+        if (in.approvalMode() != null && !in.approvalMode().isBlank()) {
+            page.put("approvalMode", in.approvalMode());
+        }
         var handle=conversations.placeAcceptedRun(null,number(conv.get("owner_id")),id,row.get("client_message_id").toString(),
-                in.text,in.page,in.fileRefs,in.resourceRefs,row.get("model_id").toString(),scopes);
+                in.text,page,in.fileRefs,in.resourceRefs,row.get("model_id").toString(),scopes,in.humanInputResponse());
         if(handle.reused())throw conflict("KEY_CONFLICT","运行标识已被使用");
         UUID run=handle.runId();
         db.update("""

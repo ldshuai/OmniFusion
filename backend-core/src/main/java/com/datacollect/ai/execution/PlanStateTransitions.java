@@ -48,7 +48,8 @@ public final class PlanStateTransitions {
 
     static boolean active(JdbcTemplate jdbc, UUID id) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM ai_run WHERE plan_id=? AND state='running')", Boolean.class, id));
+                "SELECT EXISTS(SELECT 1 FROM ai_run WHERE plan_id=? AND state IN ('running','waiting_approval'))",
+                Boolean.class, id));
     }
 
     /** 每次有效的运行绑定或步骤变化递增一次版本，终态只允许补记真实业务结果。 */

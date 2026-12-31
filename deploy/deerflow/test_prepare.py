@@ -193,3 +193,42 @@ class SqlAnalystUpgradeTest(unittest.TestCase):
                     self.assertEqual(snapshot(), before)
                     self.assertTrue((user / ".omni-sql-analyst-v2").exists())
                     self.assertTrue((user / ".omni-sql-analyst-v3").exists())
+
+
+class HitlPolicySyncTest(unittest.TestCase):
+    def test_mcp_tools_and_config_yaml_hitl_policy_are_in_sync_and_disjoint(self):
+        import json
+        import yaml
+
+        root = Path(__file__).resolve().parents[2]
+        sync_mod = runpy.run_path(str(root / "scripts/sync_hitl_tool_policy.py"))
+        self.assertEqual(sync_mod["main"](["--check"]), 0)
+
+        cfg = yaml.safe_load((root / "deploy/deerflow/config.yaml").read_text(encoding="utf-8"))
+        hitl = cfg["hitl_approval"]
+        self.assertTrue(hitl["enabled"])
+        self.assertEqual(hitl["default_mode"], "auto")
+        self.assertIn("ask", hitl["allowed_modes"])
+        self.assertIn("auto", hitl["allowed_modes"])
+        allow = set(hitl["allow_tools"])
+        always_ask = set(hitl["always_ask_tools"])
+        deny = set(hitl["deny_tools"])
+        self.assertFalse(allow & always_ask)
+        self.assertFalse(allow & deny)
+        self.assertFalse(always_ask & deny)
+        self.assertEqual(len(hitl["allow_tools"]), len(allow))
+        self.assertEqual(len(hitl["always_ask_tools"]), len(always_ask))
+
+        tools = json.loads((root / "backend-core/src/main/resources/mcp/mcp-tools.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(tools), 207)
+        for tool in tools:
+            policy = tool.get("meta", {}).get("approvalPolicy")
+            self.assertIn(policy, ("allow", "auto", "always_ask"))
+            prefixed = "omni_platform_" + tool["name"]
+            if policy == "allow":
+                self.assertIn(prefixed, allow)
+            elif policy == "always_ask":
+                self.assertIn(prefixed, always_ask)
+            else:
+                self.assertNotIn(prefixed, allow)
+                self.assertNotIn(prefixed, always_ask)

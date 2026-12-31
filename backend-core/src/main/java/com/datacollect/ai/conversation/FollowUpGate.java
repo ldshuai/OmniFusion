@@ -86,7 +86,8 @@ public class FollowUpGate {
         FROM source s WHERE NOT EXISTS(SELECT 1 FROM runs r,input i WHERE r.id=s.id AND r.conversation_id=i.cid)
         UNION ALL
         SELECT 'run',r.id::text,
-               CASE WHEN r.state='cancelled' AND EXISTS(
+               CASE WHEN r.state='waiting_approval' THEN 'running'
+                 WHEN r.state='cancelled' AND EXISTS(
                    SELECT FROM ai_control_request q WHERE q.run_id=r.id AND q.result->>'upstreamState'='failed'
                      AND q.result->>'upstreamTerminal' IN ('success','error','timeout'))
                  THEN 'failed'
@@ -94,18 +95,18 @@ public class FollowUpGate {
                    SELECT 1 FROM ai_message m WHERE m.id=r.answer_message_id AND m.conversation_id=r.conversation_id
                      AND m.role='assistant' AND (m.body ~ '[^[:space:]]' OR m.artifacts<>'[]'::jsonb))
                  THEN 'no_answer' ELSE r.state END,r.latest AND r.direct,r.direct
-        FROM runs r WHERE r.direct OR r.state='running'
+        FROM runs r WHERE r.direct OR r.state IN ('running','waiting_approval')
         UNION ALL
         -- A plan continued in a different conversation may finish locally before
         -- its upstream dispatch or approval has been reconciled in that thread.
         SELECT 'dispatch',r.id::text,'unknown',false,true
         FROM runs r JOIN ai_run_dispatch d ON d.run_id=r.id CROSS JOIN input i
-        WHERE r.related AND r.conversation_id<>i.cid AND r.state<>'running'
+        WHERE r.related AND r.conversation_id<>i.cid AND r.state NOT IN ('running','waiting_approval')
           AND (d.state NOT IN ('settled','cancelled') OR d.interaction_state<>'clear')
         UNION ALL
         SELECT 'plan',p.id::text||':'||p.revision,
                CASE WHEN p.state IN ('planned','running') AND (
-                       EXISTS(SELECT 1 FROM runs r WHERE r.plan_id=p.id AND r.state='running')
+                       EXISTS(SELECT 1 FROM runs r WHERE r.plan_id=p.id AND r.state IN ('running','waiting_approval'))
                        OR EXISTS(SELECT 1 FROM steps s WHERE s.plan_id=p.id AND s.state IN ('accepted','running'))
                        OR EXISTS(SELECT 1 FROM ops o JOIN runs r ON o.run_id=r.id
                                  WHERE r.plan_id=p.id AND o.state IN ('pending','accepted')))

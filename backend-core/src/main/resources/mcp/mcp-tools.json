@@ -56,7 +56,8 @@
       "binding": [
         "DataSourceService.list"
       ],
-      "acceptance": "列出数据源成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出数据源成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -118,7 +119,8 @@
       "binding": [
         "DataSourceService.create"
       ],
-      "acceptance": "创建数据源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建数据源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -185,7 +187,8 @@
       "binding": [
         "DataSourceService.update"
       ],
-      "acceptance": "更新数据源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新数据源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -247,7 +250,8 @@
       "binding": [
         "DataSourceService.delete"
       ],
-      "acceptance": "删除数据源成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除数据源成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -309,7 +313,8 @@
       "binding": [
         "DataSourceService.testConnection"
       ],
-      "acceptance": "测试已保存连接成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "测试已保存连接成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -371,7 +376,8 @@
       "binding": [
         "DataSourceService.testAdhoc"
       ],
-      "acceptance": "测试临时连接成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝"
+      "acceptance": "测试临时连接成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -450,7 +456,8 @@
       "binding": [
         "DataSourceService.listTables"
       ],
-      "acceptance": "浏览表目录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "浏览表目录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -517,7 +524,8 @@
       "binding": [
         "DataSourceService.getTableSchema"
       ],
-      "acceptance": "查看字段结构成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查看字段结构成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -604,7 +612,8 @@
       "binding": [
         "DataSourceService.queryTable"
       ],
-      "acceptance": "分页筛选记录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "分页筛选记录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -695,7 +704,8 @@
       "binding": [
         "DataSourceService.statsTable"
       ],
-      "acceptance": "获取字段统计成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取字段统计成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -763,7 +773,8 @@
       "binding": [
         "FileResourceService.list"
       ],
-      "acceptance": "列出文件成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出文件成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -823,7 +834,8 @@
       "binding": [
         "FileResourceService.folders"
       ],
-      "acceptance": "查询目录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询目录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -885,7 +897,8 @@
       "binding": [
         "FileResourceService.deleteFolder"
       ],
-      "acceptance": "删除目录成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除目录成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -952,7 +965,8 @@
       "binding": [
         "FileResourceService.extract"
       ],
-      "acceptance": "解压归档文件成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "解压归档文件成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -1018,7 +1032,8 @@
       "binding": [
         "FileResourceService.upload"
       ],
-      "acceptance": "导入已上传附件成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "导入已上传附件成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -1081,7 +1096,8 @@
         "FileResourceService.getById",
         "FileResourceService.openStream"
       ],
-      "acceptance": "下载文件成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "下载文件成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -1164,7 +1180,8 @@
         "FileResourceService.getById",
         "FileResourceService.openStream"
       ],
-      "acceptance": "获取文件预览成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取文件预览成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -1226,7 +1243,8 @@
       "binding": [
         "FileResourceService.delete"
       ],
-      "acceptance": "删除文件成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除文件成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -1297,7 +1315,8 @@
       "binding": [
         "OperatorRegistry.listGrouped"
       ],
-      "acceptance": "列出整编算子成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出整编算子成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -1359,7 +1378,8 @@
       "binding": [
         "DagValidator.validate"
       ],
-      "acceptance": "校验离线画布成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "校验离线画布成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -1430,7 +1450,8 @@
         "DagValidator.plan",
         "DuckDbEtlEngine.execute"
       ],
-      "acceptance": "预览整编数据成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "预览整编数据成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -1497,7 +1518,8 @@
       "binding": [
         "EtlPipelineService.list"
       ],
-      "acceptance": "列出整编流程成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出整编流程成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -1559,7 +1581,8 @@
       "binding": [
         "EtlPipelineService.getById"
       ],
-      "acceptance": "查询流程定义成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询流程定义成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -1634,7 +1657,8 @@
       "binding": [
         "EtlPipelineService.create"
       ],
-      "acceptance": "创建整编流程成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "创建整编流程成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -1720,7 +1744,8 @@
       "binding": [
         "EtlPipelineService.update"
       ],
-      "acceptance": "更新整编流程成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "更新整编流程成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -1782,7 +1807,8 @@
       "binding": [
         "EtlPipelineService.delete"
       ],
-      "acceptance": "删除整编流程成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除整编流程成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -1854,7 +1880,8 @@
       "binding": [
         "EtlPipelineService.executePipeline"
       ],
-      "acceptance": "执行整编流程成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "执行整编流程成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -1929,7 +1956,8 @@
       "binding": [
         "EtlPipelineService.updateSchedule"
       ],
-      "acceptance": "配置离线调度成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "配置离线调度成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -1984,7 +2012,8 @@
       "binding": [
         "FormService.listTemplates"
       ],
-      "acceptance": "列出模板成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出模板成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -2046,7 +2075,8 @@
       "binding": [
         "FormService.getTemplate"
       ],
-      "acceptance": "查看模板成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查看模板成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -2108,7 +2138,8 @@
       "binding": [
         "FormService.createTemplate"
       ],
-      "acceptance": "创建模板成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建模板成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2175,7 +2206,8 @@
       "binding": [
         "FormService.updateTemplate"
       ],
-      "acceptance": "更新模板成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新模板成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2237,7 +2269,8 @@
       "binding": [
         "FormService.generateSchemaFromDatasource"
       ],
-      "acceptance": "从数据源生成模板成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "从数据源生成模板成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2299,7 +2332,8 @@
       "binding": [
         "FormService.exportExcel"
       ],
-      "acceptance": "导出Excel模板成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "导出Excel模板成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -2361,7 +2395,8 @@
       "binding": [
         "FormService.exportHtml"
       ],
-      "acceptance": "导出HTML模板成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "导出HTML模板成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -2416,7 +2451,8 @@
       "binding": [
         "FormService.listTasks"
       ],
-      "acceptance": "列出填报任务成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出填报任务成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -2478,7 +2514,8 @@
       "binding": [
         "FormService.createTask"
       ],
-      "acceptance": "创建填报任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建填报任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2540,7 +2577,8 @@
       "binding": [
         "FormService.archiveTask"
       ],
-      "acceptance": "归档任务成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "归档任务成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2602,7 +2640,8 @@
       "binding": [
         "FormService.reopenTask"
       ],
-      "acceptance": "重新开放任务成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "重新开放任务成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2664,7 +2703,8 @@
       "binding": [
         "FormService.submit"
       ],
-      "acceptance": "提交填报记录成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "提交填报记录成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2726,7 +2766,8 @@
       "binding": [
         "FormService.submitBatch"
       ],
-      "acceptance": "批量提交填报成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "批量提交填报成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -2790,7 +2831,8 @@
       "binding": [
         "FormService.listSubmissions"
       ],
-      "acceptance": "列出提交记录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出提交记录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -2852,7 +2894,8 @@
       "binding": [
         "FormService.getSubmissionDetail"
       ],
-      "acceptance": "查看提交详情成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查看提交详情成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -2919,7 +2962,8 @@
       "binding": [
         "FormService.auditSubmission"
       ],
-      "acceptance": "审核填报成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "审核填报成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -2981,7 +3025,8 @@
       "binding": [
         "FormService.getSubmissionImportProgress"
       ],
-      "acceptance": "查询导入进度成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询导入进度成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3056,7 +3101,8 @@
       "binding": [
         "FormService.importDataFile"
       ],
-      "acceptance": "导入填报文件成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "导入填报文件成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -3116,7 +3162,8 @@
       "binding": [
         "FormService.listImportJobs"
       ],
-      "acceptance": "列出导入作业成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出导入作业成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3182,7 +3229,8 @@
       "binding": [
         "FormService.listImportErrors"
       ],
-      "acceptance": "查询导入错误成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询导入错误成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3244,7 +3292,8 @@
       "binding": [
         "FormService.exportImportErrors"
       ],
-      "acceptance": "导出错误记录成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "导出错误记录成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3304,7 +3353,8 @@
       "binding": [
         "FormService.stats"
       ],
-      "acceptance": "统计填报结果成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "统计填报结果成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3365,7 +3415,8 @@
         "MessageService.listByUser",
         "MessageService.unreadCount"
       ],
-      "acceptance": "列出站内消息成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出站内消息成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3427,7 +3478,8 @@
       "binding": [
         "MessageService.markRead"
       ],
-      "acceptance": "标记消息已读成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "标记消息已读成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -3482,7 +3534,8 @@
       "binding": [
         "MessageService.markRead"
       ],
-      "acceptance": "标记全部消息已读成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "标记全部消息已读成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -3542,7 +3595,8 @@
       "binding": [
         "QualityService.dashboard"
       ],
-      "acceptance": "查询质量总览成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询质量总览成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3597,7 +3651,8 @@
       "binding": [
         "QualityService.ruleCatalog"
       ],
-      "acceptance": "获取规则目录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取规则目录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3664,7 +3719,8 @@
       "binding": [
         "QualityService.getTableQualitySummary"
       ],
-      "acceptance": "查询表质量摘要成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询表质量摘要成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3719,7 +3775,8 @@
       "binding": [
         "QualityService.listModels"
       ],
-      "acceptance": "列出模型成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出模型成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -3781,7 +3838,8 @@
       "binding": [
         "QualityService.createModel"
       ],
-      "acceptance": "新建模型成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "新建模型成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -3848,7 +3906,8 @@
       "binding": [
         "QualityService.updateModel"
       ],
-      "acceptance": "更新模型成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新模型成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -3910,7 +3969,8 @@
       "binding": [
         "QualityService.deleteModel"
       ],
-      "acceptance": "删除模型成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除模型成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -3965,7 +4025,8 @@
       "binding": [
         "QualityService.listRules"
       ],
-      "acceptance": "列出规则成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出规则成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -4027,7 +4088,8 @@
       "binding": [
         "QualityService.createRule"
       ],
-      "acceptance": "创建规则成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建规则成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -4094,7 +4156,8 @@
       "binding": [
         "QualityService.updateRule"
       ],
-      "acceptance": "修改规则成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "修改规则成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -4156,7 +4219,8 @@
       "binding": [
         "QualityService.deleteRule"
       ],
-      "acceptance": "删除规则成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除规则成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -4218,7 +4282,8 @@
       "binding": [
         "QualityService.testRule"
       ],
-      "acceptance": "测试规则成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝"
+      "acceptance": "测试规则成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -4273,7 +4338,8 @@
       "binding": [
         "QualityService.listPlans"
       ],
-      "acceptance": "列出质量方案成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出质量方案成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -4335,7 +4401,8 @@
       "binding": [
         "QualityService.createPlan"
       ],
-      "acceptance": "新建方案成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "新建方案成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -4402,7 +4469,8 @@
       "binding": [
         "QualityService.updatePlan"
       ],
-      "acceptance": "更新方案成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新方案成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -4464,7 +4532,8 @@
       "binding": [
         "QualityService.deletePlan"
       ],
-      "acceptance": "删除方案成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除方案成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -4526,7 +4595,8 @@
       "binding": [
         "QualityService.runPlan"
       ],
-      "acceptance": "执行质量检查成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "执行质量检查成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -4601,7 +4671,8 @@
       "binding": [
         "QualityService.schedulePlan"
       ],
-      "acceptance": "设置质量调度成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "设置质量调度成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -4665,7 +4736,8 @@
       "binding": [
         "QualityService.listReports"
       ],
-      "acceptance": "列出质量报告成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出质量报告成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -4727,7 +4799,8 @@
       "binding": [
         "QualityService.getReportDetail"
       ],
-      "acceptance": "获取报告详情成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取报告详情成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -4795,7 +4868,8 @@
       "binding": [
         "QualityService.listErrors"
       ],
-      "acceptance": "列出异常记录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出异常记录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -4857,7 +4931,8 @@
       "binding": [
         "QualityService.getErrorRowDetail"
       ],
-      "acceptance": "获取异常行摘要成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取异常行摘要成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -4924,7 +4999,8 @@
       "binding": [
         "QualityService.fixErrorOnline"
       ],
-      "acceptance": "整改单条异常成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "整改单条异常成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -4986,7 +5062,8 @@
       "binding": [
         "QualityService.batchFixErrors"
       ],
-      "acceptance": "批量整改成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "批量整改成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -5048,7 +5125,8 @@
       "binding": [
         "QualityService.recheckError"
       ],
-      "acceptance": "复查异常成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "复查异常成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -5108,7 +5186,8 @@
       "binding": [
         "QualityService.exportErrorsExcel"
       ],
-      "acceptance": "导出异常记录成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "导出异常记录成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -5168,7 +5247,8 @@
       "binding": [
         "QualityService.listQualityAlerts"
       ],
-      "acceptance": "列出告警成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出告警成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -5230,7 +5310,8 @@
       "binding": [
         "QualityService.getQualityAlertDetail"
       ],
-      "acceptance": "查询告警详情成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询告警详情成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -5292,7 +5373,8 @@
       "binding": [
         "QualityService.markAlertRead"
       ],
-      "acceptance": "标记告警已读成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "标记告警已读成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -5347,7 +5429,8 @@
       "binding": [
         "QualityService.markAllAlertsRead"
       ],
-      "acceptance": "全部告警已读成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "全部告警已读成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -5402,7 +5485,8 @@
       "binding": [
         "DqAlertDispatcher.listChannels"
       ],
-      "acceptance": "列出告警渠道成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出告警渠道成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -5464,7 +5548,8 @@
       "binding": [
         "DqAlertDispatcher.createChannel"
       ],
-      "acceptance": "新增告警渠道成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "新增告警渠道成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -5531,7 +5616,8 @@
       "binding": [
         "DqAlertDispatcher.updateChannel"
       ],
-      "acceptance": "更新告警渠道成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新告警渠道成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -5593,7 +5679,8 @@
       "binding": [
         "DqAlertDispatcher.deleteChannel"
       ],
-      "acceptance": "删除告警渠道成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除告警渠道成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -5655,7 +5742,8 @@
       "binding": [
         "DqAlertDispatcher.testChannel"
       ],
-      "acceptance": "测试告警渠道成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "测试告警渠道成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -5717,7 +5805,8 @@
       "binding": [
         "AutoProfilerService.analyzeTable"
       ],
-      "acceptance": "分析字段画像成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝"
+      "acceptance": "分析字段画像成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -5779,7 +5868,8 @@
       "binding": [
         "AutoProfilerService.applyRecommendations"
       ],
-      "acceptance": "应用规则建议成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "应用规则建议成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -5834,7 +5924,8 @@
       "binding": [
         "RealtimeOperatorRegistry.listGrouped"
       ],
-      "acceptance": "列出实时算子成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出实时算子成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -5896,7 +5987,8 @@
       "binding": [
         "RealtimeJobManager.validate"
       ],
-      "acceptance": "校验实时画布成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "校验实时画布成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -5958,7 +6050,8 @@
       "binding": [
         "RealtimeJobManager.previewDag"
       ],
-      "acceptance": "预览实时处理成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝"
+      "acceptance": "预览实时处理成功，核对原页同条件结果。越权对象不返回数据，错类型引用拒绝",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -6013,7 +6106,8 @@
       "binding": [
         "RealtimeJobManager.list"
       ],
-      "acceptance": "列出实时任务成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出实时任务成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -6075,7 +6169,8 @@
       "binding": [
         "RealtimeJobManager.getById"
       ],
-      "acceptance": "查询实时任务成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询实时任务成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -6137,7 +6232,8 @@
       "binding": [
         "RealtimeJobManager.create"
       ],
-      "acceptance": "创建实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -6204,7 +6300,8 @@
       "binding": [
         "RealtimeJobManager.update"
       ],
-      "acceptance": "更新实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -6266,7 +6363,8 @@
       "binding": [
         "RealtimeJobManager.delete"
       ],
-      "acceptance": "删除实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -6328,7 +6426,8 @@
       "binding": [
         "RealtimeJobManager.startJob"
       ],
-      "acceptance": "启动实时任务成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "启动实时任务成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -6395,7 +6494,8 @@
       "binding": [
         "RealtimeJobManager.stopJob"
       ],
-      "acceptance": "停止实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "停止实时任务成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -6462,7 +6562,8 @@
       "binding": [
         "RealtimeJobManager.simulateMessage"
       ],
-      "acceptance": "模拟实时输入成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝"
+      "acceptance": "模拟实时输入成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -6526,7 +6627,8 @@
       "binding": [
         "JdbcTemplate.queryForList"
       ],
-      "acceptance": "查询任务实例成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询任务实例成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -6591,7 +6693,8 @@
       "binding": [
         "JdbcTemplate.queryForList"
       ],
-      "acceptance": "获取节点日志摘要成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取节点日志摘要成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -6661,7 +6764,8 @@
         "EtlPipelineService.executePipeline",
         "SpiderService.runFlow"
       ],
-      "acceptance": "重跑指定实例成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "重跑指定实例成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -6716,7 +6820,8 @@
       "binding": [
         "DataServiceHubService.listResources"
       ],
-      "acceptance": "列出数据资源成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出数据资源成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -6778,7 +6883,8 @@
       "binding": [
         "DataServiceHubService.createResource"
       ],
-      "acceptance": "注册资源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "注册资源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -6845,7 +6951,8 @@
       "binding": [
         "DataServiceHubService.updateResource"
       ],
-      "acceptance": "更新资源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新资源成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -6907,7 +7014,8 @@
       "binding": [
         "DataServiceHubService.deleteResource"
       ],
-      "acceptance": "删除资源成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除资源成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -6994,7 +7102,8 @@
       "binding": [
         "DataServiceHubService.previewResource"
       ],
-      "acceptance": "预览资源成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "预览资源成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -7056,7 +7165,8 @@
       "binding": [
         "DataServiceHubService.profileResource"
       ],
-      "acceptance": "分析资源画像成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "分析资源画像成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -7118,7 +7228,8 @@
       "binding": [
         "AssetCatalogLineageService.scanDatasource"
       ],
-      "acceptance": "扫描数据源成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝"
+      "acceptance": "扫描数据源成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -7180,7 +7291,8 @@
       "binding": [
         "AssetCatalogLineageService.listResourceColumns"
       ],
-      "acceptance": "列出资源字段成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出资源字段成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -7247,7 +7359,8 @@
       "binding": [
         "AssetCatalogLineageService.saveResourceColumns"
       ],
-      "acceptance": "保存资源字段成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "保存资源字段成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -7311,7 +7424,8 @@
       "binding": [
         "AssetCatalogLineageService.buildLineageGraph"
       ],
-      "acceptance": "查询数据血缘成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询数据血缘成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -7366,7 +7480,8 @@
       "binding": [
         "DataServiceHubService.listServices"
       ],
-      "acceptance": "列出接口成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出接口成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -7428,7 +7543,8 @@
       "binding": [
         "DataServiceHubService.createService"
       ],
-      "acceptance": "创建接口成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建接口成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -7495,7 +7611,8 @@
       "binding": [
         "DataServiceHubService.updateService"
       ],
-      "acceptance": "更新接口成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新接口成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -7557,7 +7674,8 @@
       "binding": [
         "DataServiceHubService.deleteService"
       ],
-      "acceptance": "删除接口成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除接口成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -7623,7 +7741,8 @@
       "binding": [
         "DataServiceHubService.publishService"
       ],
-      "acceptance": "发布接口成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "发布接口成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -7685,7 +7804,8 @@
       "binding": [
         "DataServiceHubService.changeServiceStatus"
       ],
-      "acceptance": "下线接口成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "下线接口成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -7747,7 +7867,8 @@
       "binding": [
         "DataServiceHubService.changeServiceStatus"
       ],
-      "acceptance": "废止接口成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "废止接口成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -7809,7 +7930,8 @@
       "binding": [
         "DataServiceHubService.listServiceVersions"
       ],
-      "acceptance": "列出接口版本成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出接口版本成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -7876,7 +7998,8 @@
       "binding": [
         "DataServiceHubService.rollbackServiceVersion"
       ],
-      "acceptance": "回滚接口版本成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "回滚接口版本成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -7942,7 +8065,8 @@
       "binding": [
         "OpenApiGatewayService.debugInvoke"
       ],
-      "acceptance": "调试接口成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝"
+      "acceptance": "调试接口成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8004,7 +8128,8 @@
       "binding": [
         "DataServiceHubService.getServiceOpenApiDoc"
       ],
-      "acceptance": "获取接口规范成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取接口规范成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8066,7 +8191,8 @@
       "binding": [
         "OpenApiGatewayService.clearServiceCache"
       ],
-      "acceptance": "清理接口缓存成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "清理接口缓存成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -8134,7 +8260,8 @@
         "FileResourceService.upload",
         "DataServiceHubService.updateServiceDoc"
       ],
-      "acceptance": "上传接口文档成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "上传接口文档成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -8189,7 +8316,8 @@
       "binding": [
         "DataServiceHubService.apiMonitorStats"
       ],
-      "acceptance": "查询服务监控成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询服务监控成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8261,7 +8389,8 @@
       "binding": [
         "ServiceMonitorAlertService.getMonitorOverview"
       ],
-      "acceptance": "查询监控总览成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询监控总览成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8349,7 +8478,8 @@
       "binding": [
         "ServiceMonitorAlertService.searchCallLogs"
       ],
-      "acceptance": "检索调用记录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "检索调用记录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8429,7 +8559,8 @@
       "binding": [
         "ServiceMonitorAlertService.exportCallLogsCsv"
       ],
-      "acceptance": "导出调用记录成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "导出调用记录成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8484,7 +8615,8 @@
       "binding": [
         "ServiceMonitorAlertService.listAlertRules"
       ],
-      "acceptance": "列出告警规则成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出告警规则成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8546,7 +8678,8 @@
       "binding": [
         "ServiceMonitorAlertService.createAlertRule"
       ],
-      "acceptance": "创建告警规则成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建告警规则成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -8608,7 +8741,8 @@
       "binding": [
         "ServiceMonitorAlertService.deleteAlertRule"
       ],
-      "acceptance": "删除告警规则成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除告警规则成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -8663,7 +8797,8 @@
       "binding": [
         "DataServiceAppService.listApps"
       ],
-      "acceptance": "列出应用成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出应用成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8725,7 +8860,8 @@
       "binding": [
         "DataServiceAppService.createApp"
       ],
-      "acceptance": "创建应用成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建应用成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -8792,7 +8928,8 @@
       "binding": [
         "DataServiceAppService.updateApp"
       ],
-      "acceptance": "修改应用成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "修改应用成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -8854,7 +8991,8 @@
       "binding": [
         "DataServiceAppService.deleteApp"
       ],
-      "acceptance": "删除应用成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除应用成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -8909,7 +9047,8 @@
       "binding": [
         "DataServiceHubService.listTags"
       ],
-      "acceptance": "列出标签成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出标签成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -8971,7 +9110,8 @@
       "binding": [
         "DataServiceHubService.createTag"
       ],
-      "acceptance": "创建标签成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建标签成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -9038,7 +9178,8 @@
       "binding": [
         "DataServiceHubService.updateTag"
       ],
-      "acceptance": "更新标签成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新标签成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -9100,7 +9241,8 @@
       "binding": [
         "DataServiceHubService.deleteTag"
       ],
-      "acceptance": "删除标签成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除标签成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -9170,7 +9312,8 @@
       "binding": [
         "DataServiceHubService.listProducts"
       ],
-      "acceptance": "列出产品成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出产品成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -9232,7 +9375,8 @@
       "binding": [
         "DataServiceHubService.createProduct"
       ],
-      "acceptance": "创建产品成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建产品成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -9299,7 +9443,8 @@
       "binding": [
         "DataServiceHubService.updateProduct"
       ],
-      "acceptance": "更新产品成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新产品成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -9361,7 +9506,8 @@
       "binding": [
         "DataServiceHubService.deleteProduct"
       ],
-      "acceptance": "删除产品成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除产品成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -9423,7 +9569,8 @@
       "binding": [
         "DataServiceHubService.getProductDetail"
       ],
-      "acceptance": "查看产品详情成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查看产品详情成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -9485,7 +9632,8 @@
       "binding": [
         "SubscriptionApprovalService.toggleFavorite"
       ],
-      "acceptance": "切换收藏成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "切换收藏成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -9540,7 +9688,8 @@
       "binding": [
         "SubscriptionApprovalService.listMyFavorites"
       ],
-      "acceptance": "查看收藏成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查看收藏成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -9602,7 +9751,8 @@
       "binding": [
         "SubscriptionApprovalService.applySubscription"
       ],
-      "acceptance": "申请订阅成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "申请订阅成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -9657,7 +9807,8 @@
       "binding": [
         "SubscriptionApprovalService.listMySubscriptions"
       ],
-      "acceptance": "查询本人订阅成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询本人订阅成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -9717,7 +9868,8 @@
       "binding": [
         "SubscriptionApprovalService.listSubscriptions"
       ],
-      "acceptance": "查询订阅申请成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询订阅申请成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -9784,7 +9936,8 @@
       "binding": [
         "SubscriptionApprovalService.reviewSubscription"
       ],
-      "acceptance": "审核订阅成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "审核订阅成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -9853,7 +10006,8 @@
       "binding": [
         "DeliveryExportService.exportSync"
       ],
-      "acceptance": "下载产品成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "下载产品成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -9919,7 +10073,8 @@
       "binding": [
         "DeliveryExportService.submitAsyncExport"
       ],
-      "acceptance": "提交异步导出成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝"
+      "acceptance": "提交异步导出成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -9974,7 +10129,8 @@
       "binding": [
         "DeliveryExportService.listMyExports"
       ],
-      "acceptance": "查询本人导出成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询本人导出成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -10036,7 +10192,8 @@
       "binding": [
         "DeliveryExportService.downloadExportJob"
       ],
-      "acceptance": "下载导出文件成功，核对产物范围与条数。撤权后下载引用失效"
+      "acceptance": "下载导出文件成功，核对产物范围与条数。撤权后下载引用失效",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -10098,7 +10255,8 @@
       "binding": [
         "DataServiceHubService.triggerProductPush"
       ],
-      "acceptance": "推送产品成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "推送产品成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -10158,7 +10316,8 @@
       "binding": [
         "DataPushService.listPushJobs"
       ],
-      "acceptance": "查询推送任务成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询推送任务成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -10220,7 +10379,8 @@
       "binding": [
         "DataPushService.createPushJob"
       ],
-      "acceptance": "创建推送任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "创建推送任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -10287,7 +10447,8 @@
       "binding": [
         "DataPushService.updatePushJob"
       ],
-      "acceptance": "更新推送任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新推送任务成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -10349,7 +10510,8 @@
       "binding": [
         "DataPushService.deletePushJob"
       ],
-      "acceptance": "删除推送任务成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除推送任务成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -10411,7 +10573,8 @@
       "binding": [
         "DataPushService.executePushJob"
       ],
-      "acceptance": "执行推送任务成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "执行推送任务成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -10471,7 +10634,8 @@
       "binding": [
         "DataPushService.listPushLogs"
       ],
-      "acceptance": "查询推送记录成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询推送记录成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -10526,7 +10690,8 @@
       "binding": [
         "SpiderService.list"
       ],
-      "acceptance": "列出采集流程成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "列出采集流程成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -10588,7 +10753,8 @@
       "binding": [
         "SpiderService.getById"
       ],
-      "acceptance": "获取采集定义成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取采集定义成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -10650,7 +10816,8 @@
       "binding": [
         "SpiderService.create"
       ],
-      "acceptance": "新建爬虫成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "新建爬虫成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -10717,7 +10884,8 @@
       "binding": [
         "SpiderService.update"
       ],
-      "acceptance": "更新爬虫成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝"
+      "acceptance": "更新爬虫成功，核对原页刷新后的状态。同号重放仅一笔写入，错类型引用拒绝",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -10779,7 +10947,8 @@
       "binding": [
         "SpiderService.delete"
       ],
-      "acceptance": "删除爬虫成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "删除爬虫成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -10845,7 +11014,8 @@
       "binding": [
         "SpiderService.debugFlow"
       ],
-      "acceptance": "调试采集成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝"
+      "acceptance": "调试采集成功，核对执行回执或实例终态。断开后按原操作号核对实例，错类型引用拒绝",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -10907,7 +11077,8 @@
       "binding": [
         "SpiderService.runFlow"
       ],
-      "acceptance": "启动采集成功，核对执行回执或实例终态。断开后按原操作号核对实例"
+      "acceptance": "启动采集成功，核对执行回执或实例终态。断开后按原操作号核对实例",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -10982,7 +11153,8 @@
       "binding": [
         "SpiderService.updateSchedule"
       ],
-      "acceptance": "配置采集调度成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "配置采集调度成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -11042,7 +11214,8 @@
       "binding": [
         "PageBridge.snapshot"
       ],
-      "acceptance": "读取目标页最新摘要成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "读取目标页最新摘要成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11104,7 +11277,8 @@
       "binding": [
         "PageBridge.selection"
       ],
-      "acceptance": "读取选中项成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "读取选中项成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11170,7 +11344,8 @@
       "binding": [
         "PageBridge.canvas"
       ],
-      "acceptance": "读取局部节点与连线成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "读取局部节点与连线成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11232,7 +11407,8 @@
       "binding": [
         "PageBridge.form"
       ],
-      "acceptance": "读取脱敏表单值成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "读取脱敏表单值成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11312,7 +11488,8 @@
       "binding": [
         "PageBridge.navigate"
       ],
-      "acceptance": "按路由键打开对象成功，核对页面回执和修订号。错标签或过期拒绝应用"
+      "acceptance": "按路由键打开对象成功，核对页面回执和修订号。错标签或过期拒绝应用",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11379,7 +11556,8 @@
       "binding": [
         "PageBridge.open"
       ],
-      "acceptance": "打开已注册面板成功，核对页面回执和修订号。错标签或过期拒绝应用"
+      "acceptance": "打开已注册面板成功，核对页面回执和修订号。错标签或过期拒绝应用",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11446,7 +11624,8 @@
       "binding": [
         "PageBridge.highlight"
       ],
-      "acceptance": "高亮业务对象成功，核对页面回执和修订号。错标签或过期拒绝应用"
+      "acceptance": "高亮业务对象成功，核对页面回执和修订号。错标签或过期拒绝应用",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11513,7 +11692,8 @@
       "binding": [
         "PageBridge.focus"
       ],
-      "acceptance": "定位画布节点成功，核对页面回执和修订号。错标签或过期拒绝应用"
+      "acceptance": "定位画布节点成功，核对页面回执和修订号。错标签或过期拒绝应用",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11585,7 +11765,8 @@
       "binding": [
         "PageBridge.apply"
       ],
-      "acceptance": "带入未保存草稿成功，核对页面回执和修订号。错标签或过期拒绝应用"
+      "acceptance": "带入未保存草稿成功，核对页面回执和修订号。错标签或过期拒绝应用",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11652,7 +11833,8 @@
       "binding": [
         "PageBridge.show"
       ],
-      "acceptance": "展示已授权结果成功，核对页面回执和修订号。错标签或过期拒绝应用"
+      "acceptance": "展示已授权结果成功，核对页面回执和修订号。错标签或过期拒绝应用",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11714,7 +11896,8 @@
       "binding": [
         "DraftService.describe"
       ],
-      "acceptance": "查询可填写字段及约束成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "查询可填写字段及约束成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11784,7 +11967,8 @@
       "binding": [
         "DraftService.prepare"
       ],
-      "acceptance": "校验并暂存业务参数成功，核对引用与原对象未变。非法字段拒绝且不落业务库"
+      "acceptance": "校验并暂存业务参数成功，核对引用与原对象未变。非法字段拒绝且不落业务库",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11846,7 +12030,8 @@
       "binding": [
         "OperatorRegistry.listGrouped"
       ],
-      "acceptance": "获取单算子参数与端口成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "获取单算子参数与端口成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11920,7 +12105,8 @@
       "binding": [
         "GraphPatchService.apply"
       ],
-      "acceptance": "在副本上变更节点和边成功，核对引用与原对象未变。非法字段拒绝且不落业务库"
+      "acceptance": "在副本上变更节点和边成功，核对引用与原对象未变。非法字段拒绝且不落业务库",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -11994,7 +12180,8 @@
       "binding": [
         "GraphPatchService.create"
       ],
-      "acceptance": "构建空画布或导入节点列表成功，核对引用与原对象未变。非法字段拒绝且不落业务库"
+      "acceptance": "构建空画布或导入节点列表成功，核对引用与原对象未变。非法字段拒绝且不落业务库",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12065,7 +12252,8 @@
       "binding": [
         "OpsDiagnosisService.failureSummary"
       ],
-      "acceptance": "分组汇总失败任务成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "分组汇总失败任务成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12127,7 +12315,8 @@
       "binding": [
         "OpsDiagnosisService.diagnoseInstance"
       ],
-      "acceptance": "诊断实例失败位置成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "诊断实例失败位置成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12193,7 +12382,8 @@
       "binding": [
         "AiQualityService.compareReport"
       ],
-      "acceptance": "对比同口径质量报告成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "对比同口径质量报告成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12262,7 +12452,8 @@
       "binding": [
         "AiCatalogService.searchProducts"
       ],
-      "acceptance": "搜索可访问数据产品成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "搜索可访问数据产品成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12340,7 +12531,8 @@
       "binding": [
         "AiCatalogService.aggregateProduct"
       ],
-      "acceptance": "在授权产品内聚合成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "在授权产品内聚合成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12410,7 +12602,8 @@
       "binding": [
         "PlanService.create"
       ],
-      "acceptance": "保存任务目标与依赖步骤成功，核对引用与原对象未变。非法字段拒绝且不落业务库"
+      "acceptance": "保存任务目标与依赖步骤成功，核对引用与原对象未变。非法字段拒绝且不落业务库",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12472,7 +12665,8 @@
       "binding": [
         "PlanService.get"
       ],
-      "acceptance": "读取计划和进度成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "读取计划和进度成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12547,7 +12741,8 @@
       "binding": [
         "PlanService.update"
       ],
-      "acceptance": "调整未执行的步骤成功，核对引用与原对象未变。非法字段拒绝且不落业务库"
+      "acceptance": "调整未执行的步骤成功，核对引用与原对象未变。非法字段拒绝且不落业务库",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12613,7 +12808,8 @@
       "binding": [
         "PlanService.results"
       ],
-      "acceptance": "核对任务回执成功，核对原页同条件结果。越权对象不返回数据"
+      "acceptance": "核对任务回执成功，核对原页同条件结果。越权对象不返回数据",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12623,13 +12819,39 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "planId": {"type": "string", "minLength": 36},
-        "revision": {"type": "integer", "minimum": 1},
-        "expectedRunId": {"type": ["string", "null"]},
-        "expectedRunConversationId": {"type": ["string", "null"]},
-        "requestId": {"type": "string", "minLength": 36, "description": "本次确认的 UUID，重试不变"}
+        "planId": {
+          "type": "string",
+          "minLength": 36
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expectedRunId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedRunConversationId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 36,
+          "description": "本次确认的 UUID，重试不变"
+        }
       },
-      "required": ["planId","revision","expectedRunId","expectedRunConversationId","requestId"],
+      "required": [
+        "planId",
+        "revision",
+        "expectedRunId",
+        "expectedRunConversationId",
+        "requestId"
+      ],
       "additionalProperties": false
     },
     "outputSchema": {
@@ -12674,7 +12896,8 @@
       "binding": [
         "ExecutionControlService.cancelPlan"
       ],
-      "acceptance": "停止后续步骤成功，核对原页刷新后的状态。同号重放仅一笔写入"
+      "acceptance": "停止后续步骤成功，核对原页刷新后的状态。同号重放仅一笔写入",
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -12745,7 +12968,8 @@
         "TaskInstanceEventBus.awaitTerminal",
         "TaskReadService.getInstance"
       ],
-      "acceptance": "事件驱动等待实例终态，零高频轮询"
+      "acceptance": "事件驱动等待实例终态，零高频轮询",
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -12860,7 +13084,8 @@
       "permission": "governance.gis.execute",
       "binding": [
         "SandboxStagingTools"
-      ]
+      ],
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -12930,7 +13155,8 @@
       "permission": "governance.gis.execute",
       "binding": [
         "SandboxStagingTools"
-      ]
+      ],
+      "approvalPolicy": "auto"
     }
   },
   {
@@ -12988,7 +13214,8 @@
       "permission": "governance.gis.execute",
       "binding": [
         "SandboxStagingTools"
-      ]
+      ],
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -13056,7 +13283,8 @@
       "permission": "governance.gis.execute",
       "binding": [
         "SandboxStagingTools"
-      ]
+      ],
+      "approvalPolicy": "always_ask"
     }
   },
   {
@@ -13096,7 +13324,8 @@
       "permission": "governance.sql.read",
       "binding": [
         "SqlAnalysisTools"
-      ]
+      ],
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -13171,7 +13400,8 @@
       "permission": "governance.sql.read",
       "binding": [
         "SqlAnalysisTools"
-      ]
+      ],
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -13229,7 +13459,8 @@
       "permission": "governance.sql.read",
       "binding": [
         "SqlAnalysisTools"
-      ]
+      ],
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -13299,7 +13530,8 @@
       "permission": "governance.sql.read",
       "binding": [
         "SqlAnalysisTools"
-      ]
+      ],
+      "approvalPolicy": "allow"
     }
   },
   {
@@ -13352,7 +13584,8 @@
       "permission": "governance.sql.read",
       "binding": [
         "SqlAnalysisTools"
-      ]
+      ],
+      "approvalPolicy": "allow"
     }
   }
 ]

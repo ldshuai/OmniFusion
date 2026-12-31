@@ -209,4 +209,190 @@ class DeerFlowSessionClientTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void attachesHumanInputResponseOnlyOnUserTurnsAndInspectsClarificationPayload() throws Exception {
+        AiProperties props = new AiProperties();
+        props.setEnabled(true);
+        props.setAssistantId("data-governance");
+        DeerFlowSessionClient client = createClient(props);
+        ObjectMapper mapper = new ObjectMapper();
+
+        Map<String, Object> hiResp = Map.of(
+                "version", 1,
+                "kind", "human_input_response",
+                "source", "ask_clarification",
+                "request_id", "req-9",
+                "response_kind", "option",
+                "option_id", "option-1",
+                "value", "覆盖写入"
+        );
+        var userPayload = mapper.valueToTree(client.buildStreamPayload(
+                "run-1", "omnifusion", "覆盖写入", Map.of(), List.of(), "tok", List.of("etl_create_pipeline"), hiResp
+        ));
+        assertEquals("req-9", userPayload.at("/input/messages/0/additional_kwargs/human_input_response/request_id").asText());
+        assertEquals("option-1", userPayload.at("/input/messages/0/additional_kwargs/human_input_response/option_id").asText());
+
+        var internalPayload = mapper.valueToTree(client.buildStreamPayload(
+                "run-2", "omnifusion", "GIS 完成通知",
+                Map.of("gisEvent", java.util.UUID.randomUUID()), List.of(), "tok", List.of("sandbox_job_status"), hiResp
+        ));
+        assertTrue(internalPayload.at("/input/messages/0/additional_kwargs").isMissingNode());
+
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/threads/t/runs/up", exchange -> {
+            try (exchange) {
+                byte[] body = """
+                    {"thread_id":"t","run_id":"up","status":"success","metadata":{
+                      "omni_run_id":"local","omni_admission_key":"key","omni_request_digest":"digest"}}
+                    """.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.createContext("/api/threads/t/state", exchange -> {
+            try (exchange) {
+                byte[] body = """
+                    {"checkpoint_id":"cp-1","next":[],"tasks":[],"values":{"messages":[
+                      {"type":"tool","tool_call_id":"tc-1","content":"❓ 请选择目标表",
+                       "artifact":{"human_input":{
+                         "version":1,"kind":"human_input_request","source":"ask_clarification",
+                         "request_id":"req-99","clarification_type":"missing_info",
+                         "question":"请选择目标表","input_mode":"choice_with_other",
+                         "options":[{"id":"option-1","label":"dwd_a","value":"dwd_a"}]
+                       }}}
+                    ]}}
+                    """.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            props.setGatewayUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            DeerFlowSessionClient liveClient = createClient(props);
+            var evidence = liveClient.inspectRun("t", 3L,
+                    new DeerFlowSessionClient.DispatchIdentity("key", "local", "digest"), "up");
+            assertEquals("pending", evidence.interaction());
+            assertEquals("❓ 请选择目标表", evidence.question());
+            assertNotNull(evidence.clarification());
+            assertEquals("req-99", evidence.clarification().get("requestId"));
+            assertEquals("choice_with_other", evidence.clarification().get("inputMode"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void buildsSnakeCaseResumePayloadAndInspectsWaitingApprovalRun() throws Exception {
+        AiProperties props = new AiProperties();
+        props.setEnabled(true);
+        props.setAssistantId("data-governance");
+        DeerFlowSessionClient client = createClient(props);
+        ObjectMapper mapper = new ObjectMapper();
+
+        var resumePayload = mapper.valueToTree(client.buildResumePayload(
+                "run-1", "omnifusion", Map.of("approvalMode", "ask", "routeKey", "etl.canvas"),
+                List.of(), "fresh-tok", List.of("datasource_delete"),
+                List.of(Map.of("requestId", "tool_approval:1", "toolCallId", "tc-1", "optionId", "approve"))
+        ));
+        assertTrue(resumePayload.path("input").isMissingNode(), "resume payload must not send input");
+        assertEquals("tool_approval:1", resumePayload.at("/command/resume/responses/0/request_id").asText());
+        assertEquals("tc-1", resumePayload.at("/command/resume/responses/0/tool_call_id").asText());
+        assertEquals("approve", resumePayload.at("/command/resume/responses/0/option_id").asText());
+        assertEquals("fresh-tok", resumePayload.at("/config/context/secrets/omni_tool_token").asText());
+        assertEquals("ask", resumePayload.at("/context/tool_approval_mode").asText());
+
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/threads/t/runs/up", exchange -> {
+            try (exchange) {
+                byte[] body = """
+                    {"thread_id":"t","run_id":"up","status":"waiting_for_input","metadata":{
+                      "omni_run_id":"local","omni_admission_key":"key","omni_request_digest":"digest",
+                      "hitl_approval":{
+                        "version":2,"kind":"hitl_approval","request_id":"tool_approval:42",
+                        "allowed_decisions":["approve","reject","edit"],
+                        "pending_tool_call_ids":["tc-42"],
+                        "actions":[{"request_id":"tool_approval:42","tool_call_id":"tc-42",
+                          "tool_name":"omni_platform_datasource_delete","args":{"id":7},"reason":"High risk","grant_allowed":false}]
+                      }}}
+                    """.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            props.setGatewayUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            DeerFlowSessionClient liveClient = createClient(props);
+            var evidence = liveClient.inspectRun("t", 3L,
+                    new DeerFlowSessionClient.DispatchIdentity("key", "local", "digest"), "up");
+            assertEquals("waiting_for_input", evidence.status());
+            assertEquals("pending_approval", evidence.interaction());
+            assertNotNull(evidence.approval());
+            assertEquals("tool_approval:42", evidence.approval().get("request_id"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void listsAndRevokesThreadGrantsAndCancelsPendingApprovalViaAllReject() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var revoked = new AtomicBoolean(false);
+        var sawAllReject = new AtomicBoolean(false);
+        server.createContext("/api/threads/t/tool-approvals/grants", exchange -> {
+            try (exchange) {
+                if ("DELETE".equalsIgnoreCase(exchange.getRequestMethod())) {
+                    revoked.set(true);
+                    byte[] body = "{\"revoked\":true}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                } else {
+                    exchange.sendResponseHeaders(405, -1);
+                }
+            }
+        });
+        server.createContext("/api/threads/t/tool-approvals", exchange -> {
+            try (exchange) {
+                byte[] body = "{\"requests\":[],\"grants\":[{\"request_id\":\"g1\",\"operation\":{\"tool_name\":\"omni_platform_etl_run_pipeline\"}}]}"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.createContext("/api/threads/t/runs/stream", exchange -> {
+            try (exchange) {
+                String reqBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                if (reqBody.contains("\"option_id\":\"reject\"") && reqBody.contains("\"command\"")) {
+                    sawAllReject.set(true);
+                }
+                byte[] sse = "event: end\ndata: {}\n\n".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, sse.length);
+                exchange.getResponseBody().write(sse);
+            }
+        });
+        server.start();
+        try {
+            AiProperties props = new AiProperties();
+            props.setEnabled(true);
+            props.setAssistantId("data-governance");
+            props.setGatewayUrl("http://127.0.0.1:" + server.getAddress().getPort());
+            DeerFlowSessionClient client = createClient(props);
+
+            var listed = client.listToolApprovals("t", 3L);
+            assertEquals(1, ((List<?>) listed.get("grants")).size());
+            assertTrue(client.revokeApprovalGrants("t", 3L));
+            assertTrue(revoked.get());
+
+            boolean cleared = client.rejectPendingApprovalBestEffort(
+                    "t", "run-cancel-1", "user:3", "omnifusion",
+                    List.of(Map.of("request_id", "tool_approval:9", "tool_call_id", "tc-9", "option_id", "reject", "value", "用户取消"))
+            );
+            assertTrue(cleared);
+            assertTrue(sawAllReject.get());
+        } finally {
+            server.stop(0);
+        }
+    }
 }

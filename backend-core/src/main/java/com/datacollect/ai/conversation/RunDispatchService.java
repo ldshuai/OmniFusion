@@ -58,22 +58,29 @@ public class RunDispatchService {
     }
 
     record Snapshot(long owner, UUID conversation, String thread, String project, String agent, String model,
-                    String prompt, Map<String,Object> page, List<String> files, List<String> scopes, UUID gisEvent) {}
+                    String prompt, Map<String,Object> page, List<String> files, List<String> scopes, UUID gisEvent,
+                    Map<String,Object> humanInputResponse, List<Map<String,Object>> resumeResponses) {}
     record Lease(UUID run, long generation, DispatchIdentity identity) {}
 
     boolean enabled() { return enabled; }
 
     void create(UUID run, long owner, UUID conversation, Map<String,Object> conv, String model, String prompt,
                 Map<String,Object> page, List<String> files, List<String> scopes, String origin) {
+        create(run, owner, conversation, conv, model, prompt, page, files, scopes, origin, null);
+    }
+
+    void create(UUID run, long owner, UUID conversation, Map<String,Object> conv, String model, String prompt,
+                Map<String,Object> page, List<String> files, List<String> scopes, String origin,
+                Map<String,Object> humanInputResponse) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("Missing admission transaction");
         Map<String,Object> safePage=new LinkedHashMap<>();
-        for (var k:List.of("pageRef","tabId","revision","dirty","selection","routeKey","targetRef","withoutMemory","conversationId")) {
+        for (var k:List.of("pageRef","tabId","revision","dirty","selection","routeKey","targetRef","withoutMemory","conversationId","approvalMode")) {
             if (page.get(k)!=null) safePage.put(k,page.get(k));
         }
         UUID job = page.get("gisEvent") instanceof UUID id ? id : null;
         String thread=(String)conv.get("thread_id");
         Snapshot snapshot=new Snapshot(owner,conversation,thread,(String)conv.get("project_id"),(String)conv.get("agent"),
-                model,prompt,safePage,files,scopes,job);
+                model,prompt,safePage,files,scopes,job,humanInputResponse,null);
         try {
             String body=json.writeValueAsString(snapshot);
             var sha=MessageDigest.getInstance("SHA-256");
@@ -86,6 +93,64 @@ public class RunDispatchService {
                     """,run,conversation,owner,origin,key,digest,body);
         } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException("无法持久化运行请求",e);
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { wake(run); }
+        });
+    }
+
+    /**
+     * 为审批恢复开启新一轮派发波次（wave + 1），重置 admission_key 与 upstream_run_id，
+     * 避免与首轮 DeerFlow run_id 发生 Upstream identity conflict。
+     */
+    void prepareResume(UUID run, long owner, UUID conversation, String thread, String project, String agent,
+                       String model, Map<String, Object> page, List<String> scopes,
+                       List<Map<String, Object>> resumeResponses) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Missing approval resume transaction");
+        }
+        List<Map<String, Object>> existing = jdbc.queryForList(
+                "SELECT wave, snapshot FROM ai_run_dispatch WHERE run_id = ? FOR UPDATE", run);
+        int nextWave = existing.isEmpty() ? 1 : (((Number) existing.get(0).get("wave")).intValue() + 1);
+        Map<String, Object> safePage = new LinkedHashMap<>();
+        List<String> files = List.of();
+        if (!existing.isEmpty() && existing.get(0).get("snapshot") != null) {
+            try {
+                Snapshot prev = json.readValue(existing.get(0).get("snapshot").toString(), Snapshot.class);
+                if (prev.page != null) safePage.putAll(prev.page);
+                if (prev.files != null) files = prev.files;
+            } catch (Exception ignored) {}
+        }
+        if (page != null) {
+            for (var k : List.of("pageRef","tabId","revision","dirty","selection","routeKey","targetRef","withoutMemory","conversationId","approvalMode")) {
+                if (page.get(k) != null) safePage.put(k, page.get(k));
+            }
+        }
+        Snapshot snapshot = new Snapshot(owner, conversation, thread, project, agent, model, "",
+                safePage, files, scopes, null, null, resumeResponses);
+        try {
+            String body = json.writeValueAsString(snapshot);
+            var sha = MessageDigest.getInstance("SHA-256");
+            String digest = HexFormat.of().formatHex(sha.digest(body.getBytes(StandardCharsets.UTF_8)));
+            String scope = gateway.dispatchScope() + "|" + owner + "|" + conversation + "|" + thread + "|" + run + "|w" + nextWave;
+            String key = HexFormat.of().formatHex(sha.digest(scope.getBytes(StandardCharsets.UTF_8)));
+            if (existing.isEmpty()) {
+                jdbc.update("""
+                        INSERT INTO ai_run_dispatch(run_id,conversation_id,owner_id,origin,admission_key,request_digest,snapshot,wave)
+                        VALUES(?,?,?,'approval_resume',?,?,?::jsonb,?)
+                        """, run, conversation, owner, key, digest, body, nextWave);
+            } else {
+                jdbc.update("""
+                        UPDATE ai_run_dispatch
+                        SET admission_key=?, request_digest=?, snapshot=?::jsonb, wave=?,
+                            state='ready', interaction_state='unknown', upstream_run_id=NULL,
+                            lease_owner=NULL, lease_until=NULL, attempt=0, next_at=now(),
+                            last_error=NULL, generation=generation+1, updated_at=now()
+                        WHERE run_id=?
+                        """, key, digest, body, nextWave, run);
+            }
+        } catch (java.io.IOException | java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("无法持久化审批恢复派发请求", e);
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override public void afterCommit() { wake(run); }
@@ -109,7 +174,7 @@ public class RunDispatchService {
         if (capacity.availablePermits()==0) return;
         jdbc.queryForList("""
                 SELECT run_id FROM ai_run_dispatch
-                WHERE (state NOT IN ('settled','cancelled') OR interaction_state<>'clear')
+                WHERE (state NOT IN ('settled','cancelled') OR interaction_state NOT IN ('clear','pending_approval'))
                   AND next_at<=now() AND (lease_until IS NULL OR lease_until<=now())
                 ORDER BY next_at LIMIT ?
                 """,UUID.class,capacity.availablePermits()).forEach(this::wake);
@@ -140,7 +205,7 @@ public class RunDispatchService {
     void process(UUID run) {
         var rows=jdbc.queryForList("""
                 WITH due AS (SELECT run_id FROM ai_run_dispatch
-                    WHERE run_id=? AND (state NOT IN ('settled','cancelled') OR interaction_state<>'clear')
+                    WHERE run_id=? AND (state NOT IN ('settled','cancelled') OR interaction_state NOT IN ('clear','pending_approval'))
                     AND next_at<=now() AND (lease_until IS NULL OR lease_until<=now()) FOR UPDATE SKIP LOCKED)
                 UPDATE ai_run_dispatch d SET lease_owner=?,generation=generation+1,attempt=attempt+1,
                     lease_until=now()+interval '60 seconds',updated_at=now()
@@ -187,24 +252,32 @@ public class RunDispatchService {
                         AND project_id IS NOT DISTINCT FROM ? AND agent=? AND deleted_at IS NULL AND NOT archived FOR UPDATE
                         """,payload.conversation,payload.owner,payload.thread,payload.project,payload.agent).isEmpty())
                     throw new BusinessException(403,"原会话已变更");
-                if (jdbc.update("""
-                        UPDATE ai_run SET upstream_dispatched=true WHERE id=? AND conversation_id=? AND state='running'
-                        AND upstream_dispatched=false
-                        """,lease.run,payload.conversation)!=1) throw new IllegalStateException("Run changed");
-                service.validateOwnedAttachments(payload.owner,payload.conversation,payload.files);
-                // A referenced resource can disappear after placement and before the first network write.
-                var refs=jdbc.queryForList("""
-                        SELECT payload->'resourceRefs' FROM ai_conversation_inbox
-                        WHERE dispatched_run_id=? AND mode='follow_up'
-                        """,String.class,lease.run);
-                for(String encoded:refs){
-                    try {
-                        List<Map<String,Object>> raw=json.readValue(encoded,new com.fasterxml.jackson.core.type.TypeReference<>(){});
-                        var checked=service.normalizeAndCheckResourceRefs(raw);
-                        if(checked.size()!=raw.size() || checked.stream().anyMatch(r->Boolean.TRUE.equals(r.get("stale"))))
-                            throw new BusinessException(409,"资源引用已失效");
-                    } catch(com.fasterxml.jackson.core.JsonProcessingException | IllegalArgumentException invalid) {
-                        throw new BusinessException(409,"资源引用无效");
+                boolean isResume = payload.resumeResponses != null && !payload.resumeResponses.isEmpty();
+                if (!isResume) {
+                    if (jdbc.update("""
+                            UPDATE ai_run SET upstream_dispatched=true WHERE id=? AND conversation_id=? AND state='running'
+                            AND upstream_dispatched=false
+                            """,lease.run,payload.conversation)!=1) throw new IllegalStateException("Run changed");
+                    service.validateOwnedAttachments(payload.owner,payload.conversation,payload.files);
+                    // A referenced resource can disappear after placement and before the first network write.
+                    var refs=jdbc.queryForList("""
+                            SELECT payload->'resourceRefs' FROM ai_conversation_inbox
+                            WHERE dispatched_run_id=? AND mode='follow_up'
+                            """,String.class,lease.run);
+                    for(String encoded:refs){
+                        try {
+                            List<Map<String,Object>> raw=json.readValue(encoded,new com.fasterxml.jackson.core.type.TypeReference<>(){});
+                            var checked=service.normalizeAndCheckResourceRefs(raw);
+                            if(checked.size()!=raw.size() || checked.stream().anyMatch(r->Boolean.TRUE.equals(r.get("stale"))))
+                                throw new BusinessException(409,"资源引用已失效");
+                        } catch(com.fasterxml.jackson.core.JsonProcessingException | IllegalArgumentException invalid) {
+                            throw new BusinessException(409,"资源引用无效");
+                        }
+                    }
+                } else {
+                    if (jdbc.queryForList("SELECT 1 FROM ai_run WHERE id=? AND conversation_id=? AND state='running' FOR UPDATE",
+                            lease.run, payload.conversation).isEmpty()) {
+                        throw new IllegalStateException("Run changed");
                     }
                 }
                 if (jdbc.update("""
@@ -288,6 +361,20 @@ public class RunDispatchService {
         });
     }
 
+    void attachResume(Lease lease, String upstream) {
+        tx.executeWithoutResult(status -> {
+            if (jdbc.update("""
+                    UPDATE ai_run_dispatch SET upstream_run_id=?, state='attached', updated_at=now()
+                    WHERE run_id=? AND lease_owner=? AND generation=? AND lease_until>clock_timestamp()
+                        AND state IN ('sending','verifying','attached')
+                        AND (upstream_run_id IS NULL OR upstream_run_id=?)
+                    """, upstream, lease.run, worker, lease.generation, upstream) != 1) {
+                throw new IllegalStateException("Lost dispatch lease");
+            }
+            jdbc.update("UPDATE ai_run SET upstream_run_id=?, updated_at=now() WHERE id=?", upstream, lease.run);
+        });
+    }
+
     void fence(Lease lease) {
         if (jdbc.queryForList("""
                 SELECT 1 FROM ai_run_dispatch WHERE run_id=? AND lease_owner=? AND generation=?
@@ -298,10 +385,14 @@ public class RunDispatchService {
     void settle(Lease lease,String interaction) {
         if (jdbc.update("""
                 UPDATE ai_run_dispatch SET state='settled',interaction_state=?,lease_owner=NULL,lease_until=NULL,
-                  snapshot=CASE WHEN ?='clear' THEN '{}'::jsonb ELSE snapshot-'prompt'-'page'-'files'-'scopes'-'gisEvent' END,
+                  snapshot=CASE
+                    WHEN ?='clear' THEN '{}'::jsonb
+                    WHEN ?='pending_approval' THEN snapshot-'prompt'-'gisEvent'-'humanInputResponse'-'resumeResponses'
+                    ELSE snapshot-'prompt'-'page'-'files'-'scopes'-'gisEvent'-'humanInputResponse'-'resumeResponses'
+                  END,
                   last_error=NULL,updated_at=now(),next_at=now()+interval '10 seconds'
                 WHERE run_id=? AND lease_owner=? AND generation=? AND lease_until>clock_timestamp()
-                """,interaction,interaction,lease.run,worker,lease.generation)!=1)
+                """,interaction,interaction,interaction,lease.run,worker,lease.generation)!=1)
             throw new IllegalStateException("Lost dispatch lease");
         // A ready cancellation or local validation failure never reached the Gateway.
         // Keep the predecessor answerable in those cases. Fence any concurrent old check.

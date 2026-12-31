@@ -1,6 +1,7 @@
 package com.datacollect.ai.execution;
 
 import com.datacollect.ai.conversation.AiV2Controller;
+import com.datacollect.ai.conversation.ApprovalService;
 import com.datacollect.ai.conversation.ConversationService;
 import com.datacollect.auth.AuthPrincipal;
 import com.datacollect.common.BusinessException;
@@ -22,6 +23,9 @@ public class ExecutionControlService {
     private final ConversationService conversations;
     private final BusinessInstanceStopAdapter instances;
     private final ToolRegistry tools;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Lazy
+    private ApprovalService approvals;
     @Value("${omni.control.guarded-stop:false}") private boolean guarded;
     @Value("${omni.control.plan-cancel:false}") private boolean independent;
     @Value("${omni.control.instance-stop:false}") private boolean stream;
@@ -56,7 +60,7 @@ public class ExecutionControlService {
     private Map<String,Object> active(UUID plan) {
         var hits = jdbc.queryForList("""
                 SELECT r.id,r.conversation_id,c.title,c.owner_id,c.deleted_at FROM ai_run r
-                JOIN ai_conversation c ON c.id=r.conversation_id WHERE r.plan_id=? AND r.state='running'
+                JOIN ai_conversation c ON c.id=r.conversation_id WHERE r.plan_id=? AND r.state IN ('running','waiting_approval')
                 """,plan);
         return hits.isEmpty() ? null : hits.get(0);
     }
@@ -177,14 +181,22 @@ public class ExecutionControlService {
         if (i.body.get("reason")!=null && !(i.body.get("reason") instanceof String))
             throw new BusinessException(400,"取消原因格式无效");
         // An unbound run may acquire a plan between discovery and locking. Never invert the lock order.
+        String[] releaseThreadId = new String[1];
         for (int attempt=0; attempt<2; attempt++) {
-            try { return tx.execute(status -> apply(owner,i)); }
+            releaseThreadId[0] = null;
+            try {
+                Map<String, Object> result = tx.execute(status -> apply(owner, i, releaseThreadId));
+                if (approvals != null && releaseThreadId[0] != null) {
+                    approvals.awaitPendingRelease(releaseThreadId[0], 15_000L);
+                }
+                return result;
+            }
             catch (BindingChanged ex) { /* Rediscover the plan, then validate the original intent. */ }
         }
         throw new BusinessException(409,"运行绑定已变更，请刷新后重新确认");
     }
 
-    private Map<String,Object> apply(Long owner, Intent i) {
+    private Map<String,Object> apply(Long owner, Intent i, String[] releaseThreadId) {
         boolean byPlan = "plan_cancel".equals(i.action);
         boolean legacy = "legacy_cancel".equals(i.action);
         var candidate = byPlan ? plan(owner,i.plan,false) : run(owner,i.run,false);
@@ -218,7 +230,8 @@ public class ExecutionControlService {
         var r = runId==null ? null : run(owner,runId,true);
         if (r!=null && !Objects.equals(planId,r.get("plan_id"))) throw new BindingChanged();
         String state = r==null ? null : (String)r.get("state");
-        boolean running = "running".equals(state);
+        boolean waitingApproval = "waiting_approval".equals(state);
+        boolean running = "running".equals(state) || waitingApproval;
         if (!byPlan && !legacy && !cid.equals(i.conversation)) throw new BusinessException(409,"运行所属会话不匹配");
         if (byPlan && "succeeded".equals(planState)) throw new BusinessException(409,"计划已经成功");
         if (!already && !legacy && (byPlan || running) &&
@@ -238,7 +251,14 @@ public class ExecutionControlService {
             if (running) {
                 jdbc.update("UPDATE ai_run SET state='cancelled',updated_at=now() WHERE id=?",runId);
                 state="cancelled";
-                if (r.get("upstream_run_id")!=null || !Boolean.FALSE.equals(r.get("upstream_dispatched"))) upstream="pending";
+                if (waitingApproval) {
+                    if (approvals != null) {
+                        releaseThreadId[0] = approvals.cancelPendingApprovalsForRun(owner, runId, (String) i.body.get("reason"));
+                    }
+                    upstream = "acknowledged";
+                } else if (r.get("upstream_run_id")!=null || !Boolean.FALSE.equals(r.get("upstream_dispatched"))) {
+                    upstream="pending";
+                }
                 conversations.appendCancellation(runId,(String)i.body.get("reason"));
             }
         }

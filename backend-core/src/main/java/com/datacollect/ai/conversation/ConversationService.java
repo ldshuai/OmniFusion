@@ -62,6 +62,10 @@ public class ConversationService {
     @org.springframework.beans.factory.annotation.Autowired
     private RunDispatchService runDispatch;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private ApprovalService approvals;
+
     private final Set<UUID> liveRuns = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Map<UUID, CopyOnWriteArrayList<SseEmitter>> emitters = new ConcurrentHashMap<>();
@@ -291,7 +295,7 @@ public class ConversationService {
                       extract(epoch FROM (r.updated_at-r.created_at))*1000 AS duration,
                       (SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'data',e.payload) ORDER BY e.seq)
                        FROM ai_event e WHERE e.run_id=r.id AND e.kind IN
-                       ('tool.started','tool.result','artifact','run.failed','plan.step')) AS events,
+                       ('tool.started','tool.result','artifact','run.failed','plan.step','clarification.required','approval.required','approval.resolved')) AS events,
                       (SELECT e.payload->'tokenUsage'
                        FROM ai_event e WHERE e.run_id=r.id AND e.kind IN ('run.done','run.failed')
                        AND e.payload->'tokenUsage' IS NOT NULL
@@ -367,14 +371,16 @@ public class ConversationService {
 
         List<Map<String, Object>> latestRuns = jdbc.queryForList(
                 "SELECT id, state, last_seq, plan_id FROM ai_run WHERE conversation_id = ? " +
-                "ORDER BY (state = 'running') DESC, created_at DESC, id DESC LIMIT 1",
+                "ORDER BY (state IN ('running','waiting_approval')) DESC, created_at DESC, id DESC LIMIT 1",
                 conversationId
         );
         Map<String, Object> activeRun = null;
+        Map<String, Object> pendingApproval = null;
         long lastSeq = 0L;
         if (!latestRuns.isEmpty()) {
             lastSeq = ((Number) latestRuns.get(0).get("last_seq")).longValue();
-            if ("running".equals(latestRuns.get(0).get("state"))) {
+            String latestState = String.valueOf(latestRuns.get(0).get("state"));
+            if ("running".equals(latestState) || "waiting_approval".equals(latestState)) {
                 var snapshot=jdbc.queryForMap("""
                     SELECT COALESCE(max(seq),0) AS seq,
                        COALESCE(string_agg(payload->>'delta','' ORDER BY seq) FILTER (WHERE kind='text.delta'),'') AS body
@@ -385,10 +391,13 @@ public class ConversationService {
                 activeRun = new LinkedHashMap<>();
                 activeRun.put("partialBody", snapshot.get("body"));
                 activeRun.put("runId", current.get("id").toString());
-                activeRun.put("state", "running");
+                activeRun.put("state", latestState);
                 activeRun.put("lastSeq", lastSeq);
                 // 跨会话继续时，绑定的计划可能与本会话最近更新的计划不同。
                 activeRun.put("planId", Objects.toString(current.get("plan_id"), null));
+                if ("waiting_approval".equals(latestState) && approvals != null) {
+                    pendingApproval = approvals.findPendingForConversation(ownerId, conversationId);
+                }
             }
         }
 
@@ -430,8 +439,44 @@ public class ConversationService {
         }
         out.put("plan", latestPlan);
         out.put("toolActivities", toolSummaries);
+        if (pendingApproval != null) {
+            out.put("pendingApproval", pendingApproval);
+        }
+        if (beforeOrdinal == null && activeRun == null) {
+            Map<String, Object> pendingClarification = findPendingClarification(conversationId);
+            if (pendingClarification != null) {
+                out.put("pendingClarification", pendingClarification);
+            }
+        }
         if (beforeOrdinal==null && gisFeed!=null) gisFeed.addSnapshot(ownerId,conversationId,out);
         return out;
+    }
+
+    private Map<String, Object> findPendingClarification(UUID conversationId) {
+        List<Map<String, Object>> latest = jdbc.queryForList("""
+                SELECT r.id, r.state, d.interaction_state
+                FROM ai_run r
+                LEFT JOIN ai_run_dispatch d ON d.run_id = r.id
+                WHERE r.conversation_id = ?
+                ORDER BY r.created_at DESC, r.id DESC
+                LIMIT 1
+                """, conversationId);
+        if (latest.isEmpty()) return null;
+        var row = latest.get(0);
+        if (!"done".equals(row.get("state"))) return null;
+        Object interactionState = row.get("interaction_state");
+        if (interactionState != null && !"pending".equals(interactionState)) return null;
+        UUID latestRunId = (UUID) row.get("id");
+        List<Object> payloads = jdbc.queryForList("""
+                SELECT payload FROM ai_event
+                WHERE run_id = ? AND kind = 'clarification.required'
+                ORDER BY seq DESC LIMIT 1
+                """, Object.class, latestRunId);
+        if (payloads.isEmpty() || payloads.get(0) == null) return null;
+        Map<String, Object> card = parseJsonMap(payloads.get(0));
+        if (card.isEmpty()) return null;
+        card.putIfAbsent("runId", latestRunId.toString());
+        return card;
     }
 
     @org.springframework.transaction.annotation.Transactional
@@ -443,7 +488,7 @@ public class ConversationService {
                 JOIN ai_run r ON r.basis_message_id=u.id AND r.conversation_id=a.conversation_id
                 WHERE a.conversation_id=? AND a.id=? AND a.role='assistant' AND r.state='done'
                   AND r.upstream_run_id IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM ai_run WHERE conversation_id=a.conversation_id AND state='running')
+                    SELECT 1 FROM ai_run WHERE conversation_id=a.conversation_id AND state IN ('running','waiting_approval'))
                 """, conversationId, message);
         if (rows.size()!=1) throw new BusinessException(409, "请从原会话内已完成的回答创建分支");
         String title = truncate("分支 · " + parent.get("title"),80);
@@ -520,7 +565,7 @@ public class ConversationService {
         var blockers = jdbc.queryForList("""
                 WITH plans AS (SELECT id,state FROM ai_plan WHERE conversation_id=?),
                      runs AS (SELECT id,state FROM ai_run WHERE conversation_id=? OR plan_id IN (SELECT id FROM plans))
-                SELECT '仍有回答正在生成，请先停止或等待完成' WHERE EXISTS (SELECT FROM runs WHERE state='running')
+                SELECT '仍有回答正在生成或等待审批，请先处理或停止' WHERE EXISTS (SELECT FROM runs WHERE state IN ('running','waiting_approval'))
                 UNION ALL SELECT '计划仍在执行，请先核对进度' WHERE EXISTS (SELECT FROM plans WHERE state='running')
                 UNION ALL SELECT '业务任务仍在执行或等待对账' WHERE
                   EXISTS (SELECT FROM ai_step WHERE plan_id IN (SELECT id FROM plans) AND state IN ('running','accepted','unknown'))
@@ -540,7 +585,12 @@ public class ConversationService {
         jdbc.update("UPDATE ai_conversation SET deleted_at=now(),updated_at=now() WHERE id=?",conversationId);
         String threadId = String.valueOf(conv.get("thread_id"));
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override public void afterCommit() { executor.submit(() -> deerFlow.deleteThread(threadId,ownerId)); }
+            @Override public void afterCommit() {
+                executor.submit(() -> {
+                    if (approvals != null) approvals.awaitPendingRelease(threadId, 15_000L);
+                    deerFlow.deleteThread(threadId, ownerId);
+                });
+            }
         });
     }
 
@@ -641,7 +691,25 @@ public class ConversationService {
             String modelId,
             List<String> toolScopes
     ) {
-        return startBoundRun(null, ownerId, conversationId, clientMessageId, text, page, fileRefs, resourceRefs, modelId, toolScopes);
+        return startBoundRun(null, ownerId, conversationId, clientMessageId, text, page, fileRefs, resourceRefs,
+                modelId, toolScopes, null);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public RunHandle startRun(
+            Long ownerId,
+            UUID conversationId,
+            String clientMessageId,
+            String text,
+            Map<String, Object> page,
+            List<String> fileRefs,
+            List<Map<String, Object>> resourceRefs,
+            String modelId,
+            List<String> toolScopes,
+            Map<String, Object> humanInputResponse
+    ) {
+        return startBoundRun(null, ownerId, conversationId, clientMessageId, text, page, fileRefs, resourceRefs,
+                modelId, toolScopes, humanInputResponse);
     }
 
     @org.springframework.transaction.annotation.Transactional
@@ -655,7 +723,8 @@ public class ConversationService {
             String modelId,
             List<String> toolScopes
     ) {
-        return startBoundRun(planId, ownerId, conversationId, clientMessageId, text, page, fileRefs, List.of(), modelId, toolScopes);
+        return startBoundRun(planId, ownerId, conversationId, clientMessageId, text, page, fileRefs, List.of(),
+                modelId, toolScopes, null);
     }
 
     @org.springframework.transaction.annotation.Transactional
@@ -670,21 +739,56 @@ public class ConversationService {
             String modelId,
             List<String> toolScopes
     ) {
+        return startBoundRun(planId, ownerId, conversationId, clientMessageId, text, page, fileRefs, resourceRefs,
+                modelId, toolScopes, null);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public RunHandle startBoundRun(UUID planId,
+            Long ownerId,
+            UUID conversationId,
+            String clientMessageId,
+            String text,
+            Map<String, Object> page,
+            List<String> fileRefs,
+            List<Map<String, Object>> resourceRefs,
+            String modelId,
+            List<String> toolScopes,
+            Map<String, Object> humanInputResponse
+    ) {
         if (followUps!=null) {
             if(planId!=null)jdbc.queryForList("SELECT id FROM ai_plan WHERE id=? AND owner_id=? FOR UPDATE",planId,ownerId);
             lockConversation(ownerId,conversationId);
             followUps.guard(conversationId,false);
         }
-        return placeAcceptedRun(planId,ownerId,conversationId,clientMessageId,text,page,fileRefs,resourceRefs,modelId,toolScopes);
+        return placeAcceptedRun(planId,ownerId,conversationId,clientMessageId,text,page,fileRefs,resourceRefs,
+                modelId,toolScopes,humanInputResponse);
     }
 
     String legacyDigest(String text,String model,List<String> files,List<Map<String,Object>> refs,Map<String,Object> page) {
-        return sha256(text.trim()+"|"+model+"|"+files+"|"+toJson(normalizeAndCheckResourceRefs(refs))+"|"+toJson(page));
+        return legacyDigest(text, model, files, refs, page, null);
+    }
+
+    String legacyDigest(String text,String model,List<String> files,List<Map<String,Object>> refs,Map<String,Object> page,
+                        Map<String,Object> humanInputResponse) {
+        String base = text.trim()+"|"+model+"|"+files+"|"+toJson(normalizeAndCheckResourceRefs(refs))+"|"+toJson(page);
+        if (humanInputResponse != null && !humanInputResponse.isEmpty()) {
+            base += "|hi:" + toJson(humanInputResponse);
+        }
+        return sha256(base);
     }
 
     RunHandle placeAcceptedRun(UUID planId,Long ownerId,UUID conversationId,String clientMessageId,
                                String text,Map<String,Object> page,List<String> fileRefs,
                                List<Map<String,Object>> resourceRefs,String modelId,List<String> toolScopes) {
+        return placeAcceptedRun(planId, ownerId, conversationId, clientMessageId, text, page, fileRefs, resourceRefs,
+                modelId, toolScopes, null);
+    }
+
+    RunHandle placeAcceptedRun(UUID planId,Long ownerId,UUID conversationId,String clientMessageId,
+                               String text,Map<String,Object> page,List<String> fileRefs,
+                               List<Map<String,Object>> resourceRefs,String modelId,List<String> toolScopes,
+                               Map<String,Object> humanInputResponse) {
         if (planId!=null && jdbc.queryForList("""
                 SELECT id FROM ai_plan WHERE id=? AND owner_id=? AND state='running' FOR UPDATE
                 """,planId,ownerId).isEmpty()) throw new BusinessException(409,"计划已变更，无法创建绑定运行");
@@ -702,7 +806,11 @@ public class ConversationService {
         String chosenModel = deerFlow.resolveAndValidateModel(
                 modelId == null || modelId.isBlank() ? String.valueOf(conv.get("model")) : modelId
         );
-        String digest = sha256(text.trim() + "|" + chosenModel + "|" + safeFileRefs + "|" + toJson(normalizedRefs) + "|" + toJson(page == null ? Map.of() : page));
+        String digestBase = text.trim() + "|" + chosenModel + "|" + safeFileRefs + "|" + toJson(normalizedRefs) + "|" + toJson(page == null ? Map.of() : page);
+        if (humanInputResponse != null && !humanInputResponse.isEmpty()) {
+            digestBase += "|hi:" + toJson(humanInputResponse);
+        }
+        String digest = sha256(digestBase);
         List<Map<String, Object>> existing = jdbc.queryForList(
                 "SELECT id, request_digest, state FROM ai_run WHERE conversation_id = ? AND client_message_id = ?",
                 conversationId, clientMessageId.trim()
@@ -716,12 +824,16 @@ public class ConversationService {
             return new RunHandle(existingId, "/api/ai/v2/runs/" + existingId + "/events", true);
         }
 
-        List<UUID> activeRuns = jdbc.queryForList(
-                "SELECT id FROM ai_run WHERE conversation_id = ? AND state = 'running' LIMIT 1",
-                UUID.class, conversationId
+        List<Map<String, Object>> activeRuns = jdbc.queryForList(
+                "SELECT id, state FROM ai_run WHERE conversation_id = ? AND state IN ('running','waiting_approval') LIMIT 1",
+                conversationId
         );
         if (!activeRuns.isEmpty()) {
-            throw new BusinessException(409, "当前会话已有运行中的任务（runId=" + activeRuns.get(0) + "），请等待完成或先停止");
+            String activeState = String.valueOf(activeRuns.get(0).get("state"));
+            if ("waiting_approval".equals(activeState)) {
+                throw new BusinessException(409, "当前会话存在待审批操作（runId=" + activeRuns.get(0).get("id") + "），请先批准、拒绝或停止");
+            }
+            throw new BusinessException(409, "当前会话已有运行中的任务（runId=" + activeRuns.get(0).get("id") + "），请等待完成或先停止");
         }
 
         UUID runId = UUID.randomUUID();
@@ -797,12 +909,12 @@ public class ConversationService {
         String prompt = promptBuf.toString();
         if (runDispatch!=null && runDispatch.enabled()) {
             runDispatch.create(runId,ownerId,conversationId,conv,chosenModel,prompt,enrichedPage,safeFileRefs,toolScopes,
-                    planId==null ? "user" : "plan_continue");
+                    planId==null ? "user" : "plan_continue", humanInputResponse);
         } else org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                 new org.springframework.transaction.support.TransactionSynchronization() {
                     @Override public void afterCommit() {
                         executor.submit(() -> executeUpstreamRun(runId, ownerId, conversationId, threadId,
-                                chosenModel, prompt, enrichedPage, safeFileRefs, toolScopes));
+                                chosenModel, prompt, enrichedPage, safeFileRefs, toolScopes, humanInputResponse));
                     }
                 });
         return new RunHandle(runId, "/api/ai/v2/runs/" + runId + "/events", false);
@@ -873,13 +985,47 @@ public class ConversationService {
             List<String> fileRefs,
             List<String> toolScopes
     ) {
-        executeTurn(runId,ownerId,conversationId,threadId,modelId,userText,page,fileRefs,toolScopes,null,null);
+        executeUpstreamRun(runId, ownerId, conversationId, threadId, modelId, userText, page, fileRefs, toolScopes, null);
+    }
+
+    private void executeUpstreamRun(
+            UUID runId,
+            Long ownerId,
+            UUID conversationId,
+            String threadId,
+            String modelId,
+            String userText,
+            Map<String, Object> page,
+            List<String> fileRefs,
+            List<String> toolScopes,
+            Map<String, Object> humanInputResponse
+    ) {
+        executeTurn(runId,ownerId,conversationId,threadId,modelId,userText,page,fileRefs,toolScopes,humanInputResponse,null,null);
     }
 
     void executeDispatched(RunDispatchService.Lease lease, RunDispatchService.Snapshot request,
                            DeerFlowSessionClient.RunEvidence evidence) {
         executeTurn(lease.run(),request.owner(),request.conversation(),request.thread(),request.model(),request.prompt(),
-                request.page(),request.files(),request.scopes(),lease,evidence);
+                request.page(),request.files(),request.scopes(),request.humanInputResponse(),request.resumeResponses(),lease,evidence);
+    }
+
+    void submitResumeRun(UUID runId, Long ownerId, UUID conversationId, String threadId, String modelId,
+                         Map<String, Object> page, List<String> toolScopes, List<Map<String, Object>> resumeResponses) {
+        executor.submit(() -> executeTurn(runId, ownerId, conversationId, threadId, modelId, "",
+                page, List.of(), toolScopes, null, resumeResponses, null, null));
+    }
+
+    void runAsync(Runnable task) {
+        executor.submit(task);
+    }
+
+    void appendApprovalResolved(UUID runId, String requestId, String status, List<Map<String, Object>> decisions) {
+        appendLocked(runId, "approval.resolved", Map.of(
+                "runId", runId.toString(),
+                "requestId", requestId,
+                "status", status,
+                "decisions", decisions
+        ));
     }
 
     void failDispatch(RunDispatchService.Lease lease, String reason) {
@@ -890,13 +1036,38 @@ public class ConversationService {
 
     private void executeTurn(UUID runId, Long ownerId, UUID conversationId, String threadId,
                              String modelId, String userText, Map<String,Object> page, List<String> fileRefs,
-                             List<String> toolScopes, RunDispatchService.Lease lease,
+                             List<String> toolScopes, Map<String,Object> humanInputResponse,
+                             RunDispatchService.Lease lease,
+                             DeerFlowSessionClient.RunEvidence recovered) {
+        executeTurn(runId, ownerId, conversationId, threadId, modelId, userText, page, fileRefs, toolScopes,
+                humanInputResponse, null, lease, recovered);
+    }
+
+    private void executeTurn(UUID runId, Long ownerId, UUID conversationId, String threadId,
+                             String modelId, String userText, Map<String,Object> page, List<String> fileRefs,
+                             List<String> toolScopes, Map<String,Object> humanInputResponse,
+                             List<Map<String,Object>> resumeResponses,
+                             RunDispatchService.Lease lease,
                              DeerFlowSessionClient.RunEvidence recovered) {
         liveRuns.add(runId);
+        boolean isResume = resumeResponses != null && !resumeResponses.isEmpty();
         boolean[] streamEnd = {false};
-        boolean[] hadToolSinceLastText = {false};
-        int[] finalTextStart = {0};
+        boolean[] hadToolSinceLastText = {isResume};
         StringBuilder assistantBuf = new StringBuilder();
+        if (isResume) {
+            String priorBody = jdbc.queryForObject("""
+                    SELECT COALESCE(string_agg(payload->>'delta','' ORDER BY seq) FILTER (WHERE kind='text.delta'),'')
+                    FROM ai_event WHERE run_id=?
+                    """, String.class, runId);
+            if (priorBody != null && !priorBody.isEmpty()) {
+                assistantBuf.append(priorBody);
+            }
+        }
+        int[] finalTextStart = {assistantBuf.length()};
+        boolean[] sawClarification = {false};
+        String[] clarificationFallback = new String[1];
+        @SuppressWarnings("unchecked")
+        Map<String, Object>[] pendingApproval = new Map[1];
         String[] upstreamError = new String[1];
         String[] persistedUpstreamRunId = new String[1];
         Map<String, long[]> usageByMessageId = new LinkedHashMap<>();
@@ -908,6 +1079,9 @@ public class ConversationService {
             for (ParsedStreamItem item : items) {
                 if ("error".equals(item.kind())) {
                     upstreamError[0] = String.valueOf(item.payload().getOrDefault("message", "上游模型调用失败"));
+                } else if ("approval.required".equals(item.kind())) {
+                    // Defer emitting approval.required until pauseForApproval decorates & persists it once.
+                    pendingApproval[0] = item.payload();
                 } else if ("token.usage".equals(item.kind())) {
                     String msgId = String.valueOf(item.payload().getOrDefault("messageId", ""));
                     String key = msgId.isBlank() ? ("anon-" + (++anonUsageSeq[0])) : msgId;
@@ -936,6 +1110,15 @@ public class ConversationService {
                         finalTextStart[0] = assistantBuf.length();
                     }
                     Map<String, Object> payload = new LinkedHashMap<>(item.payload());
+                    if ("clarification.required".equals(item.kind())) {
+                        sawClarification[0] = true;
+                        Object fb = payload.remove("_fallbackText");
+                        if (fb != null && !String.valueOf(fb).isBlank()) {
+                            clarificationFallback[0] = String.valueOf(fb);
+                        } else if (payload.get("question") != null && !String.valueOf(payload.get("question")).isBlank()) {
+                            clarificationFallback[0] = String.valueOf(payload.get("question"));
+                        }
+                    }
                     payload.put("runId", runId.toString());
                     appendEvent(lease,runId, item.kind(), payload);
                 }
@@ -946,44 +1129,81 @@ public class ConversationService {
             if (lease!=null) {
                 var evidence=recovered;
                 if (evidence==null) {
-                    deerFlow.streamRun(threadId,runId.toString(),"user:"+ownerId,modelId,userText,page,fileRefs,toolScopes,
-                            upstream -> {
-                                runDispatch.attach(lease,upstream);
-                                persistedUpstreamRunId[0]=upstream;
-                            },eventConsumer,lease.identity());
+                    if (isResume) {
+                        deerFlow.resumeRun(threadId, runId.toString(), "user:" + ownerId, modelId, page, fileRefs,
+                                toolScopes, resumeResponses, upstream -> {
+                                    runDispatch.attachResume(lease, upstream);
+                                    persistedUpstreamRunId[0] = upstream;
+                                }, eventConsumer, lease.identity());
+                    } else {
+                        if (approvals != null) approvals.awaitPendingRelease(threadId, 15_000L);
+                        deerFlow.streamRun(threadId,runId.toString(),"user:"+ownerId,modelId,userText,page,fileRefs,toolScopes,
+                                upstream -> {
+                                    runDispatch.attach(lease,upstream);
+                                    persistedUpstreamRunId[0]=upstream;
+                                },eventConsumer,lease.identity(),humanInputResponse);
+                    }
                     if (!streamEnd[0]) throw new IllegalStateException("Incomplete stream");
                     evidence=deerFlow.inspectRun(threadId,ownerId,lease.identity(),persistedUpstreamRunId[0]);
                 }
                 if (!evidence.terminal()) throw new IllegalStateException("Non-terminal run");
                 interaction=evidence.interaction();
-                if (!"success".equals(evidence.status())) {
+                if ("waiting_for_input".equals(evidence.status()) && "pending_approval".equals(interaction)) {
+                    Map<String, Object> approvalPayload = pendingApproval[0] != null ? pendingApproval[0] : evidence.approval();
+                    if (approvalPayload != null && approvals != null) {
+                        pauseForApproval(runId, conversationId, ownerId, evidence.upstreamId(), approvalPayload, lease);
+                        return;
+                    }
+                    upstreamError[0] = "上游等待审批，但审批载荷不可用，请刷新核查";
+                } else if (!"success".equals(evidence.status())) {
                     upstreamError[0]="pending".equals(interaction) ? "需要先完成人工交互" : "上游运行未成功，请先核查业务回执";
-                } else if ("pending".equals(interaction) && evidence.question()!=null && !evidence.question().isBlank()) {
-                    if (!assistantBuf.toString().contains(evidence.question())) {
-                        if (!assistantBuf.isEmpty()) assistantBuf.append("\n");
-                        assistantBuf.append(evidence.question());
+                } else if ("pending".equals(interaction)) {
+                    if (!sawClarification[0] && evidence.clarification() != null) {
+                        Map<String, Object> recoveredCard = new LinkedHashMap<>(evidence.clarification());
+                        recoveredCard.put("runId", runId.toString());
+                        appendEvent(lease, runId, "clarification.required", recoveredCard);
+                        sawClarification[0] = true;
+                    }
+                    if (evidence.question()!=null && !evidence.question().isBlank()) {
+                        if (!assistantBuf.toString().contains(evidence.question())) {
+                            if (!assistantBuf.isEmpty()) assistantBuf.append("\n");
+                            assistantBuf.append(evidence.question());
+                        }
                     }
                 } else if (recovered!=null) {
                     assistantBuf.append(deerFlow.recoverAnswer(threadId,evidence.upstreamId(),ownerId));
                 }
             } else {
-                if (jdbc.update("UPDATE ai_run SET upstream_dispatched=true WHERE id=? AND state='running'",runId)==0) return;
+                if (!isResume) {
+                    if (jdbc.update("UPDATE ai_run SET upstream_dispatched=true WHERE id=? AND state='running'",runId)==0) return;
+                }
                 try {
-                    deerFlow.streamRun(
-                            threadId,
-                            runId.toString(),
-                            "user:" + ownerId,
-                            modelId,
-                            userText,
-                            page,
-                            fileRefs,
-                            toolScopes,
-                            upstreamId -> {
-                                persistedUpstreamRunId[0] = upstreamId;
-                                notifications.receivedId(runId,upstreamId);
-                            },
-                            eventConsumer
-                    );
+                    if (isResume) {
+                        deerFlow.resumeRun(threadId, runId.toString(), "user:" + ownerId, modelId, page, fileRefs,
+                                toolScopes, resumeResponses, upstreamId -> {
+                                    persistedUpstreamRunId[0] = upstreamId;
+                                    jdbc.update("UPDATE ai_run SET upstream_run_id=?, updated_at=now() WHERE id=?", upstreamId, runId);
+                                }, eventConsumer, null);
+                    } else {
+                        if (approvals != null) approvals.awaitPendingRelease(threadId, 15_000L);
+                        deerFlow.streamRun(
+                                threadId,
+                                runId.toString(),
+                                "user:" + ownerId,
+                                modelId,
+                                userText,
+                                page,
+                                fileRefs,
+                                toolScopes,
+                                upstreamId -> {
+                                    persistedUpstreamRunId[0] = upstreamId;
+                                    notifications.receivedId(runId,upstreamId);
+                                },
+                                eventConsumer,
+                                null,
+                                humanInputResponse
+                        );
+                    }
                 } catch (BusinessException streamErr) {
                     // 上游断流且已取得 upstreamRunId 时，按重订阅契约恢复流，不重发创建请求
                     if ((streamErr.getCode() == 503 || streamErr.getCode() == 504)
@@ -995,9 +1215,19 @@ public class ConversationService {
                         throw streamErr;
                     }
                 }
+                if (pendingApproval[0] != null && approvals != null && upstreamError[0] == null) {
+                    pauseForApproval(runId, conversationId, ownerId, persistedUpstreamRunId[0], pendingApproval[0], null);
+                    return;
+                }
+                if (sawClarification[0] && clarificationFallback[0] != null && !clarificationFallback[0].isBlank()) {
+                    if (!assistantBuf.toString().contains(clarificationFallback[0])) {
+                        if (!assistantBuf.isEmpty()) assistantBuf.append("\n\n");
+                        assistantBuf.append(clarificationFallback[0]);
+                    }
+                }
             }
             // A pre-tool progress message is not proof that the model answered after the tool.
-            int answerStart = lease!=null && !"pending".equals(interaction) ? finalTextStart[0] : 0;
+            int answerStart = lease!=null && !"pending".equals(interaction) && !sawClarification[0] ? finalTextStart[0] : 0;
             if (assistantBuf.substring(answerStart).isBlank() && upstreamError[0]==null) {
                 upstreamError[0]="上游未返回最终答复，请先核对已执行的业务回执";
             }
@@ -1050,6 +1280,33 @@ public class ConversationService {
     public void expireGisRun(UUID runId) {
         finish(runId,"failed",() -> appendLocked(runId,"run.failed",Map.of(
                 "runId",runId.toString(),"message","运行心跳已超时，正在核对 GIS 业务结果")),true);
+    }
+
+    private void pauseForApproval(UUID runId, UUID conversationId, Long ownerId, String upstreamRunId,
+                                  Map<String, Object> rawPayload, RunDispatchService.Lease lease) {
+        synchronized (streamLock(runId)) {
+            transactions.executeWithoutResult(tx -> {
+                var rows = jdbc.queryForList("SELECT state FROM ai_run WHERE id=? FOR UPDATE", runId);
+                if (rows.isEmpty() || !"running".equals(rows.get(0).get("state"))) {
+                    if (lease != null) throw new IllegalStateException("Run already closed");
+                    return;
+                }
+                if (lease != null) runDispatch.fence(lease);
+                Map<String, Object> decorated = approvals.recordPendingApproval(runId, conversationId, ownerId,
+                        upstreamRunId, rawPayload);
+                if (decorated == null) return;
+                jdbc.update("UPDATE ai_run SET state='waiting_approval', updated_at=now() WHERE id=? AND state='running'", runId);
+                appendLocked(runId, "approval.required", decorated);
+                appendLocked(runId, "run.waiting_approval", Map.of(
+                        "runId", runId.toString(),
+                        "requestId", String.valueOf(decorated.get("requestId")),
+                        "state", "waiting_approval"
+                ));
+                if (lease != null) {
+                    runDispatch.settle(lease, "pending_approval");
+                }
+            });
+        }
     }
 
     private void finish(UUID runId, String state, Runnable writeAnswer) {
@@ -1197,7 +1454,7 @@ public class ConversationService {
                 if (!sendSse(em,seq,kind,payload)) removeEmitter(runId,em);
                 else delivered.replace(em,seq);
             }
-            if ("run.failed".equals(kind) || "run.done".equals(kind)) completeEmitters(runId);
+            if ("run.failed".equals(kind) || "run.done".equals(kind) || "run.waiting_approval".equals(kind)) completeEmitters(runId);
         }
     }
 
@@ -1340,6 +1597,29 @@ public class ConversationService {
                 return List.of();
             }
         }
+        if ("values".equals(eventType)) {
+            try {
+                Map<String, Object> root = mapper.readValue(rawData, new TypeReference<>() {});
+                Object rawInterrupts = root.get("__interrupt__");
+                if (rawInterrupts == null) return List.of();
+                List<?> list = rawInterrupts instanceof List<?> l ? l : List.of(rawInterrupts);
+                List<Map<String, Object>> approvalPayloads = new ArrayList<>();
+                for (Object intr : list) {
+                    if (!(intr instanceof Map<?, ?> im)) continue;
+                    Object val = im.get("value");
+                    if (val instanceof Map<?, ?> vm && "hitl_approval".equals(vm.get("kind"))) {
+                        approvalPayloads.add((Map<String, Object>) vm);
+                    }
+                }
+                Map<String, Object> combined = DeerFlowSessionClient.combineApprovalPayloads(approvalPayloads);
+                if (combined != null) {
+                    return List.of(new ParsedStreamItem("approval.required", combined));
+                }
+                return List.of();
+            } catch (Exception e) {
+                return List.of();
+            }
+        }
         if ("messages/partial".equals(eventType) || "text.delta".equals(eventType)) {
             try {
                 Map<String, Object> m = mapper.readValue(rawData, new TypeReference<>() {});
@@ -1403,6 +1683,13 @@ public class ConversationService {
                     }
                     if (content != null) ToolResultDetails.populate(res, content, mapper, true);
                     out.add(new ParsedStreamItem("tool.result", res));
+                    Map<String, Object> clarification = HumanInputSupport.extractRequest(msg.get("artifact"), msg.get("tool_call_id"));
+                    if (clarification != null) {
+                        if (content instanceof String textContent && !textContent.isBlank()) {
+                            clarification.put("_fallbackText", textContent);
+                        }
+                        out.add(new ParsedStreamItem("clarification.required", clarification));
+                    }
                 }
                 return out;
             } catch (Exception e) {
