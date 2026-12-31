@@ -1,0 +1,66 @@
+{
+  "timezone": "UTC+08:00",
+  "date": "2026-12-31",
+  "oom_kill_before": 4,
+  "oom_kill_after": 4,
+  "remaining_gis_containers": 0,
+  "groups": [
+    {
+      "suite": "普通交付及恢复",
+      "start": "09:03:10",
+      "last_sample": "09:04:04",
+      "samples": 28,
+      "min_available_mib": 4115,
+      "min_swap_free_mib": 2341,
+      "max_full_psi_avg10": 0.62,
+      "passed": 42,
+      "skipped": 3,
+      "failures": 0,
+      "errors": 0,
+      "verification": [
+        "Temporary database and home restore verified (1|2|1|2)",
+        "[INFO] Total time:  43.795 s",
+        "[INFO] Finished at: 2026-12-31T09:04:03+08:00",
+        "Feature Count: 2",
+        "    ID[\"EPSG\",3857]]",
+        "GIS phase 4 delivery passed"
+      ]
+    },
+    {
+      "suite": "队列与故障恢复",
+      "start": "09:04:06",
+      "last_sample": "09:05:33",
+      "samples": 44,
+      "min_available_mib": 4250,
+      "min_swap_free_mib": 2150,
+      "max_full_psi_avg10": 0.36,
+      "passed": 2,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "verification": [
+        "[INFO] Total time:  01:11 min",
+        "[INFO] Finished at: 2026-12-31T09:05:27+08:00",
+        "GIS phase 7 queue passed"
+      ]
+    },
+    {
+      "suite": "PostGIS",
+      "start": "09:05:35",
+      "last_sample": "09:06:25",
+      "samples": 26,
+      "min_available_mib": 4624,
+      "min_swap_free_mib": 2126,
+      "max_full_psi_avg10": 0.18,
+      "passed": 1,
+      "skipped": 0,
+      "failures": 0,
+      "errors": 0,
+      "verification": [
+        "[INFO] Total time:  24.206 s",
+        "[INFO] Finished at: 2026-12-31T09:06:13+08:00",
+        "GIS phase 6 PostGIS passed"
+      ]
+    }
+  ]
+}
