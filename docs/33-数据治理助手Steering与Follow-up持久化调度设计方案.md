@@ -15,19 +15,20 @@
 
 例如，“改用按月份统计”可以纠偏本轮分析。“导入完成后发布服务”需要等导入的实际结果，助手回复“已提交”不能触发发布。纠偏不撤销已提交的业务操作，不替代停止回答、取消计划、停止指定业务批次或业务审批。
 
-发布时先验证运行准入和恢复，再交付单条 Follow-up。Steering 有独立的鉴权与回执门槛。批量消费最后评估。保留文档 31 的全部 2A 约束，不引入计划暂停、不实现 2B 历史聚合。
+阶段 0A 和阶段 1 已交付隔离环境验收结果。下一步先做阶段 0B 可行性验证，通过后才实施阶段 2。本文的“首版纠偏”仅指阶段 2 基础范围。保留文档 31 的全部 2A 约束，不引入计划暂停、2B 历史聚合、计划内纠偏或批量消费。
 
 ### 1.1 现状及源码依据
 
-核对范围为本项目 `2e02a8e` 基线及当前工作区未提交的 2A 改动、同级目录 `deer-flow-main` 和 `pi-main` 的本地源码。后两者为源码目录，不能据此推定运行镜像版本。发版前另记镜像摘要、源码版本或目录校验值、鉴权方式及实际启用的存储配置。
+项目基线为 `3e9117b`。阶段 0A 的 5 项、阶段 1 的 33 项及 T43 共 39 项已有[隔离环境证据](./验收记录/33-阶段0A与阶段1联调验收记录.md)。阶段 1 使用原版 Gateway，未修改 DeerFlow。下文的上游源码相对同级 `deer-flow-main/backend/`，源码目录不能证明部署镜像具备同等能力。阶段 0B 须重新固定镜像摘要、源码校验值、依赖和存储配置。
 
 | 实现位置 | 当前行为 | 设计约束 |
 | --- | --- | --- |
-| [ConversationService](../backend-core/src/main/java/com/datacollect/ai/conversation/ConversationService.java) 的 `startBoundRun`、`finish`、`getMessages`、`branch` | 以会话和客户端消息 ID 防重。提交后用内存线程池启动。按整轮 delta 重建当前回答，按相邻消息定位分支 | 需要统一提交身份、可恢复派发、分段快照和显式分支定位 |
-| [AiV2Controller](../backend-core/src/main/java/com/datacollect/ai/conversation/AiV2Controller.java) 与 [DeerFlowSessionClient](../backend-core/src/main/java/com/datacollect/ai/gateway/DeerFlowSessionClient.java) | 原发送成功返回 HTTP 202。控制器解析授权工具，Java 在调用上游时签发短期令牌。现有流请求带 `X-AI-Request-Id` | 保留旧协议，运行准入另带 DeerFlow 识别的 `Idempotency-Key` |
+| [AiV2Controller](../backend-core/src/main/java/com/datacollect/ai/conversation/AiV2Controller.java)、[FollowUpService](../backend-core/src/main/java/com/datacollect/ai/conversation/FollowUpService.java) | 持久派发开启后由收件箱处理正式提交、同键回放、指定应答、待办管理与轮询。现有策略拒绝 steer 和预期计划字段 | 在统一防重入口按模式分流，保留旧摘要和应答路径。现有按 queued 取首的查询必须隔离模式 |
+| [FollowUpGate](../backend-core/src/main/java/com/datacollect/ai/conversation/FollowUpGate.java)、[RunDispatchService](../backend-core/src/main/java/com/datacollect/ai/conversation/RunDispatchService.java)、[DeerFlowSessionClient](../backend-core/src/main/java/com/datacollect/ai/gateway/DeerFlowSessionClient.java) | 依赖和控制事实决定待办能否启动。正式派发持久化快照、准入键与租约，按元数据核实上游身份 | 保留原派发、取消与交互核查。纠偏不调用创建运行接口 |
+| [ConversationService](../backend-core/src/main/java/com/datacollect/ai/conversation/ConversationService.java) | 持久模式通过 placeAcceptedRun 创建派发任务。消息按整轮增量恢复，分支依赖相邻消息 | 关联记录不改消息序号、原依据或事件流。旧启动路径不得接管新任务 |
 | [ExecutionControlService](../backend-core/src/main/java/com/datacollect/ai/execution/ExecutionControlService.java)、[PlanStateTransitions](../backend-core/src/main/java/com/datacollect/ai/execution/PlanStateTransitions.java)、[OperationLedger](../backend-core/src/main/java/com/datacollect/ai/execution/OperationLedger.java) | 停止与独立取消可直接写终态。计划、运行、步骤、操作分别判定 | 取消不一定经过 `finish`。新调度必须覆盖所有终态路径且不能绕过领取、授权和对账 |
 | [GisDelivery](../backend-core/src/main/java/com/datacollect/ai/sandbox/GisDelivery.java) 的 `resume` | 可创建恢复运行、直接写通知或抑制交付 | 三条路径都要唤醒调度并重新判断 |
-| [Composer.vue](../frontend-web/src/assistant/chat/Composer.vue)、[aiV2Store.ts](../frontend-web/src/stores/aiV2Store.ts) | 运行中主要提供停止。发送会创建用户和助手占位，收到终态会断开 SSE 并刷新 | 排队成功不插入正式气泡。交接以会话快照为准 |
+| [Composer.vue](../frontend-web/src/assistant/chat/Composer.vue)、[useInbox.ts](../frontend-web/src/assistant/chat/useInbox.ts)、[aiV2Store.ts](../frontend-web/src/stores/aiV2Store.ts) | 已有 ordinary、follow、append、reply 和原键核查 | 纠偏新增独立模式和纯文本构造器，沿用草稿代次与快照交接 |
 
 数据库保留 V19 的 `idx_ai_run_single_active` 和 V23 的 `idx_ai_plan_active_run`。一个会话最多一个活动运行，一个计划最多一个活动绑定。V33 的控制请求、实时批次、上游取消通知继续独立工作。收件箱只记录用户输入及其调度结果。
 
@@ -66,7 +67,8 @@
 | 完成后继续（默认） | followUp | start | 必填 expectedRunId=R1。允许 R1 刚结束时按其结果自动衔接。onAbort 缺省 keep，可显式 withdraw |
 | 只在 R1 仍活动时排队（兼容显式请求） | followUp | reject | 同样绑定 R1。若受理时 R1 已结束且仍是最新运行，返回 409 CONVERSATION_IDLE |
 | 明确追加到已有队列 | followUp | reject | appendToQueue=true，必填 expectedInboxRevision，不传 expectedRunId。只追加，不创建新队列 |
-| 中途纠偏 | steer | reject | 必填 expectedRunId、显式 expectedPlanId 和 expectedPlanRevision。无计划时后两项均为 null，有计划时二者均非空且匹配 |
+| 指定交互应答 | 普通提交 | 普通提交 | 仅对服务端确认的 pending 交互传 replyToRunId。沿用原应答约束，不能与纠偏、排队、重新生成、附件或资源引用混用 |
+| 中途纠偏 | steer | reject | 必填 expectedRunId。首版 expectedPlanId、expectedPlanRevision 必须显式传 null。实际存在绑定或运行可新增绑定均拒绝 |
 
 `whenIdle` 仅规定首次受理时没有活动运行怎么办。已受理的条目按第 3 节调度。普通提问的 start 表示可独立启动，Follow-up 的 start 表示允许基于原前驱继续。两者都受会话互斥保护。新模式须显式传两项策略，缺目标、目标混用、非法组合返回 400。onAbort 仅适用于 Follow-up。
 
@@ -75,7 +77,7 @@
 1. 先校验身份、会话可见性和原提交键，按 2.2 回放已受理记录。新请求才检查策略、能力、权限、输入与容量。所有路径在提交前重查防重键。
 2. 按 3.2 锁序核对当前线程、运行、占位和队列。明确追加先比对队列版本及批次，失败返回 409 REVISION_CHANGED。普通提问沿用原规则，held 期间只有满足 3.1 的独立问题可启动。不得把独立问题的后续项并入旧链。
 3. 对运行目标验证主体、会话、线程和来源类型。不可见返回 404。目标必须是当前活动运行，或在空闲时为该会话最后创建的运行。若 R1 之后创建过 R2，即使 R2 也已结束，均返回 409 RUN_CHANGED。不能用最近完成时间、前端缓存或“当前没有活动运行”证明 R1 仍有效。无法确认顺序时拒绝并刷新。
-4. 待答交互、审批、无法确认交互状态或上游派发归属不明时，拒绝新增输入并保留草稿，返回 409 INTERACTION_REQUIRED 或 OUTCOME_UNKNOWN。已受理项继续等待核查。已确认 R1 归属但关联业务结果未知时可以保存待办，禁止启动。
+4. 先分流明确的 replyToRunId，按 pendingReply 校验原交互与其他未决项。等待澄清、审批、无法确认交互状态或派发归属不明时禁止其他新提交，返回 409 INTERACTION_REQUIRED 或 OUTCOME_UNKNOWN。审批仍走原审批入口。已确认 R1 归属但关联业务结果未知时可保存待办，禁止启动。纠偏未决的专门规则见 3.4。
 5. Steering 仅对仍活动且通过第 4 节校验的 R1 受理。已进入收尾返回 409 RUN_CLOSING，已结束且仍为最新运行返回 409 CONVERSATION_IDLE。Follow-up 依据锁内可见结果对照下表处理。显式要求 reject 且 R1 仍活动时，同样执行队列和取消策略检查。
 
 #### 2.1.2 默认 Follow-up 的受理结果
@@ -94,7 +96,7 @@
 
 已有队列与 R1 无关时返回 409 QUEUE_CHANGED，用户可另选明确追加。若原队首已启动 R2，则先适用 RUN_CHANGED。仅在首次受理时要求 R1 仍为最新运行。受理后由队列游标追踪合法后继，不能因正常推进而拒绝已排队项。
 
-**严格纠偏**固定使用 `whenIdle=reject`。本次设计不开放 `steer + whenIdle=start`，组合非法返回 400。未应用时可在核实结果后由用户选择“改为排队”或“作为新问题发送”，展示目标、原文与影响，以新提交身份关联原记录。若将来支持自动转换，须另行评审明确授权、不可重复执行的证明和撤销条件。本方案没有隐式兜底 Steer。
+**严格纠偏**固定使用 `whenIdle=reject`，搭配 start 返回 400。首版禁止 PATCH 跨模式转换。仅当原项已确认撤回或确定未应用，用户才可恢复原文到草稿，明确选择新目标或新模式，以新 clientMessageId 重新准入。原项终态、顺序和摘要不变。恢复草稿本身不发请求，不继承队首授权。
 
 Steer 仅接受纯文本，不能夹带附件、资源引用、技能切换、模型切换、页面切换、记忆模式更改、重新生成或系统恢复标记。计入当前运行既有权限，不能借纠偏扩大范围。用户选择附件或引用时，界面明确展示“完成后继续”，纠偏快捷键只提示原因，不替用户发送。
 
@@ -102,9 +104,9 @@ Steer 仅接受纯文本，不能夹带附件、资源引用、技能切换、�
 
 - 使用 `clientMessageId` 作为会话内唯一外部提交键。新客户端生成 UUID，旧客户端继续接受原有合法 ID。禁止占用 GIS、计划继续和系统派发保留前缀。收件箱 `id` 是服务端 UUID，上游输入 `request_id` 固定取该 UUID，控制命令 `requestId` 另属控制命名空间。
 - 先核对身份与目标可见性，再查提交台账及旧 `ai_run(conversation_id,client_message_id)`。旧运行仅按旧摘要规则回放，不能改造成入队项。锁内重查后才判断忙闲、余额和动态条件。新提交与直接启动共用唯一约束，冲突重读已提交结果。未受理的 4xx 不创建可执行条目。
-- 原始摘要包含 onAbort、appendToQueue、expectedInboxRevision、版本、规范化文本、模型选择、技能、记忆模式、页面、引用和附件的有序列表、提交策略、预期运行及绑定、重新生成标记。固定对象键序及缺省值，保留显式 null 与缺失的语义区别。未指定模型记录“使用默认”并另存当时解析值，重试不能因默认模型改变而重算原意图。
+- 保留阶段 1 的 v1 摘要、缺省值与旧请求回放。纠偏单独固定摘要版本，按固定键序编码模式、策略、原目标、显式空绑定与原始文本。仅用空白判断拒绝空输入，禁止复用会 trim 的 text() 改写投递正文。另算 SHA-256(实际文本 UTF-8 字节) 核对上游，保留首尾空格、换行与 Unicode 序列。缺字段与显式 null 不等价。
 - 编辑仅改当前载荷、当前摘要和版本，原始摘要永不改写。原请求重放不会撤销编辑或恢复已撤回项。用户改变已结算意图需新键。网络超时先按原键查提交，结果未知时保留草稿和原键，禁止生成新键重发。
-- 编辑、改模式、撤回、清空及恢复均用独立命令 ID 和预期版本。先核对已提交的命令再校验版本。同操作者同命令异参或跨动作复用返回 409。清空只针对确认时的队列版本和条目集合，不能删除随后新入队的内容。
+- 编辑待办、撤回、清空及恢复均用独立命令 ID 和预期版本。先回放同操作者已提交的命令，再校验版本。异参或跨动作复用返回 409。清空只针对确认时的 Follow-up 队列版本和条目集合。
 
 ### 2.3 三类状态分别记录
 
@@ -112,16 +114,17 @@ Steer 仅接受纯文本，不能夹带附件、资源引用、技能切换、�
 
 | 状态 | 含义与允许的后续动作 |
 | --- | --- |
-| `queued` | 已受理、未被领取。可编辑和撤回。只有从未投递的条目允许直接切换模式 |
+| `queued` | 仅 Follow-up 未领取待办，允许同模式编辑和撤回 |
+| `pending_delivery` | 仅 Steering，已绑定原上游运行，尚未领取。可撤回，不可编辑 |
 | `forwarding` | 纠偏已领取，可能尚未发出、已接收或正在应用。禁止编辑，由单项回执核实 |
 | `cancel_requested` | 请求撤回已转发输入。等待上游给出权威结果，期间不能复制重发 |
-| `placed` | 正式运行的本地输入和派发任务均已落库，或上游已确认纠偏进入检查点并完成本地投影。显示派发进度，不承诺业务成功 |
+| `placed` | 正式输入已创建本地运行及派发任务，或纠偏已确认应用并完成关联投影。纠偏的回答归属单独判断 |
 | `done` | 有可归属的最终回答，保存 answer_message_id。业务结果仍按原计划、操作和实例显示 |
 | `unanswered` | 已确定不再取得本轮回答，必填结算原因。保持可追溯，禁止自动复活 |
 
-正常路径为直接开始或排队后进入 placed，纠偏经 forwarding 进入 placed。已撤回、目标结束前明确未应用、附件失效、权限失效、运行失败或被取消等可进入 unanswered。原因分别用 `aborted / run_ended / attachment_expired / access_revoked / run_failed / run_cancelled`，另保留 `conversation_deleted / invalid_context / no_answer`。对账未知时保留原阶段并置 `resolution=unknown`，不能用 unanswered 冒充未执行。确认后用条件更新消除 unknown。终态不可逆，矛盾证据登记异常。
+直接开始或排队取首后进入 placed。纠偏由 pending_delivery 经 forwarding 进入 placed，撤回竞争见 4.2。确定未应用可结算 unanswered，原因包括 aborted、run_ended、access_revoked、invalid_context。正式输入沿用 attachment_expired、run_failed、run_cancelled 等原因。纠偏投递不明时保留当前阶段并置 resolution=unknown，条件更新核实后解除。不能将超时当成终态。
 
-判定顺序为先查实际投递及应用证据，再查回答归属，最后判定业务能否衔接。运行失败、取消或无有效回答即使留有部分输出也不能记 done。Steer 已应用但没有后续回答时，应用证据与 unanswered 同时保留，只有明确未应用且用户确认时才允许转换。
+正式输入按 V34 原规则结算。纠偏先核实应用，再按 4.3 核实回答。运行失败、停止或确证无后续答复时可同时保留 applied 和 unanswered。仅回答证据不足时保留 placed，单独标记回答待核实。终态不可逆，矛盾证据登记异常并隔离相关线程。
 
 **会话消费状态**分为 `ready`（允许自动消费）、`waiting`（等待可核实的业务或交付事实）、`held`（需要用户确认）。另存原因、来源运行、阻塞对象和版本。状态只描述消费意愿，所有路径仍须满足 3.1 的硬性条件。多个阻塞并存时逐个记录，人工阻塞优先于自动等待。取消、失败、未完成计划和结果不明不能由无关回答的成功清除。空队列且所有未决项已解决时清理仅属于该批待办的阻塞，不遗留到未来的新队列。
 
@@ -156,7 +159,7 @@ Steer 仅接受纯文本，不能夹带附件、资源引用、技能切换、�
 
 满足立即启动条件时，在同一事务写入提交记录及 T2 的全部结果（本次提交就是唯一候选，无需事先存在队首），保留 mode=follow_up、target_run_id=R1、dispatched_run_id=R2、admission=started。R2 的依据是本次新消息。禁止另走普通提问入口或先独立提交待办再补写 started。若需要排队，同事务写 queued、依赖、序号和调度状态。事务冲突回滚后从原键重判，不允许同时返回排队和启动两种受理结果。停止自动消费时同步禁止 Follow-up 立即启动，仍开放受理时显示“已排队，等待恢复调度”。
 
-1. **T1 结算本轮**。在原终态事务中保存运行终态、最终消息及其关联、产物和终态事件。按 dispatched_run_id 结算正式输入，按 target_run_id 结算已确认的纠偏。未取得证据的纠偏留待核对。会话锁内登记持久唤醒和待判定占位。停止、独立取消、超时、GIS 过期及异常清理同样处理。终态事件是该运行最后一个事件。若本轮已有未决操作，在同一事务保留可供核查的来源引用。不得调用下一轮校验、创建或网络服务。
+1. **T1 结算本轮**。在原终态事务中保存运行终态、最终消息及其关联、产物和终态事件。按 dispatched_run_id 结算正式输入。按 target_run_id 唤醒纠偏核查，禁止用正式运行终态直接确认应用或回答。会话锁内登记持久唤醒和待判定占位。停止、独立取消、超时、GIS 过期及异常清理同样处理。终态事件是该运行最后一个事件。若本轮已有未决操作，在同一事务保留可供核查的来源引用。不得调用下一轮校验、创建或网络服务。
 2. **提交后判定**。提交后通知失败只记日志，不能让异常回到原流的 catch 再写 run.failed。后台扫描“有待办且前驱终态”“过期租约”“有未决依赖”的记录重建遗漏唤醒。准入即使没看到唤醒也要查待办，不能利用空窗插队。只有已明确 held 且满足 3.1 的情况允许独立提问。
 3. **T2 启动下一轮**。工作器先在事务外解析候选、授权及外部事实。短事务内重读队首、依赖版本、前驱、会话归属和线程、能力、取消及 GIS 状态。版本变化退回重判。对依赖外部系统的事实，要求可验证的不可逆终态或带版本的条件执行。无法消除检查到使用间隙时改为人工核查。成功时一次提交用户消息、R2、run.started、派发任务、条目 placed、队尾游标和新版本。失败整个 T2 回滚。临时故障退避。确认附件已过期等永久错误另起条件事务标记 unanswered 并阻止队尾自动越过，保留可修订副本。绝不影响 R1。
 4. **竞争入口**。普通发送、重新生成、计划继续、人工取首、GIS 恢复和调度器共用准入检查。计划继续沿用现有绑定事务，不能先改计划再发现会话被占用。处理阻塞来源的计划继续可在 held 下按原权限进行。已有运行绝不抢占。GIS 入待交付与新运行准入在同一会话锁下排序，先提交者优先。
@@ -172,7 +175,7 @@ Steer 仅接受纯文本，不能夹带附件、资源引用、技能切换、�
 | --- | --- |
 | 本地事务未提交 | 查原键，无记录才按原请求重试。不得出现孤立消息或运行 |
 | 已提交 ready，进程退出或线程池拒绝 | 扫描到期任务。重新核对主体、资源、会话和版本，原子领取，沿用原 R2 |
-| sending 后没有上游 ID，包括还未真正发包 | 视为可能已受理。先查同一准入键。只有证明未受理且旧请求不能晚到，或验证上游在完整恢复窗口内原子防重，才可同键同载荷重试 |
+| sending 后没有上游 ID，包括还未真正发包 | 当前基线只读核查，保留 verifying。没有可依赖的永久防重窗口，禁止自动重发正式创建 POST |
 | 已受理但响应丢失、返回 409 或连接中断 | 核对 Content-Location、持久准入记录、用户、线程、运行元数据与摘要。只接管原上游 ID。无等价查询能力时 verifying，禁止按“最近一次运行”猜测 |
 | attached 后流断开或节点切换 | 从已持久游标重连。没有可靠重放时读取同一运行最终状态和完整内容，核对后补投影。缺失产物、工具结果或最终正文时保留待核实，不能拼出假成功 |
 | 已写终态后旧工作器返回 | 按运行状态、租约代次、事件游标拒绝重复投影。晚到的上游 ID 仍需交给原取消任务或异常对账 |
@@ -180,42 +183,68 @@ Steer 仅接受纯文本，不能夹带附件、资源引用、技能切换、�
 
 Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按主体隔离，流桥涉及进程内状态。固定键使用部署域、主体、会话、本地运行 ID 的规范化摘要，长度按实测限制，持久保存并随每次同一请求发送。请求跟踪头继续独立使用。验证 store_only、桥丢失、重启、键过期和流缺口，不能把任何 409 解释为可重新创建。若上游在缺口状态会重新准入，须先补持久查询与禁止重复创建的约束，或仅提供只读核查和人工结算。
 
-租约首版建议 60 秒，20 秒续租，使用数据库时间。每次领取递增 generation，更新同时校验 owner、generation、有效期、预期状态和版本。旧节点丢租立即停止写入。数据库代次无法阻止已在途的网络请求，必须同时使用上游防重，并核实在途请求和取消结果后才能解锁。瞬时故障按 1、2、4、8、16、30 秒上限加抖动重查，连续 10 次失败告警并转低频核查。超过准入键保护期只读核查，不重新 POST。不得因重试次数耗尽清除 unknown。
+
+### 3.4 纠偏与阶段 1 的公共互斥
+
+阶段 2 在会话锁内按会话、线程代次和原运行读取未决投递。将检查接入 FollowUpService 的 hardBlock/checkHard、guard、tick 及可能绕过 guard 的直接启动、交互应答、计划继续、GIS 恢复和历史变更入口。FollowUpGate 仍判断业务事实。不能仅靠调度摘要、批次 blockers 或前端按钮互斥。
+
+| 事实 | 已有和新增 Follow-up | 创建下一次运行及变更历史 |
+| --- | --- | --- |
+| R1 活动，目标明确，纠偏等待投递、等待应用或撤回中 | 保留原批次。符合阶段 1 条件可排队，不能取首 | 禁止另起运行、移动、归档、删除、复制及重新生成 |
+| 投递归属不明、证据冲突，或 R1 已结束但应用事实未明 | 保留已有项，拒绝新提交，显示核查原因 | 阻止普通提问、指定应答、独立问题、drain、计划继续与 GIS 恢复。原交互和业务事实仍可读取 |
+| 已确认未应用，或已应用且线程上下文一致，仅回答关联未明 | 解除本项投递阻塞，重新判断所有其他事实 | 回到阶段 1 的运行、交互、控制、GIS 及业务检查。分支仍按 4.3 限制 |
+
+所有行都允许原 2A 停止、取消核查和授权内的撤回。原运行停止不代表纠偏已撤回。onAbort 只影响对应批次的 Follow-up。清队、撤回最后一项、独立成功或人工放行都不能清除未决投递。GIS 的通知或抑制仍按原逻辑处理，禁止绕开保护创建恢复运行。
+
+T1 终态与领取按同一会话和运行锁排序。未发项在锁内条件结算，可能已发项仅登记核查。投递结算事务写回证据、投影版本、inbox_revision 和 wake_at，撤销不再匹配的队首授权，提交后唤醒原调度器。无队列也扫描未决投递。禁止依赖第二次 run.done。R1 自身失败仍按原规则 held。
+
 ## 4. Steering 的开放条件和一致性
 
 ### 4.1 授权边界
 
 阶段 0B 要在真实 internal 身份下证明创建原运行、写入输入、读取单项、撤回、确认检查点都可用。建议上游增加仅限交互运行输入的受限适配层，创建运行时显式启用同一输入存储和控制器。逐请求校验服务身份、实际用户、线程所有权、运行归属、允许的动作和原始工具范围。禁止访问其他线程、worker 任务分支、queue、retry 和通用代理管理能力。只改 Gateway 的依赖注入无法保证原 worker 已安装输入控制器。
 
-服务端按部署、用户、会话、运行分别判定。只开放给已证实支持输入的普通交互运行。未取得上游 ID 时可在本地运行 ID 已知且该类运行已获能力承诺的前提下暂存，取得上游 ID 后再次验证实际能力。内部恢复、重新生成、权限变化、待人工输入、取消中、正在收尾或绑定无法确认时拒绝。默认仅限不会新增计划或执行写操作的只读运行。普通运行若可在投递后绑定计划，仅凭投递前无计划不能开放。
+首版仅允许普通只读交互运行。创建时由服务端按实际可用工具、项目权限、技能、代理、运行来源和执行入口冻结 executionProfile、policyVersion 与权限上限。须证明不能新建或绑定计划、写入业务、委派、控制运行或启动子任务，且无活动子任务。原范围与当前授权取交集。重新生成、系统恢复、计划、交互应答、混合工具及 SQL 子代理运行均不开放。已排队的输入不能改变原运行能力。
+
+AiV2Controller 对普通问题按用户授权装配工具，仅重新生成路径专门筛选 read。DeerFlowSessionClient 在启用 SQL 分析时设置 subagent_enabled，[prepare.py](../deploy/deerflow/prepare.py) 还可扩大 SQL 子代理工具组。无计划、未调用写工具或尚未委派都不能证明只读。0B 必须检查实际工具注册、动态装配与执行拦截。若没有自然符合条件的运行，停止开放，另行评审用户显式选择的只读分析模式，禁止静默削减原运行能力。
+
+准入同时要求 R1 为会话当前 running，V35 派发为 attached，ai_run 和派发记录绑定同一非空 upstream_run_id，原 Worker 已安装受限控制器，检查点及输入存储可用，能力有效、输入窗口开放、无停止或待答交互。ready、sending、verifying 一律不暂存。V35 的 interaction_state 初始为 unknown，活动期须向原运行核实实时交互、审批及收尾事实，不能把默认值当作已确认，也不能要求先等终态写 clear。缺少实时证明则关闭该运行的入口。
 
 后续开放计划内纠偏前，必须在图内应用边界及工具执行处校验原计划和版本，绑定改变则拒绝旧输入或拦截受影响动作并重新确认。沿用 PlanService.cancelFromTool 对原依据消息的核验。纠偏不能改写 basis_message_id、转让计划、批准写入、放大工具范围或充当取消命令。无法提供这些保证时保持关闭。
 
 ### 4.2 投递、撤回与对账
 
-1. 会话锁内核对目标和额度。每个目标最多一个尚未确认应用或撤回的 Steer，包括 unknown。已确认 placed 后可受理下一条，以独立序号追踪。该限制不能保证每次模型推理只收到一条。DeerFlow 仍可能批量领取其他来源输入。
-2. 领取前重新检查运行、计划、版本和权限。目标已结束且确证从未发出时直接结算 run_ended。否则提交 forwarding 和租约后，用原线程、原上游运行、固定 request_id、mode=steer、用户来源和原文投递。不得跟随 activeRun 指针更换目标。校验返回的 id、message_id、来源、模式和原文摘要。
-3. 本地 queued 撤回用条件更新与领取竞争。forwarding 撤回先写 cancel_requested，停止新 POST，再核对原输入并请求上游取消。若 DELETE 先到且输入不存在，上游需按同一键记撤回屏障并拒绝迟到 POST，或等待投递已确定结束再核销。普通 404 不能确认撤回。撤回超时保留请求与查询入口。
-4. 运行进入终态立即停止新投递，继续对账已发出的单项。未知项阻止同线程继续生成和复制重发，不阻塞本地停止。用户切换会话、浏览器退出、功能开关关闭均不撤销对账责任。
+1. Java 在事务外读取原运行能力。会话锁内重新核对原目标、快照版本、权限、条数和字节数。原子写入收件箱 pending_delivery、独立投递行和会话版本。每个目标最多一条未决纠偏，包含撤回中与 unknown。已应用且投影完成后，即使尚无回答也可重新判断下一条。多条输入可能共享一次推理。
+2. 工作器独立短事务领取到期任务，递增 generation。按 3.2 锁序重新检查，投递行排在正式派发之后。条件更新为 forwarding 并在发包前持久化 ever_sent=true，提交后才允许网络调用。固定原线程代次、原上游运行、request_id=entry_id、mode=steer、source=user 和原文。不得跟随 activeRun。无法确定发包与否时按可能已发处理。
+3. 同键查询优先。只有明确未受理、旧请求不可能晚到且原运行仍有效时才允许同键原文重试。租约过期只转交核查权。每次写回检查 entry_id、lease_owner、generation、租约有效期、当前阶段和 receipt_revision。同版同事实幂等，旧版丢弃，同版矛盾或高版非法倒退隔离核查。旧工作器只唤醒当前核查者，不直接写事实。上游独立校验授权代次，Java 租约不能阻止已经出网的请求。
+4. 本地撤回与领取竞争同一条件更新。尚未发出则 unanswered/aborted，可能已发则冻结新 POST，写 cancel_requested，按 4.6.4 查原项再撤回。终态、关闭开关或失权后停止新投递，已发项继续按独立核查权限对账。运行停止与纠偏撤回分别结算。
 
 | 上游证据 | 本地处理 |
 | --- | --- |
-| pending 或 POST 成功 | 展示“等待应用”，保留 forwarding 或 cancel_requested |
+| 单项证据为 pending | 展示“等待应用”，保留 forwarding 或 cancel_requested。POST 的 HTTP 状态本身不证明进度 |
 | applying 或 DELETE 报已领取 | 展示“正在应用，无法保证撤回”，等待检查点。不能标记撤回成功 |
 | applied 且检查点证据匹配 | 原子投影一次并置 placed。若已请求撤回，明确提示“已应用，未能撤回” |
 | 确认 cancelled 且无迟到应用可能 | unanswered / aborted。已开始的独立业务仍由 2A 管理 |
 | 原运行关闭、写入已封闭、检查点和终态回执证明未注入 | unanswered / run_ended，允许用户另行选择去向 |
 | 409、503、超时、空列表、推算状态、主体不匹配或证据冲突 | 区分明确拒绝和结果不明。确定未受理才可结算或在原目标有效时重试。其他情况置 unknown 并查单项。鉴权失败熔断新增投递 |
-| 已应用但后续没有可归属的最终答复 | 保留已应用事实，终态 unanswered / no_answer 或对应失败、取消原因。不得提示“未执行，可安全重发” |
+| 已应用且确证无后续答复，或运行失败、停止 | 保留已应用事实，按 4.3 结算。回答归属不明不能推为 no_answer |
 
 **单项证据契约属于上游新增要求**。按主体、thread_id、upstream_run_id、input_id 精确查询，返回持久状态、状态版本、source、mode、message_id、内容摘要、输入窗口状态、撤回屏障是否生效、检查点标识及应用顺序。由上游在确认时持久记录对应检查点中的 applied_run_inputs.run_id、ids 与 HumanMessage 的 message_id、run_input_id 的关联，不能只读后来被覆盖的最新检查点。证据留存期覆盖最长恢复期。现有 SSE、线程列表、相同文本和运行成功均不能单独代替单项证据。无法实现时不开放 Steering。
 
 ### 4.3 消息投影与分支
 
-- 原提问 M1 始终为本轮依据。按稳定的上游消息标识、事件游标和应用边界归属输出。实时分段要求上游提供可与输出比较的顺序水位。典型顺序为 M1、助手前段 A1、纠偏 M2、助手最终段 A2。确认边界时同事务封存非空 A1、插入一次 M2、推进段号和本地事件序号。未确认边界的输出暂存，不能把接收回执的时间当作分界。
-- 无可靠顺序时整轮使用保守展示，在原运行旁显示独立的纠偏记录和应用状态。不得把 A1 再拼进 A2，不能根据文本相似度把回答归给 M2。运行已终结后才核实的输入仅补关联记录和会话版本，不在 run.done 后追加事件或把 M2 插到下一轮。只有能证明回答在应用之后生成才关联为 done。
-- 最终消息只绑定一次产物、SQL 快照和 GIS 交付。保留完整运行用量，不能按段重复累计。中途失败或停止保留已确认的历史，标注未完成。getMessages 的 partialBody 仅重建当前未封存段，段号和 lastSeq 取自同一读快照。
-- 新分支从明确的最终回答定位对应运行、依据和截止序号，连同已确认的可见纠偏历史一起复制。复制新消息 ID，重映射历史关联，清除执行引用。仅保留历史展示权限，不能继承队列、控制令牌、任务、业务写权限或原线程的在途上下文。重新生成仍沿用只读限制，对无法准确重建多段输入的轮次禁用。旧记录只在依据、顺序和终态唯一吻合时使用原相邻规则，歧义时禁用并提示。
+首版采用原运行下的独立关联记录。原提问 M1 保持 basis_message_id，原助手消息、partialBody、lastSeq 和 SQL、GIS、产物、用量保持整轮语义。按 entry_id 唯一写入关联，按 application_seq 展示已确认顺序，不把纠偏插入 ai_message 或重拼 A1、A2。终态迟到证据只更新关联和会话快照版本，不在 run.done 后追加事件。切换会话、刷新、分页和断流均从授权快照恢复。
+
+| 应用与回答证据 | 本地处理 | 用户提示 |
+| --- | --- | --- |
+| 已有匹配检查点，运行尚未形成最终回答 | placed，application=applied，answer_status=pending | 已应用 |
+| 已确认最终主模型调用使用该输入且回答唯一对应本地成功运行的有效最终消息 | done，answer_status=confirmed，记录 answer_message_id | 已应用，本轮已有后续回答 |
+| 运行失败或取消，或已证明没有后续有效回答 | unanswered，保留应用证据及 run_failed、run_cancelled 或 no_answer | 已应用，注明失败、停止或未产生后续回答 |
+| 线程上下文一致，只有回答关联证据不足 | placed，answer_status=unknown，不填回答 ID，独立核查，不占未决投递名额 | 已应用，回答关联待核实 |
+
+回答证据须将原运行、主模型调用、该次调用实际读取的输入集合或检查点、最终助手消息 ID 和本地最终消息唯一对应。允许多条纠偏关联同一回答，不能复制消息或重复计费。仅有非空 assistantBuf、工具之后的文本、运行成功、时间戳或排序后的输入 ID 均不足以证明。先验证原生检查点及 journal 能否提供证据，不能证明则仅展示已知事实。缺失回答证据不等于缺失应用证据。过期仍不明时保留标记并按留存策略清理，禁止自动重发。
+
+**分支和导出**　ConversationService.branch 依赖相邻序号，DeerFlowSessionClient.branchThread 收集运行的 AI 响应 ID。上游 app/gateway/routers/threads.py 会查找目标前的可见 HumanMessage，默认分支排除列表未显式排除 applied_run_inputs。重新规划还可能产生修正响应。对未核实或无法唯一定位最终消息、检查点及历史范围的轮次，前后端均禁用分支和重新生成。若复制范围包含早先的纠偏，也必须检查全段历史。只有能重映射展示 ID、清除原运行输入状态和执行引用、验证无队列、授权、子任务及原线程在途上下文时，才允许分支。导出仅包含有权查看的已确认历史，标明应用和回答归属。普通历史保持原行为。
 
 ### 4.4 DeerFlow 侧改造边界
 
@@ -223,7 +252,7 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 | 范围 | 采用方式 | 不满足时的处理 |
 | --- | --- | --- |
-| Follow-up | Java 独占队列、whenBusy、whenIdle、前序核查、调度与 2A 控制。只把已准入的一轮发送给原 runs/stream | 阶段 0A 证明缺口后才补 4.5 的只读恢复能力。不得再发 mode=queue |
+| Follow-up | Java 独占队列、策略、前序核查、调度与 2A 控制。只把已准入的一轮发送给原 runs/stream | 沿用 4.5 已验证的只读恢复路径，不发送 mode=queue |
 | Gateway 接入 | 项目侧适配包注册独立内部路由，复用原认证中间件、线程归属校验、RunManager 和 RunInputs | 若现有装配点不足，仅增加显式注册入口。保持浏览器原路由、通用 bind 和权限白名单不变 |
 | Worker 注入 | 复用原 RunInputControl、图中间件、输入存储和检查点。在运行上下文单独传递只读纠偏授权 | 无法安全传递或无法限制控制动作时禁用该运行的纠偏 |
 | 单项证据 | 优先扩展原 run_inputs 项的可选字段，复用原子更新与运行所有者校验 | 只有存储不能保留扩展字段或证据寿命不足时才增加独立证据表及迁移 |
@@ -233,12 +262,9 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 项目逻辑保留在项目仓库。上游确需修改的部分拆成可独立评审的通用小改动，优先向上游提交。发布时固定基线与镜像摘要，用构建期可复现补丁或已合入版本，校验上下文及契约后构建。禁止启动时替换私有方法、复制整个 Worker、修改已安装包或直接从 Java 读写 DeerFlow 数据库。无需改模型提供方、Agent Loop、MCP 协议、原生 queue 和 Pi 源码。
 
-### 4.5 阶段 0A 和阶段 1 的正式运行恢复
+### 4.5 阶段 0A 和阶段 1 已验证的恢复边界
 
-1. Java 的 DeerFlowSessionClient 继续调用 `POST /api/threads/{thread_id}/runs/stream`，首次发送及恢复沿用同一准入键与快照。验证运行创建、按已知 ID 查询、join、取消、等待人工输入和终态读取。以真实部署的 RunStore 与 StreamBridge 为准，单进程测试不能证明跨节点可恢复。
-2. 核对 Gateway 的 `routers/thread_runs.py` 和 Harness 的 `runtime/runs/manager.py`。区分进程内复用、持久化冲突复用和首次创建。核验同键异参行为，Java 自行冻结请求摘要，不能假定上游所有复用路径都比对全文。已知 ID 优先查原运行。缺流时按 3.3 处理，定位到运行不等于找回完整输出。
-3. **可选只读补口**。仅当 ID 丢失后无法可靠定位且现有同键恢复不足时，在适配包增加 `GET /api/internal/threads/{thread_id}/run-admission`，通过 Idempotency-Key 头传原键。沿用原内部主体的键作用域，查同一持久准入记录并校验主体、线程、请求关联和摘要。返回 run_id、thread_id、status、可验证的 request_digest、stream_available 及证据有效性。没有可靠摘要时明确返回未知，禁止回显调用方提供的摘要作为证据。存储缺查询能力才补只读方法，禁止建立异步双写的第二份准入索引。
-4. 查不到、已过期、存储不可用及归属不匹配均不能授权重建。保留 verifying，直到获得确定事实。若需要自动重发且原子防重不成立，单独评审存储唯一约束和有效期。恢复成功后核销原派发任务，不能创建 R3。阶段 1 的交付记录须注明实际使用的恢复路径及仍需人工核查的窗口。
+原版 Gateway 下，Java 使用固定准入键、Content-Location 和原线程运行元数据核对本地运行 ID、主体、线程、键和摘要。跨节点、重启或流桥丢失后，只有唯一匹配才绑定，缺流时只读原运行消息。0A 的键丢失反例产生过第二条运行，因此 sending 之后不重发创建请求。终态交互还要检查 human_input_request，不能仅看 success、idle 或空 interrupts。迟到停止按原上游终态核销，不能把自然完成误作已取消。阶段 2 不改变这些路径，也不把正式运行的只读核查能力当成恢复图执行的证明。
 
 ### 4.6 阶段 2 的内部授权与运行时接入
 
@@ -248,7 +274,8 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 2. 在 Gateway 的 `deps.py`、`services.py` 与 Harness 的运行上下文定义中选取最窄的传递点，增加缺省为空的输入授权。跨进程时由执行方根据可信引用复核主体、运行及有效期。原通用 `execution_context.agent_runs` 保持原值，不能为内部运行伪造 session。否则还可能触发 services.py 中的 dispatch_queued_inputs。保留 `extension_agent_runs.py:bind` 的原有限制。
 3. 在 `runtime/runs/worker.py` 创建 RunInputControl 的位置增加仅限受权主运行的分支。仍要求交互运行、持久输入存储、可确认的检查点和有效的 Worker 所有权。控制器安装后由所有者写入运行能力，转移所有权后重新核验。授权失效即停止新领取，已领取项继续核对。缺少任何条件均不能仅凭 Gateway 的 POST 成功宣称已启用。
 4. `agents/middlewares/run_input_middleware.py` 的 manage_current_work 包含 stop、replace 和对子任务的 continue。受限运行不向模型暴露该工具，同时在实际调用入口拒绝控制动作。控制器只能获得明确拒绝 cancel 和 authorize_control 的受限实现，不能借此清空目标、停止子任务或重置沙箱。首版排除可委派、可写入、可绑定计划及带活动子任务的运行。原生 session 行为不变。
-5. 只读约束由实际工具授权和执行入口落实。Java 仍负责计划版本、业务权限及 2A 操作。输入权限不自动传给子代理或后续运行。服务令牌轮换时重新认证，历史核查按当前权限单独授权，撤销提交权不能让应用中的项失去核查路径。
+5. 工具发现、模型请求过滤、工具实际调用和恢复旧检查点中的工具调用都要验证权限。检查 lead_agent/agent.py 是否已按控制器自动加载中间件，优先复用。禁止通过动态技能、task、扩展或子代理继承控制能力。Java 保留计划版本、业务权限及 2A 操作。历史核查按当前权限独立授权，不持久化服务令牌。
+6. 原生 run_input_middleware.py 的 _replan_pending_steer 可在推理后撤销尚未执行的工具调用，写修正响应并重新规划。runtime/journal.py 的 record_steered_response 会追加 adjusted_by_input 记录。仅计划的调用不能显示为已执行，已取消的规划不能永远显示为执行中。普通工具已经开始后不承诺中断，已提交业务继续按原账本核查。用户提示为“纠偏将在本轮可用的执行节点生效，已经开始的操作可能继续执行”。
 
 #### 4.6.2 内部接口契约
 
@@ -256,13 +283,14 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 | 动作 | 输入与实现 | 成功与拒绝 |
 | --- | --- | --- |
-| GET B/input-capabilities | 读原运行所有者确认的能力及有效期，可并入已授权运行详情 | 返回协议版本、steer、receipt、cancel、ordered_output、额度、暂不可用原因。未就绪或过期禁止投递 |
-| POST B/inputs | 只接收 request_id、mode=steer、text。服务端指定 source=user。复用 RunInputs.submit 的同键校验、额度和关闭检查 | 新项 202，已存在同参 200，均返回当前证据。拒绝附件、额外上下文、queue、retry 与伪造来源。不同内容或运行收尾 409 |
+| GET B/input-capabilities | 原 Worker 安装确认后提供运行级快照 | 返回协议版本、steer、receipt、cancel、ordered_output、额度、实时交互、窗口、thread_incarnation、worker_generation、policy_version、capability_version、expires_at 和拒绝原因 |
+| POST B/inputs | 正文只接收 request_id、mode=steer、text。服务端固定 source=user，独立受限请求头携带不可伪造的授权引用，绑定主体、原目标、输入键、摘要、代次和失效时间 | 同一授权范围内先核实已有同键项，同参 200 返回当前事实。新项在存储原子更新内复核代次、授权、窗口、取消、交互和额度，成功 202。不同内容、失效能力或收尾拒绝，禁止额外上下文、queue、retry |
 | GET B/inputs/{input_id} | 按主体和运行读原 RunInputs.read 的持久项并精确匹配 ID。不得从线程列表筛选 | 200 返回当前单项证据。404 只表示未找到或不可见，不能作为未应用证明 |
 | DELETE B/inputs/{input_id} | 与领取使用同一输入存储的原子修改。只能撤回本授权下的用户纠偏 | 已确认取消返回 200，重复撤回返回同一事实。已领取或已应用返回 409 并提示查单项。缺记录默认不确认取消 |
 
 新路由应显式校验运行类型、请求格式和权限，不能直接绕开原生检查调用存储。受限运行同时检查原生 POST、DELETE、retry 等其他入口不会绕开限制。未认证 401，禁止动作 403，跨主体对象 404，参数非法 400 或 422，容量冲突与状态冲突用稳定原因码区分，暂不可用 503。Java 按 4.2 映射，不能把上游 409 一律当作未投递。记录关联 ID 与错误码，禁止记录凭据、原文和完整检查点。
 
+查询能力只用于预检。签发授权的服务端对提交、领取及应用分别复核。所有权、授权、工具范围或策略变化令旧能力失效，旧请求不能由新 Worker 自动续权。授权变化与存储无法原子比较时须以条件版本或可验证的执行栅栏保护，不能保证则关闭。核查已受理项不要求原提交令牌仍有效。
 单项查询示例（字段值仅示意，应用顺序在本运行内有效）。
 
 ```json
@@ -279,6 +307,16 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
   "checkpoint_id": "checkpoint-07",
   "application_seq": 1,
   "applied_at": "2026-12-28T10:00:00Z",
+  "ever_claimed": true,
+  "claim_generation": 3,
+  "verification_required": false,
+  "thread_incarnation": "inc-01",
+  "answer_evidence": {
+    "status": "unknown",
+    "model_invocation_id": null,
+    "assistant_message_id": null,
+    "input_checkpoint_id": null
+  },
   "closed": false,
   "cancel_fenced": false,
   "terminal_reason": null,
@@ -291,14 +329,18 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 - 以运行内 input_id=request_id 为唯一输入身份。Java 用上游正式 ID 关联本地运行。内容摘要使用双方约定的实际提交文本 UTF-8 字节序列，不对原文再次去空格或换行。revision 随单项状态或证据变化单调递增。closed 单独反映当时的运行输入窗口，原生 reopen 可能重新打开窗口，不能单凭 closed 判定永远未应用。
 - 优先在 `runtime/runs/inputs.py` 的现有项附加可选字段，借助 mutate_run_inputs 原子比较和更新，确认存储序列化、清理和跨节点都保留这些字段。领取和确认仍使用 owner_worker_id 校验。旧记录缺失字段按未知处理，不能补造证据。若必须独立建表，按主体、线程代次、运行及输入唯一，同库同事务保存状态和回执，提供前向迁移与过期清理。
 - 在 `runtime/runs/input_control.py` 的 deliver 阶段记录实际 HumanMessage 关联及批内顺序，confirm_checkpoint 核对检查点的运行 ID 和输入 ID 集合，再将检查点标识与应用信息传给 acknowledge，一次写入 applied 和证据。可从已持久的注入映射验证已被摘要移除的消息。不能将排序过的 ID 集合当作应用顺序，也不能用应用顺序切割输出。
-- 图检查点提交和输入确认可能分属两次写入。若中间宕机，由具备恢复所有权的处理器核实原运行的历史检查点与注入映射，幂等补确认，不重新注入。恢复前阻止同项再次 deliver。若原生 pause 将 applying 改成 not_applied，或终态清理早于核销，须保留曾领取和待核对标记，禁止据此确认撤回、自动重投或覆盖已应用事实。缺证据按 unknown 处理。
+- 持久化 ever_claimed、claim_generation、claimed_at、verification_required 及实际注入映射。原生 pending() 会返回 applying，claim_steer 也可能返回旧 applying，self.delivered 仅在内存中。接管时先冻结新增和领取，隔离旧所有者，按原线程代次、原运行、检查点命名空间、输入与消息 ID 查历史，不能先进入原生 deliver。已注入则幂等补证，已领取而未确认的项不得仅因换节点重新投递。相同消息 ID 不能证明模型或工具只执行一次。
+- 区分只恢复证据与继续原图执行。首版默认只补证，不复活失败或停止的运行。即使确证未注入，也只有在另行验证原图可安全恢复、原授权有效且无旧执行者后才允许继续原图。否则等待最终封闭后按未应用结算。历史不足则 unknown，核查人员按原键查证，禁止清库、改投或手工猜测成功。
+- 原生 pause 可能把 applying 改成 not_applied，reopen 能重新开放。原生 cancel 接受 not_applied，受限接口必须在同一原子修改内验证曾领取标记及证据。不得以一次读后再调用无条件的原生取消代替。SQL RunStore 的 mutate_run_inputs 已支持行锁、主体及可选 Worker 租约校验，优先复用 run_inputs_json。输入变化不推进运行列表游标，须独立扫描核查。
 - 证据保留覆盖原请求重试、最长对账和检查点清理周期。运行清理前先核销未决项或转存最小必要证据。若部署不能满足留存期，先关闭新增纠偏。只保存校验所需摘要、标识、时间和状态，遵守删除及权限失效策略。
 
 #### 4.6.4 撤回与分段的最小实现
 
-首版采用串行撤回。Java 以输入键冻结后续 POST，等待已发请求取得确定受理结果或查询到原项，再对 pending 执行 DELETE。若已明确拒收且不存在在途副本，可本地结算。无法排除迟到 POST 就保持 cancel_requested，不能以本地租约过期、超时或一次 404 认定撤回成功。同键已取消记录须在重试窗口内持续拒绝再次注入。不能保证这些条件时先实现下述屏障或关闭该能力。
+首版采用串行撤回。Java 冻结所有新 POST 和重试，核实在途副本。仅 pending 且原子证明从未领取时可以撤回，已确认 cancelled 幂等返回原事实。applying、applied 返回冲突。曾领取或领取史不明的 not_applied 先核实检查点，禁止直接取消。撤回时若应用先成功，显示“已应用，未能撤回”。
 
-可选屏障在同一运行的原子输入状态内登记按主体、运行和 input_id 限定的取消标记。提交先查标记，撤回先查是否已领取。只能为可验证的原提交意图登记，限制数量与有效期，禁止任意占用输入 ID。标记覆盖全部允许的迟到请求，超过保护期的请求由授权有效期拒绝。已 applying 或 applied 时不得创建虚假取消记录。
+每次投递授予可验证的最晚受理时间，存储提交点拒绝过期请求，撤回后停止签发。丢响应且查无原项时，必须证明所有可能副本均已失效或被永久封闭，已进入的写事务均已完成，再由权威存储确认无应用、无在途领取才可核销。普通 404、closed、超时、租约过期、固定等待均不充分。超出核查时限告警并保留 cancel_requested。0B 无法证明迟到请求必被拒绝时，屏障和 T66 升为基础门槛，仍无法保证则不发布。
+
+撤回屏障在同一运行的原子输入状态内登记按主体、运行和 input_id 限定的取消标记。提交先查标记，撤回先查是否已领取。只能为可验证的原提交意图登记，限制数量与有效期，禁止任意占用输入 ID。标记覆盖全部允许的迟到请求，超过保护期的请求由授权有效期拒绝。已 applying 或 applied 时不得创建虚假取消记录。
 
 首版输出采用 4.3 的关联记录。可选有序展示需同一持久事件流为输出和应用边界分配可比较、可重放的游标，单项证据返回 output_boundary。事件只触发查询。缺口、重排或跨节点重连无法验证时，整轮采用关联展示，不重写已展示历史。
 
@@ -306,19 +348,22 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 ### 5.1 逻辑表与约束
 
-下表为拟议 PostgreSQL 结构。主键和本地运行、会话、消息和条目 ID 沿用 UUID，owner_id 用 bigint，上游标识用 text，计数与版本用 bigint，时间用 timestamptz，结构化载荷用 jsonb。所有状态设 CHECK，时间由数据库生成。前端只接收授权后的 DTO。
+以 [V34](../backend-core/src/main/resources/db/migration/V34__ai_follow_up.sql) 和 [V35](../backend-core/src/main/resources/db/migration/V35__ai_run_dispatch.sql) 为准。下表为增量设计，新增列和表需在阶段 2 迁移中实现。保留 UUID 本地 ID、bigint 主体和版本、text 上游 ID、jsonb 载荷与 timestamptz 数据库时间。
 
-| 表或扩展 | 必要字段 | 约束和访问路径 |
+| 对象 | 实际基线 | 阶段 2 增量与不变量 |
 | --- | --- | --- |
-| ai_conversation_inbox | id、conversation_id、owner_id、seq、client_message_id、original_digest、digest_version、current_digest、payload、admission、mode、on_abort、target_run_id、expected_plan_id/revision、wait_for_run_id、dispatched_run_id、source_entry_id、batch_id、status、resolution、reason、revision、user_message_id、answer_message_id、created_at、updated_at、settled_at | 会话内 client_message_id 和 seq 分别唯一。按会话、mode、seq 建 queued 部分索引。按目标和派发运行分别反查。未决纠偏按目标部分唯一。终态要求结算时间，done 必须有回答 |
-| ai_inbox_schedule | conversation_id 主键、latest_run_id、next_seq、inbox_revision、head_id、reserved_head_id、drain_command_id、grant_expires_at、state、wake_at、generation、lease_owner、lease_until | 会话锁内分配序号，禁止 MAX+1。所有正式入口创建运行时同事务推进 latest_run_id，终态不清空。迁移前无法可靠定位的旧轮次不开放跨终态衔接。按到期时间扫描，队首必须属于该会话。占位无活动运行时也有效 |
-| ai_inbox_dependency | conversation_id、队列批次、source_run_id、对象类型和 ID、observed_revision、状态、原因、确认范围、核销时间 | 增加 scope 区分线程与批次，线程阻塞不随清空删除。按来源和对象反查受影响会话。按批次和对象去重，记录条目所属批次及依赖范围，禁止清除其他批次 |
-| ai_run_dispatch | run_id 主键、conversation_id、origin、admission_key、request_digest、snapshot、state、upstream_run_id、upstream_cursor、attempt、next_at、lease_owner、lease_until、generation、last_error、updated_at | 准入键唯一。到期和过租扫描索引。上游绑定与 ai_run 同事务写入，已有不同 ID 禁止覆盖 |
-| ai_steer_delivery | entry_id 主键、thread_id、upstream_run_id、input_id、message_id、receipt_version、checkpoint_ref、boundary、applied_at、cancel_requested_at、resolution 证据、重试和租约字段 | 同一上游运行和输入唯一，按未决状态和 next_at 扫描。终态保留已应用证据 |
-| ai_inbox_command | owner_id、request_id、conversation_id、action、digest、expected_revision、result_ref、授权的队首版本与阻塞集合、created_at | 主体与命令 ID 唯一。与状态变更同事务写入。不得复用 2A 控制台账 |
-| ai_run、ai_message、ai_event | 运行增加最终消息引用和投影版本。消息增加 run_id、entry_id、kind、segment_index。事件补上游去重键及段号 | 每轮每段每类消息唯一，用户输入按 entry_id 唯一。事件保留原本地 seq，另按运行和可靠上游事件键防重。分支副本无原执行外键 |
+| ai_conversation_inbox | direct、follow_up 共用会话内唯一 client_message_id、seq。dispatched_run_id 唯一 | 扩展 CHECK 接受 mode=steer、admission=steering、pending_delivery、forwarding、cancel_requested，增加 resolution、digest_version。queued 仅限 follow_up，三个新阶段仅限 steer。保留已有 done 必须有回答、unanswered 必须有原因等约束 |
+| Steering 行 | V34 的 on_abort、scopes、model_id、thread_id 非空 | target_run_id 必填，batch_id、wait_for_run_id、dispatched_run_id、user_message_id 均为空。on_abort 在库内固定 keep 占位，禁止客户端传入或执行该策略。模型和范围从原运行派生，不为纠偏另行签发工具令牌。原始摘要不可变 |
+| ai_inbox_schedule | latest_run_id、next_seq、inbox_revision、state、blockers、grant_entry、grant_revision、grant_until、grant_blockers、wake_at、move_until | 沿用会话锁分配 seq，允许队列序号有间隔。取首只看 follow_up。纠偏不创建批次、不推进 latest_run_id、不修改 wait_for_run_id。业务依赖仍由原账本和 FollowUpGate 重查，不另建依赖表 |
+| ai_inbox_command | 主体和 request_id 唯一，保存 action、digest、result | 增加受限撤回动作。命令和状态同事务，重放附当前进度，不复用 2A 控制台账 |
+| ai_run_dispatch | 正式运行独占任务，保存 generation、interaction_state、快照和上游绑定 | 仅为新正式运行增加可选的受限类型、权限上限和策略版本，纳入新请求摘要。旧快照缺失时禁用纠偏，保留旧版反序列化和摘要。不得因纠偏创建任务、修改原键或重发正式请求 |
+| ai_steer_delivery（新增） | 每条纠偏独立投递与证据 | entry_id 主键，conversation_id、owner_id、target_run_id、thread_id、thread_incarnation、upstream_run_id、input_id、message_id、content_digest、policy_version、worker_generation、capability_version、授权截止时间。input_id 固定为 entry_id 的 UUID 文本 |
+| 投递与恢复字段 | 与正式派发分开 | phase、ever_sent、ever_claimed、generation、lease_owner、lease_until、attempt、next_at、cancel_requested_at、receipt_revision、verification_reason、application、checkpoint_ref、application_seq、applied_at、answer_status、answer_evidence、updated_at。按到期及过租索引扫描。phase 记录投递进度，inbox.status 记录用户状态，两者同事务更新 |
+| ai_run、ai_message、ai_event | V34 已增加 ai_run.answer_message_id | 首版以输入和投递行作关联投影，不新增消息段、事件段或分段表。V34 触发器仍仅按 dispatched_run_id 结算正式输入。多条纠偏可关联同一回答，不能写原运行的 dispatched_run_id |
 
-运行、输入、消息用会话复合外键或等效数据库约束防止跨会话串联。外键循环先插记录再回填，提交时检查。队列批次 ID 在首条入队时产生并存于条目，清空后新建。直接提问不占队列名额。首版建议每会话最多 20 条未领取 Follow-up，载荷总计 256 KiB，引用仅存标识和版本。原输入限制及上游额度同时生效，编辑也要重算。Steer 按上游累计额度单独预算，不能以撤回回收用量。
+新增约束按会话、主体、原运行验证关联，必要时用复合外键或约束触发器防止跨会话绑定。投递唯一键覆盖主体、线程代次、上游运行和输入。对 steer 的 target_run_id 建未决部分唯一索引，条件覆盖 pending_delivery、forwarding、cancel_requested 和 resolution=unknown。应用和投影确认后同时解除未决标志。仅 answer_status=unknown 不占该索引。终态写 settled_at。
+
+逐处检查 FollowUpService 的 managed、queue、summary、容量、批次、历史、编辑、clear、drain、poll、tick、过期清理及索引。所有 FIFO 和批次操作明确限定 mode='follow_up' AND status='queued'，管理和保护未决项另查投递表。原每会话 20 条、256 KiB 预算不含纠偏。纠偏按上游运行计算单条 16 KiB、累计 16 条和 64 KiB，包含其他来源及已撤回记录，使用实际 UTF-8 字节，原子预留并以上游最终校验为准。
 
 ### 5.2 身份、数据寿命与升级
 
@@ -326,7 +371,7 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 2. 入队、取首和实际发出前分别校验当前账号、归属、项目、资源、文件期限、模型与工具授权。以原权限上限和当前权限交集签发短期令牌，原需求不再满足则拒绝，禁止静默换模型、丢附件或切换页面。已可能发出时只对账，不能用撤权限推断未执行。后台不能继承调度线程的管理员身份。
 3. 归档、删除、移项目和清空历史前检查活动运行、待办及未决交付。待办需先明确按版本撤回，未决项须完成核查。继续执行既有 2A 限制。外部删除触发禁止新派发、未发项结算和在途核查。清理前保留必要的脱敏关联。默认导出和长期记忆不包含待办及未应用纠偏。
 4. 终态载荷按会话数据保留策略清理，防重摘要和关联在该会话可重试期间保留。已清理内容不再提供复制。日志只记脱敏对象 ID、版本、状态、耗时及原因码。权限变化后旧回执也要重新裁剪。
-5. 当前迁移到 V33。文档 31 的 2B 曾预留 V34，实施时在合并队列中分配实际下一版本，禁止重复占号或改写已执行迁移。阶段 1 先扩表和可空字段，阶段 2 再加纠偏表和投影约束。历史运行不反推待办，缺派发任务的旧运行不得由新扫描器重发。混合部署期间仅观察，所有写节点支持新互斥后才开启受理。
+5. 从 V35 向前迁移，合并时分配下一空闲版本（无冲突时 V36）。不改写已执行脚本。先验证 V34 约束名称、存量行和触发器，再扩列、调整约束并建索引，默认关闭写入。旧摘要、待办、授权、租约、终态及无派发任务的历史运行保持原义，不反推纠偏。过期清理独立检查投递与回答核查，不能只依赖 dispatched_run_id。回答长期未知也要按保留期清理原文，保留最小防重和核查标记。未决证据过期前告警、停止新增并转存必要证据。
 ## 6. 接口与界面契约
 
 ### 6.1 受理与查询
@@ -339,9 +384,9 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 | POST C/runs | 原字段与第 2 节策略 | 202。admission 为 started、queued 或 steering。原 started 返回 runId、eventsUrl、reused。新增 entryId、status、inboxRevision、revision。Follow-up 另返 targetRunId、可见的 dispatchedRunId、消费状态、reasonCode 和允许动作。尚未启动时不返回新运行地址 |
 | GET C/submissions?clientMessageId=… | 原键 | 返回原 admission、当前状态、可见的 dispatchedRunId、answerMessageId、resolution、reasonCode 和可执行动作。404 只表示本次读取未找到 |
 | GET C/inbox | 可选游标、页长和 If-None-Match | 同一快照的版本、待办总数、未决项、阻塞、队首、运行摘要和分页记录。ETag 绑定用户权限版本、会话和查询范围 |
-| PATCH C/inbox/{entryId} | requestId、expectedRevision、完整替换载荷，改模式另传目标及策略 | 200，返回当前记录和队列版本。改为纠偏需重新满足全部限制。改为排队按转换时队尾重新分配序号，原始受理事实不变 |
+| PATCH C/inbox/{entryId} | requestId、expectedRevision、同模式完整替换载荷 | 仅可编辑未领取的 Follow-up。拒绝修改模式、目标和纠偏正文。重新选择见 2.1 |
 | POST C/inbox/{entryId}/withdraw | requestId、expectedRevision | 本地完成 200，在途撤回 202。placed 后返回 409 ALREADY_PLACED，提供受保护停止或业务核查入口 |
-| POST C/inbox/clear | requestId、expectedInboxRevision、明确的 entryIds | 只清空本次确认的 queued 集合。任何一项已被领取或版本变化则整体 409。转发中项单独撤回 |
+| POST C/inbox/clear | requestId、expectedInboxRevision、明确的 entryIds | 只清空确认时的 queued Follow-up 集合。版本变化、混入其他模式或已领取则整体 409。纠偏单独撤回 |
 | POST C/inbox/drain | requestId、expectedInboxRevision、headId、expectedRevision、acknowledgedBlockerIds | 202，写一次性取首授权和占位。仅消费指定版本指定条目。变更、撤回、新阻塞或过期使授权失效并提示重新确认 |
 | GET C/inbox/commands/{requestId} | 当前用户和会话 | 返回命令受理结果、关联条目和最新进度。未查到时只按原键同参重试 |
 | GET C/messages | 原分页参数 | 增加 inboxRevision、未决摘要、可用动作与原因、段标识和活动运行能力。保留 activeRun.lastSeq、partialBody 及既有 2A 字段。无运行也要返回待办状态 |
@@ -359,7 +404,7 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 }
 ```
 
-**示例二，针对无绑定的本轮纠偏**。目标为本地 ID，上游标识由服务端映射。
+**示例二，针对无绑定的本轮纠偏**。以下六个字段为完整白名单，两个预期计划字段必须显式为 null。单独构造请求，不展开普通 sendV2Message 的 payload。不得透传模型、page、技能、附件、资源、记忆、onAbort、replyToRunId、appendToQueue、regenerate 或授权字段，额外字段即使为空也拒绝。继承原运行已获授权的上下文。
 
 ```json
 {
@@ -372,6 +417,8 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
   "expectedPlanRevision": null
 }
 ```
+
+阶段 1 的 inboxVersion=1、followUp 和 followUpIdleStart 保持原义。阶段 2 在 panel-capabilities 独立协商 steering 和 steeringVersion，GET C/inbox 在当前运行摘要中返回 targetRunId、eligible、reasonCode、expiresAt、剩余额度和动作。部署支持不等于原运行可用。失效时关闭该动作，服务端再校验。POST 返回 202、admission=steering、entryId、targetRunId、status、revision、inboxRevision、allowedActions，不返回新运行地址。GET C/submissions 与 inbox 附 application、answerStatus、resolution、可见回答 ID 和原因。待办集合和总数不含纠偏，纠偏按原运行独立返回。历史消息页按关联运行读取已授权记录，不向浏览器暴露上游控制引用或检查点。
 
 空闲有占位或 held（含独立问题运行期间）仍要追加到原队列时显式传 whenBusy=followUp、whenIdle=reject、appendToQueue=true 和 expectedInboxRevision，不传旧运行目标。该分支在普通忙闲判断之前判定，仍需检查硬性阻塞，队列消失或已换代返回 409。摘要纳入追加标志和预期队列版本。禁止仅凭目标缺失自动追加。
 
@@ -389,6 +436,7 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 | 返回或变化 | 前端动作 |
 | --- | --- |
+| steering | 原运行旁显示等待投递、等待应用、正在应用、撤回核查或 4.3 的结果。不启动新订阅、不新建正式气泡、不修改已有待办。已有待办时提示“纠偏仅影响本轮，已有待办保持不变”，提供查看入口 |
 | started | 显示“已开始下一轮”，以返回的新 runId 和 eventsUrl 接续。若已收到更新快照，先核对活动运行，不能回退到旧连接 |
 | queued | 展示队列位置、等待对象、核查或确认入口。允许按服务端动作编辑、撤回。不要为 R1 新建订阅或重复提交 |
 | 请求重放或状态查询 | admission 只说明首次受理方式。优先按最新 status、dispatchedRunId 和会话快照恢复。已经启动或结算的 queued 项不再显示为待领取 |
@@ -396,6 +444,8 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 | 缺少 followUpIdleStart | 不发送 followUp + start。若明确支持仅限运行期间受理的排队协议，仅提供标明“本轮结束后需重新发送”的严格排队，否则关闭该入口。能力缺失不能降级成普通发送 |
 
 服务端必须独立校验能力，未启用 followUpIdleStart 时对该组合返回 409 FOLLOW_UP_IDLE_START_DISABLED，禁用期间已受理请求仍按原键回放。网关和旧节点的兼容要求见下文。
+
+**交互优先级**　等待应答只走原 reply，审批只开放原入口，未知时禁发。空闲且无占位时默认普通提问，运行中默认 Follow-up。明确选择纠偏时冻结草稿所属 R1，停止、换轮、能力丢失或页面选择变化时保留草稿并提示重新选择，禁用隐式降级。新附件、引用、模型或技能变更须由用户明确取舍。模式菜单按实际原因解释启动中、收尾中、权限、计划、子任务或前一项核查中。独立协商重试能力，不能沿用 useInbox 按 followUp 可用性判断所有 whenBusy 的分支。
 
 1. Composer 保留停止按钮，增加“完成后继续”和可用时的“中途纠偏”。运行时 Enter 使用当前显式模式，初始为“完成后继续”。Shift+Enter 换行，Ctrl/Cmd+Enter 选择“完成后继续”，Alt+Enter 严格纠偏。Alt+↑ 只打开最新可编辑项，存在草稿时先确认。输入法组合、长按重复、弹层选择及不支持的修饰键不得触发错误发送。所有动作有可聚焦按钮、文字状态和读屏提示。
 2. aiV2Store 按账号、会话、草稿代次和提交键隔离请求。只在确认受理且草稿未改变时清理对应文本和引用。切换会话、退出登录或晚到响应不能覆盖其他草稿。失联显示“核实中”，不把本地离线草稿标为服务端排队。新协议受理前不新增正式气泡，按服务端消息 ID 合并正式记录。
@@ -416,19 +466,24 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 - [x] 交付准入防重有效期、恢复路径、只读核查流程和缺失能力列表。不能阻止重复运行或无法隔离未知状态时禁止开启自动派发。仅能安全核查的故障窗口必须向运维明确标注。
 - [x] 先用不含新增补丁的基线跑 T15、T29、T30、T54、T55。记录按键恢复可否复用、是否需要只读接口、缺流时能否取得完整结果及人工核查路径。若新增接口，用相同故障脚本复测两版并附上差异。
 
-### 7.2 阶段 0B · 纠偏能力验证，可与 0A 并行
+### 7.2 阶段 0B · 纠偏可行性验证
 
-- [ ] 先复现实有 internal 身份的真实结果，分别核查 Gateway 授权、原 worker 控制器、持久输入存储和检查点。保留缺失能力时的负例。
-- [ ] 在受限适配环境证明同一运行的 pending、applying、applied、撤回及未应用终态，核实单项证据，验证串行撤回能否覆盖迟到 POST，必要时验证屏障。覆盖进程重启与列表截断。
-- [ ] 证明越权、跨线程、管理动作和非交互运行均被拒绝。分别记录只读、计划、写工具运行是否具备约束。
-- [ ] 输出允许的运行类型和展示方式。单项证据缺失则关闭 Steering，顺序水位缺失则仅允许关联记录。0B 失败不阻塞阶段 1。
-- [ ] 在隔离环境用最小原型跑 T09、T17、T31、T56、T57，输出授权传递路径、存储兼容性、撤回方案、保留期限及拟修改符号清单。记录原生路径负例和适配路径正例。原型只验证可行性，不能作为生产开关。
+在隔离环境按下表串行推进。基线保留原版镜像，原型只用于证明缺口，不能接管阶段 1 服务。先记录内存预算、容器上限和停止条件，复用数据库与网关，双节点仅在接管场景同时运行。记录峰值、OOM、连接池和积压，资源不足时停止扩容并标记阻塞。
+
+| 步骤 | 操作与产物 | 放行条件 |
+| --- | --- | --- |
+| 0B-1 原版基线 | 固定实际启动命令、镜像摘要、工具配置、线程代次、检查点和 run_inputs 存储。用两位用户、两条线程，对照 session 与 internal，分别启动普通、只读候选、计划、GIS 和 SQL 子代理运行，列出可用工具和拒绝原因 | T09、T31、T56 的原版负例和 B01–B02 有证据。无可强制执行的只读候选时停在此处，记录产品决策 |
+| 0B-2 最小原型 | 先在项目适配包注册路由和策略。逐项验证原运行授权、Worker 安装、中间件装配、状态原子更新、受限投递和撤回。每次只为已复现缺口增加一个通用扩展点，记录可移除条件 | T09、T31、T56、T57 和 B03–B05。必须观察到原运行 HumanMessage、检查点与单项回执三者对应，原生 session 仍正常 |
+| 0B-3 故障与恢复 | 对同一输入在受理、领取、图提交、确认、撤回各边界断网或停止进程。切换 Worker，截断列表，执行一次真实清理。分开记录原图能否继续与仅核查证据能否完成 | T17、B06–B10 及 T61–T64 的上游场景。串行撤回不成立则原型先过 T66。无充分回答证据可选关联待核实，缺应用证据不放行 |
+
+- [ ] 每个场景保存脱敏请求键、运行链、上下游状态时间线、版本、领取与注入次数、模型和工具调用、检查点标识及清理前后对照。原版失败、适配成功分列，不能用模拟接口代替真实 internal 正例。
+- [ ] 形成逐项决策表，列明运行白名单、拒绝原因、实际授权传递点、需要修改的上游符号、回退办法、证据保留期限、迟到请求最长有效期、是否必须启用屏障、回答证据与分支能力。任一安全门槛未证实则保持关闭，阶段 1 继续独立运行。
 
 ### 7.3 阶段 1 · 单条 Follow-up 端到端交付
 
 | 顺序 | 修改范围与实施工作 | 可验收产物 |
 | --- | --- | --- |
-| 1.0 | 按 0A 结果冻结 Java 到 Gateway 的契约，保持原版镜像或仅启用 4.5 所需的只读查询。关闭纠偏授权 | 原版与适配版的启动、幂等、状态和取消对照结果 |
+| 1.0 | 采用 4.5 原版镜像与只读核查路径。关闭纠偏授权 | 原版启动、幂等、状态和取消证据见阶段 0A |
 | 1.1 | 数据库扩展、提交台账、命令防重、会话调度和依赖记录。先接入旧请求查重，再迁移新路径 | 历史样本回放、唯一约束和并发迁移报告 |
 | 1.2 | 拆分 ConversationService 的事务启动与外部派发。DeerFlowSessionClient 实现固定准入键、查询、接管和取消衔接。覆盖全部正式入口 | 每个新运行恰有一个派发任务，工作器退出可恢复或明确进入核查 |
 | 1.3 | 接入 finish、ExecutionControlService、计划转换、OperationLedger、GIS、实时批次和超时处理。实现 T1、T2、依赖唤醒与对账 | 终态路径清单、锁顺序测试、无回答丢失及越序执行 |
@@ -441,15 +496,20 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 ### 7.4 阶段 2 · 严格 Steering
 
-本阶段分为基础交付和可选增强，沿用文档 31 的 2A 控制约束。0B 是可行性验证，以下步骤才是生产交付。
+以下步骤均未实施。0B 通过后按依赖顺序交付，任何单步合并都不自动启用服务。
 
-| 顺序 | 实施内容 | 合并和发布条件 |
+| 步骤 | 实施范围 | 合并与验收条件 |
 | --- | --- | --- |
-| 2.1 基础 | 项目适配包提供内部路由、授权和能力查询。增加 Java DTO、客户端和协议版本协商。先部署读取能力和兼容字段 | 默认关闭写入，原版启动可用。缺组件时只关闭新能力，认证失败不能放宽 |
-| 2.2 基础 | 接入受限运行授权与 Worker 分支，限制控制工具，核对图中间件确实加载。建立受限运行与原生会话的对照测试 | 原 Worker 确认已安装，跨主体、非交互、子代理、计划和写工具运行不可用 |
-| 2.3 基础 | 扩展原输入项、确认回执和恢复核查。Java 增加投递表、目标与版本校验、租约、串行撤回和迟到回执处理 | 完成 4.6 故障窗口测试，单项证据可恢复。串行撤回不满足安全条件时必须先补屏障 |
-| 2.4 基础 | 先灰度只读关联展示，接入 Composer、快照恢复、分支、导出和重新生成保护。重新核对普通运行与 2A 停止 | 8.3 基础用例、0B 全量复测、阶段 1 回归及 T43、T69 通过。可见用户按运行能力逐步放开 |
-| 2.5 可选 | 独立评估提前撤回屏障和可重放输出边界。每项独立协商、开关及回退 | 启用前分别通过 T66、T67 的正向测试，未启用时验收保守路径。禁止用事件接收时间推断顺序 |
+| 2.1 存储与兼容 | 先部署兼容读取、显式模式过滤和公共互斥，再执行 5.1 增量迁移。拆分正式输入和纠偏查询，升级清理、命令防重、版本及监控 | S01–S03、S07–S08、S28–S29。无新写入时双向兼容，不重算旧摘要、不重放历史 |
+| 2.2 受限运行 | 接入运行类型、受限授权、能力协商及原 Worker 控制器。禁用危险工具和控制动作，完成持久化注入映射、单项证据与恢复所有权 | 全量复跑 0B。T10、T59–T63、S11–S17、S19。每处上游改动有原生对照及禁用测试 |
+| 2.3 Java 投递和对账 | 统一入口分流，建立独立投递、核查和撤回服务。接入 3.4 全入口互斥、终态通知、租约、旧代次拒写和唤醒 | T02、T03、T08、T16、T27、T39、T40、T64，必要时 T66。S04–S06、S18、S20–S25。丢响应不重复执行 |
+| 2.4 交互与历史 | 独立请求构造器、运行能力、原键恢复、关联卡片、应答优先级、导出裁剪、分支与重新生成限制。先部署只读展示，再启用输入 | T22、T23、T41，S09–S10、S26–S27、S31–S32。无可靠水位验 T67 保守路径 |
+| 2.5 隔离发布回归 | 走真实网关及前端生产构建，串行执行单节点、双节点、升级、代理故障、降级、恢复和资源稳定性测试 | 8.1 全部、8.2 全部、T43、8.3 全部基础与条件用例、T65、T69、S01–S32 和文档 31 的 2A 回归全部通过。T44、T45 验关闭路径。更换基线时加 T68 |
+
+**最小改动顺序**　优先复用 Gateway 生命周期、RunManager、RunInputs、现有检查点和 SQL 原子更新。内部路由、策略、证据 DTO 与开关放在 omnifusion_ai。授权无法传递才改 deps/services 和执行上下文。确需补齐的通用行为集中于 worker.py 的受限控制器、inputs.py 的原子条件、input_control.py 的恢复与确认、run_input_middleware.py 的工具限制。先证明原装配或 JSON 存储不满足再动 agent.py 或存储层。首版不为排序、回答归属或分支强改 journal、线程路由或模型循环，证据不足时按 4.3 降级。
+
+- [ ] 使用阶段 1 同等代理矩阵覆盖发包前丢弃、受理后丢响应、延迟、重复、乱序、断流、409、503 和恢复时流缺口。逐场景比对正式运行数、输入行数、真实注入次数、工具副作用、关联投影及最终待办顺序。
+- [ ] 灰度前记录资源预算、观察时长和核查时限。先单账号再扩大范围。任何越权、重复注入、目标漂移、错误撤回、误消费、原回答丢失、不可追溯未知项或 OOM 均停止放量，修复后从失败步骤及相关回归重验。
 
 - [ ] 复用 DeerFlow 的 `tests/test_extension_agent_runs.py`、`test_run_inputs.py`、`test_run_input_graph.py` 和 `test_sse_observer_disconnect.py` 覆盖原生行为。项目补内部身份、适配路由、跨服务及浏览器用例。现有测试通过不能代替实际内部身份验证。
 - [ ] 输出原版与适配版镜像摘要、实际改动文件和原因、依赖版本、迁移及回退步骤。上游新增等价能力时优先移除对应补丁，逐项复跑兼容测试。
@@ -463,9 +523,13 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 ### 7.6 监控与回滚
 
+新增指标按部署和运行类型统计可纠偏比例及拒绝原因、待投递时长、检查点滞后、最老未决与撤回时长、迟到回执、重投尝试、重复应用、被重新规划的工具调用、回答待核实数和阻塞 Follow-up 时长。不得以用户 ID、输入原文或令牌作为指标标签。超时只告警，不改变应用事实。
+
 按阶段记录入队到领取耗时、等待原因分布、最老队首、租约接管、重复准入、未知结果时长、取消未决、终态后仍未结算的条目和跨节点投影冲突。出现同一派发键多个上游运行、跨用户关联、旧代次成功写入或绕过阻塞时立即停止新增与自动消费，保留只读核查、取消和既有运行恢复。告警按脱敏关联 ID 定位，不附用户内容。
 
 回滚先在网关隔离新协议，再停新增和新领取，保留已受理查询、撤回及在途对账。确认无活跃新任务和待恢复租约后才能回退不认识新表的程序。未结算记录仍存在时保留兼容工作器与互斥检查，不能把新任务交给旧 afterCommit。数据库只做向前兼容迁移，禁止删除台账来解除阻塞。
+
+**混合版本与降级**　原版 Java 不认识新模式和未决互斥。写入前必须升级或隔离所有能访问这些会话的 HTTP 节点、定时消费者、计划与 GIS 工作器，单靠入口灰度不足。旧节点仅在隔离副本做兼容验证。降级先关新增和领取，保留兼容核查、撤回及线程保护。未决清零后仍须证明旧版能安全处理存量新状态，否则保留兼容版本。不得清表或回滚 V34/V35。
 
 **DeerFlow 发布顺序**　先发布兼容读取与存储，再部署全部 Worker，最后开放受限 POST 和 Java 入口。新增受理、原单项查询与撤回、运行时注入、有序展示分别控制。混合版本期间仅实际能力已证实且不会被旧 Worker 接管的运行可以灰度，否则保持关闭。记录受限控制器安装失败、回执滞后、检查点缺口、撤回未决、重复应用和能力不匹配次数。
 
@@ -489,6 +553,21 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 | ☑ T55 · 0A | 模拟响应丢失且无运行 ID，验证选定恢复路径，换主体、线程和摘要，重复只读查询 | 只关联同一原运行。可选查询无创建副作用，不可确认时停在 verifying。无专用查询时附等效恢复或核查证据 |
 | □ T56 · 0B | 对照原生 session、原版 internal、受限 internal，分别测试真实启动入口、绕过适配入口和缺失 Worker 授权 | 仅符合策略且控制器已安装的运行报告能力。通用 bind 不放宽，原生会话行为不变 |
 | □ T57 · 0B | 使用实际输入存储写入可选字段，跨节点读取、重启并执行一次清理，核查旧记录 | 证据在保护期内完整，旧数据不冒充已确认。无法满足时给出迁移方案或保持关闭 |
+
+#### 8.1.1 阶段 0B 原型专项
+
+| 编号 | 操作 | 通过标准 |
+| --- | --- | --- |
+| □ B01 | 对照实际镜像、原版源码、ASGI 入口、原生 session 和 internal | 能定位授权拒绝与 Worker 未安装的实际位置。裸启动不误报能力 |
+| □ B02 | 枚举真实工具注册、动态技能、计划绑定、SQL 子代理和执行入口 | 至少有一类可强制执行的只读正例。混合、委派、系统和可写运行全部拒绝 |
+| □ B03 | 同用户双线程、双用户、同名重建线程、授权过期和伪造上下文 | 仅原主体、原代次、原运行可提交，不授通用 AgentRuns |
+| □ B04 | 真实提交并在模型前、推理后、工具执行中和收尾时观察 | 记录准确注入边界、重新规划和工具执行事实，不能伪造中断 |
+| □ B05 | 对照原生与受限运行的工具列表和实际调用，尝试 queue、retry、控制和委派 | 原生行为保留，受限调用无副作用，原 2A 控制可用 |
+| □ B06 | 检查点前后、确认前后终止进程，原节点和另一节点分别核查 | 区分恢复证据和恢复执行，确认最多一次，无重复注入或工具调用 |
+| □ B07 | 延迟 POST，撤回先到，响应丢失，授权过期前后重复投递 | 有明确最终封闭证据，不能证明则先通过 T66，超时不误报撤回 |
+| □ B08 | pause、reopen、摘要移除、列表截断、检查点滚动、重启及清理 | 曾领取标记与原映射可核实，证据不足保持未知 |
+| □ B09 | 比较原回答、纠偏后无新推理、多条纠偏共用推理和模型失败 | 能分别证明应用与回答。缺归属证据时按 4.3 展示，不把旧回答当新回答 |
+| □ B10 | 切换 Worker、过租、撤权、关闭新提交，再重放旧响应 | 旧所有者不能领取或覆盖证据。保留独立核查和撤回路径，未决项可追踪 |
 
 ### 8.2 阶段 1
 
@@ -532,13 +611,13 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 
 | 编号 | 操作 | 通过标准 |
 | --- | --- | --- |
-| □ T02 | 本地运行已创建但上游 ID 延迟，随后分别取得 ID、停止或启动失败 | 等待绑定期间不误投，结束前未发出的项可解释结算 |
+| □ T02 | 本地运行已创建但上游 ID 延迟，随后分别取得 ID、停止或启动失败 | attached 且运行能力确认前不受理、不暂存。保留草稿，不自动补发 |
 | □ T03 | 在收尾、空闲和目标刚结束时提交严格纠偏，包括非法 start 组合 | 收尾和已结束分别返回 409 RUN_CLOSING、CONVERSATION_IDLE，非法组合 400。保留草稿，已受理项按证据结算。无新运行、无自动转队 |
 | □ T08 | 在 forwarding 提交后、上游接收后、检查点确认后分别杀进程 | 只核对原输入，最多一次注入和一次投影，不凭超时结算 |
 | □ T10 | R1 换成 R2，同一运行从无计划变为有计划，或计划版本变化 | 旧目标不改投。无法约束投递后绑定变化的运行不开放 |
 | □ T16 | 无输入 SSE 但检查点已确认，或仅有 SSE 而检查点未确认 | 前者据单项证明恢复，后者不标已应用，结果不明不能改发 |
-| □ T22 | A1、M2、A2 各边界刷新、重放、乱序和终态后迟到回执 | 不重复前段和产物，partialBody 只含当前段。顺序不明仅补关联，终态后无新运行事件 |
-| □ T23 | 多段回答创建分支、导出和重新生成，对旧数据制造相邻歧义 | 原依据不变，历史不带执行权，待办不复制。歧义时禁用相应操作 |
+| □ T22 | 在原回答、纠偏注入、后续回答各边界刷新、重放、乱序，终态回执迟到 | 首版按原运行关联，partialBody 仍为本轮增量，纠偏和产物不重复，终态后无新运行事件。实时分段另验 T67 |
+| □ T23 | 对含纠偏历史创建分支、导出和重新生成，对旧数据制造相邻歧义 | 原依据不变。未能完整核实或清除执行引用时禁用相关操作。导出只含授权历史，普通轮次不退化 |
 | □ T27 | pending、applying、applied 分别撤回，模拟 DELETE 早于 POST | 已应用不能撤回，未核实不能报成功。确认撤回后迟到请求不再注入 |
 | □ T39 | 使用多字节文本测试 16 KiB、16 条、64 KiB 边界和取消后累计，夹带文件、技能或页面 | 本地和上游限制均生效，超限和不支持的上下文不静默丢弃 |
 | □ T40 | 连续两条纠偏、已应用后立即停、无后续答复、按原文尝试取消计划 | 未决项互斥，已应用事实保留，不能误认获得新回答或改变原取消依据 |
@@ -550,8 +629,47 @@ Gateway 的 `routers/thread_runs.py:186–216,1387–1443` 对内部准入键按
 | □ T63 | 先后模拟原生 pause、reopen、摘要移除消息、同批多输入和迟到状态回包 | 不把暂时关闭或推算状态当终局，保留输入映射和真实应用顺序，旧版本不覆盖新证据 |
 | □ T64 | 在串行撤回时延迟 POST、丢响应、返回 404、重复 DELETE，并让同键重试晚到 | 未证明结束时保持 cancel_requested。确认取消后不可再次注入。已应用时保留事实并提示撤回失败 |
 | □ T65 | 同时运行原生用户和受限用户，切换版本并关闭新增投递，再完成存量对账 | 原生 queue、控制工具和幂等流程不受影响。未就绪节点不受理，关闭纠偏后仍可查询和安全处理，Follow-up 保持可用 |
-| □ T66 · 可选 | 开启撤回屏障后，先 DELETE 后 POST，再模拟重复取消、不同主体、标记过期和已领取冲突 | 仅原授权范围生效，已确认取消不再注入，已领取不能伪造取消。未启用时验证 T64 保守路径 |
+| □ T66 · 条件必验 | 先 DELETE 后 POST，再模拟重复取消、不同主体、标记过期和已领取冲突 | 仅原授权范围生效，确认取消后不再注入，已领取不能伪造取消。串行方案无法证明最终封闭时必须启用并通过，否则验证 T64 保守路径 |
 | □ T67 · 可选 | 开启顺序水位后跨节点重放应用事件及输出，注入缺口、乱序和重复游标 | 仅有可靠边界才分段，输出与产物不重复。未启用或缺证据时验证关联展示 |
+
+#### 8.3.1 阶段 2 与阶段 1 联合验收
+
+每项至少保留请求结果、原运行及派发数量、收件箱前后状态和实际执行证据。涉及用户体验时追加浏览器证据。先记录无纠偏对照组，再启用受限路径。
+
+| 编号 | 操作 | 通过标准 |
+| --- | --- | --- |
+| □ S01 | 双节点同时扫描混合收件箱，R1 结束与领取竞争 | 只有 Follow-up 能启动 R2，纠偏从未进入正式派发 |
+| □ S02 | 填满 20 条或 256 KiB 待办后提交合法纠偏，反向再测 | 数量、字节和剩余额度独立，队列位置不受 seq 间隔影响 |
+| □ S03 | 清空待办、混入纠偏 ID、PATCH 改模式 | 正常清空只影响指定待办，混合请求整体拒绝，原记录不变 |
+| □ S04 | pending_delivery 尚未领取时 R1 结束 | run_ended，零上游投递，零新运行 |
+| □ S05 | 丢失纠偏响应并结束 R1，再尝试普通、应答、自动和系统启动 | 线程核查阻塞不可绕过，已入队项保留，允许停止 |
+| □ S06 | 原运行已结束，迟到证据解除最后一项投递阻塞 | 无新运行事件也能唤醒，重查原业务后最多启动一次 |
+| □ S07 | 对同一 R1 连续提交三条已确认纠偏 | 均绑定 R1，各有独立输入键，dispatched_run_id 均空 |
+| □ S08 | 运行终态触发器先后遇到正式输入、已应用和未决纠偏 | 只结算正式输入，不能将纠偏批量置 done |
+| □ S09 | 已有前段正文，注入后无新模型输出 | 原正文不归给纠偏。确证无回答与证据不足分别展示 |
+| □ S10 | 多条已应用输入共用一次有效推理，重复回执 | 各自关联可证的同一回答，正文、产物、用量只计一次 |
+| □ S11 | 图写入后、确认前终止 Worker，再启动恢复 | 按原检查点补证，不重复投递、推理或执行业务 |
+| □ S12 | applying 经 pause 变为 not_applied 再撤回 | 曾领取记录保留，未核实前不得确认撤回 |
+| □ S13 | 查询能力后先换 Worker 或线程代次再 POST | 旧引用失效，不进入新目标 |
+| □ S14 | Java 和上游分别接管后让旧工作器回写 | 旧代次拒写，低版本不覆盖，同版本矛盾升级核查 |
+| □ S15 | 打开 SQL 子代理配置并枚举实际工具 | 具备委派能力的运行不能通过只读校验 |
+| □ S16 | 受理后尝试动态绑定计划、扩大工具和变更授权 | 领取、应用和执行处均受限，原依据和权限不变 |
+| □ S17 | 模型生成工具调用后、执行前到达纠偏 | 已丢弃调用无执行回执，界面不误报成功或长期运行中 |
+| □ S18 | 工具已经开始时提交纠偏 | 原操作及回执可追踪，不误报中断，不重复执行 |
+| □ S19 | 通过模型、历史恢复及扩展路径调用 manage_current_work | 发现和执行均受限，不改变目标、沙箱或子任务 |
+| □ S20 | 纠偏与 reply、审批并发，混合字段再提交 | 非法组合 400，待答时仅允许原授权交互，待办不能代答 |
+| □ S21 | ready、sending、verifying、attached 缺控制器时提交 | 均不创建输入或投递行，草稿保留 |
+| □ S22 | 投递中停止原运行，随后到达应用或自然成功证据 | 停止独立有效，保留真实应用及取消结果，不覆盖原终态 |
+| □ S23 | 同时排 keep、withdraw 待办并停止，分别制造真实取消与迟到自然完成 | 仅确认取消时撤回匹配链的 withdraw 待办，不推断纠偏已撤回 |
+| □ S24 | GIS pending_resume 与纠偏未决竞争，另测通知及抑制 | 恢复运行等待核销，原交付去重和优先级不变 |
+| □ S25 | held 队列申请 drain，随后出现未决投递，再重放授权 | 旧授权不能越过阻塞，重新判定不清除其他业务失败 |
+| □ S26 | 应用证据明确，只有回答关联无法证明 | 展示待核实，不标未应用或 no_answer，不单独阻塞健康后继 |
+| □ S27 | 对含纠偏的本轮及后续轮次执行分支、重新生成和导出 | 不带执行引用、权限或未决状态，无法证明时禁用，普通历史可用 |
+| □ S28 | 在隔离副本上用旧节点读取新状态，演练新旧混合路由 | 旧 FIFO 不误取纠偏。不能识别互斥的节点与后台任务均隔离，未隔离禁止启用 |
+| □ S29 | V35 库保留已编辑队列、授权、派发租约和旧摘要再迁移 | 同键回放一致，租约与触发器有效，历史运行零重发 |
+| □ S30 | 停止新增、冻结领取、保留核查后恢复开关 | 原待办仍可用，未决线程仍受保护，旧原型不接管 |
+| □ S31 | 页面默认附带模型、技能、附件、上下文，另测空格、换行及多字节正文 | 仅发送白名单字段，显式新增上下文不静默丢弃，实际字节摘要一致 |
+| □ S32 | 双标签页编辑纠偏草稿，R1 结束、R2 启动后按 Enter 和快捷键 | 原稿保留且不漂移，无自动改发、重复提交或误清新草稿 |
 
 ### 8.4 阶段 3 与发布回归
 
