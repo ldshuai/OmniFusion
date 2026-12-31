@@ -191,3 +191,5 @@ class SqlAnalystUpgradeTest(unittest.TestCase):
                     before = snapshot()
                     prepare()
                     self.assertEqual(snapshot(), before)
+                    self.assertTrue((user / ".omni-sql-analyst-v2").exists())
+                    self.assertTrue((user / ".omni-sql-analyst-v3").exists())

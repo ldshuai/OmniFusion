@@ -5,10 +5,15 @@ import com.datacollect.ai.AiProperties;
 import com.datacollect.ai.AiServiceTokenManager;
 import com.datacollect.common.BusinessException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -19,6 +24,76 @@ class DeerFlowSessionClientTest {
         AiServiceTokenManager tokenManager = new AiServiceTokenManager(props, mapper);
         AiAuditLogger auditLogger = new AiAuditLogger();
         return new DeerFlowSessionClient(props, tokenManager, auditLogger, mapper);
+    }
+
+    @Test
+    void checksLocationAgainstAdmissionBeforeExposingIdOrEvents() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var original = new AtomicBoolean(false);
+        String path = "/api/threads/t/runs/";
+        server.createContext(path+"stream", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Content-Location",path+"up");
+                var stream = "event: metadata\ndata: {\"run_id\":\"up\"}\n\nevent: end\ndata: {}\n\n"
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200,stream.length);
+                exchange.getResponseBody().write(stream);
+            }
+        });
+        server.createContext(path+"up", exchange -> {
+            try (exchange) {
+                var body = """
+                    {"thread_id":"t","run_id":"up","status":"running","metadata":{
+                      "omni_run_id":"%s","omni_admission_key":"key","omni_request_digest":"digest"}}
+                    """.formatted(original.get() ? "local" : "older").getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200,body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var props = new AiProperties();
+            props.setEnabled(true);
+            props.setGatewayUrl("http://127.0.0.1:"+server.getAddress().getPort());
+            var client = createClient(props);
+            var observed = new ArrayList<String>();
+            Runnable stream = () -> client.streamRun("t","local","user:3","omnifusion","hello",
+                    Map.of(),List.of(),List.of("file_list"),observed::add,e -> observed.add(e.eventType()),
+                    new DeerFlowSessionClient.DispatchIdentity("key","local","digest"));
+            assertThrows(BusinessException.class,stream::run);
+            assertTrue(observed.isEmpty());
+            original.set(true);
+            stream.run();
+            assertEquals(List.of("up","metadata","end"),observed);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void incompleteCheckpointAndUnfinishedToolsCannotClearAnInteraction() {
+        var mapper = new ObjectMapper();
+        var state = mapper.createObjectNode();
+        state.putArray("tasks");
+        var message = state.putObject("values").putArray("messages").addObject().put("type","ai");
+        assertEquals("unknown",DeerFlowSessionClient.interactionState(state));
+        state.put("next",false);
+        assertEquals("unknown",DeerFlowSessionClient.interactionState(state));
+        state.putArray("next");
+        assertEquals("clear",DeerFlowSessionClient.interactionState(state));
+        state.put("interrupts","invalid");
+        assertEquals("unknown",DeerFlowSessionClient.interactionState(state));
+        state.putArray("interrupts");
+        state.putArray("tasks").addObject().put("name","tools");
+        assertEquals("unknown",DeerFlowSessionClient.interactionState(state));
+        state.putArray("tasks");
+        for (var type : List.of("unknown_role","tool","ToolMessage")) {
+            message.put("type",type);
+            assertEquals("unknown",DeerFlowSessionClient.interactionState(state));
+        }
+        message.put("type","ai").putArray("tool_calls").addObject();
+        assertEquals("unknown",DeerFlowSessionClient.interactionState(state));
     }
 
     @Test
@@ -103,5 +178,35 @@ class DeerFlowSessionClientTest {
                 Map.of("gisEvent",java.util.UUID.randomUUID()),List.of(),"fixture2",List.of("sandbox_job_status","sandbox_publish_outputs")));
         assertEquals("true",resume.at("/config/context/secrets/omni_gis_resume").asText());
         assertEquals("system",resume.at("/input/messages/0/role").asText());
+    }
+
+    @Test void recoveryRequiresTextInTheLastModelAnswer() throws Exception {
+        var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        var complete=new AtomicBoolean();
+        server.createContext("/api/threads/t/runs/up/messages", exchange -> {
+            try (exchange) {
+                byte[] body="""
+                    {"has_more":false,"data":[
+                      {"thread_id":"t","seq":2,"event_type":"llm.ai.response",
+                       "content":{"id":"a","content":"正在查询","tool_calls":[{}]}},
+                      {"thread_id":"t","seq":3,"event_type":"llm.ai.response",
+                       "content":{"id":"b","content":"%s","tool_calls":[]}}]}
+                    """.formatted(complete.get()?"已完成":"  ").getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200,body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var props=new AiProperties();
+            props.setEnabled(true);
+            props.setGatewayUrl("http://127.0.0.1:"+server.getAddress().getPort());
+            var client=createClient(props);
+            assertThrows(BusinessException.class,()->client.recoverAnswer("t","up",3));
+            complete.set(true);
+            assertTrue(client.recoverAnswer("t","up",3).endsWith("已完成"));
+        } finally {
+            server.stop(0);
+        }
     }
 }

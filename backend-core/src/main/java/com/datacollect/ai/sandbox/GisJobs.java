@@ -122,6 +122,7 @@ public class GisJobs {
         event.validate(job);
         boolean terminal=GisEvent.FINAL.contains(event.state());
         Boolean accepted=tx.execute(transaction -> {
+            if (terminal) lockConversation(job);
             var rows=jdbc.queryForList("""
                 SELECT j.*, EXISTS(SELECT 1 FROM ai_run r WHERE r.id=j.origin_run_id AND r.state='running') active
                 FROM ai_gis_job j WHERE job_id=? FOR UPDATE
@@ -156,8 +157,17 @@ public class GisJobs {
         }
     }
 
+    // A terminal callback and a timeout both compete with new conversation admissions.
+    private void lockConversation(UUID job) {
+        jdbc.queryForList("""
+                SELECT c.id FROM ai_conversation c JOIN ai_gis_job j ON j.conversation_id=c.id
+                WHERE j.job_id=? FOR UPDATE OF c
+                """,job);
+    }
+
     void background(UUID job) {
         tx.executeWithoutResult(t -> {
+            lockConversation(job);
             jdbc.update("""
                 UPDATE ai_gis_job SET delivery_state='pending_resume' WHERE job_id=? AND
                 (delivery_state='waiting' OR (delivery_state='inline' AND message_id IS NULL AND

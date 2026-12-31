@@ -28,7 +28,9 @@ public class SqlAnalysisTools {
                 optionalString(args, "schema"),
                 optionalString(args, "tablePattern"),
                 optionalStringList(args, "tableNames"),
-                optionalInt(args, "limit")
+                optionalInt(args, "limit"),
+                optionalBoolean(args, "includeColumns"),
+                optionalString(args, "keyword")
         ));
         registry.registerHandler("sql_query_readonly", (ctx, args) -> sqlService.queryReadOnly(
                 ctx,
@@ -88,6 +90,16 @@ public class SqlAnalysisTools {
         } catch (NumberFormatException e) {
             throw new BusinessException(400, "参数格式错误（应为整数）: " + key);
         }
+    }
+
+    private static Boolean optionalBoolean(Map<String, Object> args, String key) {
+        if (args == null || args.get(key) == null) return null;
+        Object raw = args.get(key);
+        if (raw instanceof Boolean b) return b;
+        String s = String.valueOf(raw).trim().toLowerCase();
+        if ("true".equals(s)) return Boolean.TRUE;
+        if ("false".equals(s)) return Boolean.FALSE;
+        throw new BusinessException(400, "参数格式错误（应为布尔值）: " + key);
     }
 
     private static List<String> optionalStringList(Map<String, Object> args, String key) {

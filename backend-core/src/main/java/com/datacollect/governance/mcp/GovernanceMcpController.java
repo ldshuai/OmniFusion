@@ -180,6 +180,8 @@ public class GovernanceMcpController {
 
         UUID runUuid = parseUuidOrNull(ctx.requestId());
         UUID requestedStep = resolveMetaUuid(params, "stepId");
+        if (params.get("_meta") instanceof Map<?,?> meta && meta.containsKey("stepId") && requestedStep==null)
+            return ResponseEntity.ok(toolErrorContent(id,projector.error(ctx.requestId(),"invalid","STEP_INVALID","步骤标识无效",false)));
         UUID stepUuid = null;
         boolean trackOperation = shouldTrackOperation(def, ctx);
         OperationLedger.ClaimResult claim = null;
@@ -219,7 +221,7 @@ public class GovernanceMcpController {
                             ? "原操作结果待核对，请先查询真实实例或业务状态，禁止直接重试"
                             : ("pending".equals(claim.state())
                                     ? "相同操作正在执行中，请等待结果后查询，禁止重复触发"
-                                    : "相同 actionKey 的原操作已明确失败，请使用新动作发起重试");
+                                    : "原操作已结束，重做需要新计划和业务确认");
                     Map<String, Object> dupErr = new LinkedHashMap<>(projector.error(ctx.requestId(), errStatus, errCode, errMsg, "pending".equals(claim.state())));
                     dupErr.put("operationId", operationId);
                     auditLogger.record(ctx.requestId(), ctx.sessionDigest(), "mcp.call", toolName, ctx.scopeRef(), "DENY", elapsedMs(startNs), errCode);
@@ -238,7 +240,18 @@ public class GovernanceMcpController {
             if (args.get("payloadRef") instanceof String ref) {
                 drafts.resolvePayload(ctx.ownerId(), ref, toolName);
             }
-            Object rawResult = handlerOpt.get().handle(ctx, args);
+            if (claim != null) {
+                var authorized=guard.authorizeCall(ctx,def);
+                if (!authorized.allowed()) throw new BusinessException(403,authorized.safeMessage());
+                operationLedger.beginDispatch(ctx.ownerId(),runUuid,stepUuid,toolName,claim.operationId());
+            }
+            Map<String,Object> dispatchArgs = args;
+            if ("realtime_start".equals(toolName) || "realtime_stop".equals(toolName)) {
+                if (claim == null) throw new BusinessException(409,"缺少已登记的实时作业操作");
+                dispatchArgs = new LinkedHashMap<>(args);
+                dispatchArgs.put("__operationId",claim.operationId());
+            }
+            Object rawResult = handlerOpt.get().handle(ctx, dispatchArgs);
             // 页面桥接返回的 offline/timeout/stale/denied/unsupported 必须保留真实错误状态，不可误包为 ok
             if (rawResult instanceof Map<?, ?> rm && toolName.startsWith("ui_") && !"applied".equals(rm.get("status"))) {
                 String st = PAGE_ERROR_STATUSES.contains(String.valueOf(rm.get("status"))) ? String.valueOf(rm.get("status")) : "failed";
@@ -266,13 +279,15 @@ public class GovernanceMcpController {
             } else {
                 envelope = projector.ok(ctx.requestId(), rawResult, operationId);
             }
-            String outState = "accepted".equals(String.valueOf(envelope.get("status"))) ? "accepted" : "succeeded";
+            String outState = switch (String.valueOf(envelope.get("status"))) {
+                case "ok", "succeeded" -> "succeeded";
+                case "accepted" -> "accepted";
+                case "unknown" -> "unknown";
+                default -> "failed";
+            };
             if (claim != null) {
-                operationLedger.markOutcome(claim.operationId(), outState, envelope);
-            }
-            if (stepUuid != null) {
-                String instanceRef = extractInstanceRef(envelope);
-                operationLedger.bindStepOutcome(stepUuid, outState, instanceRef, null);
+                operationLedger.complete(claim.operationId(), outState, envelope, extractInstanceRef(envelope),
+                        envelope.get("error") instanceof Map<?,?> error ? (Map<String,Object>)error : null, false);
             }
             auditLogger.record(ctx.requestId(), ctx.sessionDigest(), "mcp.call", toolName, ctx.scopeRef(), "ALLOW", elapsedMs(startNs), "OK");
             String text = objectMapper.writeValueAsString(envelope);
@@ -293,11 +308,8 @@ public class GovernanceMcpController {
             Map<String, Object> errEnv = new LinkedHashMap<>(projector.error(ctx.requestId(), status, "BIZ_" + be.getCode(), be.getMessage(), retryable));
             if (claim != null) {
                 errEnv.put("operationId", operationId);
-                operationLedger.markOutcome(claim.operationId(), be.getCode() == 504 ? "unknown" : "failed", errEnv);
-            }
-            if (stepUuid != null) {
-                operationLedger.bindStepOutcome(stepUuid, be.getCode() == 504 ? "unknown" : "failed", null,
-                        Map.of("code", "BIZ_" + be.getCode(), "safeMessage", be.getMessage()));
+                operationLedger.complete(claim.operationId(), be.getCode() == 504 ? "unknown" : "failed", errEnv, null,
+                        Map.of("code", "BIZ_" + be.getCode(), "safeMessage", be.getMessage()), false);
             }
             auditLogger.record(ctx.requestId(), ctx.sessionDigest(), "mcp.call", toolName, ctx.scopeRef(), "DENY", elapsedMs(startNs), "BIZ_" + be.getCode());
             return ResponseEntity.ok(toolErrorContent(id, errEnv));
@@ -311,11 +323,8 @@ public class GovernanceMcpController {
             Map<String, Object> errEnv = new LinkedHashMap<>(projector.error(ctx.requestId(), errStatus, errCode, safeMsg, false));
             if (claim != null) {
                 errEnv.put("operationId", operationId);
-                operationLedger.markOutcome(claim.operationId(), isTimeout ? "unknown" : "failed", errEnv);
-            }
-            if (stepUuid != null) {
-                operationLedger.bindStepOutcome(stepUuid, isTimeout ? "unknown" : "failed", null,
-                        Map.of("code", errCode, "safeMessage", safeMsg));
+                operationLedger.complete(claim.operationId(), isTimeout ? "unknown" : "failed", errEnv, null,
+                        Map.of("code", errCode, "safeMessage", safeMsg), false);
             }
             auditLogger.record(ctx.requestId(), ctx.sessionDigest(), "mcp.call", toolName, ctx.scopeRef(), "ALLOW", elapsedMs(startNs), errCode);
             return ResponseEntity.ok(toolErrorContent(id, errEnv));
@@ -323,7 +332,8 @@ public class GovernanceMcpController {
     }
 
     private static boolean shouldTrackOperation(ToolRegistry.ToolDefinition def, ToolRegistry.ToolCallContext ctx) {
-        if (ctx.ownerId() == null) return false;
+        // 取消使用独立的请求账本，不占用步骤动作，也不能从普通动作缓存绕过重新鉴权。
+        if (ctx.ownerId() == null || "plan_cancel".equals(def.name())) return false;
         String kind = def.kind() == null ? "read" : def.kind().toLowerCase(Locale.ROOT);
         if ("write".equals(kind) || "execute".equals(kind)) return true;
         return "file".equals(kind) && MUTATING_FILE_TOOLS.contains(def.name());

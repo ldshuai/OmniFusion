@@ -6334,17 +6334,22 @@
   {
     "id": "M121",
     "name": "realtime_stop",
-    "description": "停止实时任务。改变业务状态，仅用于明确指令。",
+    "description": "仅在用户明确要求时停止指定实时任务批次。用 realtime_get 确认 executionId，提交后等待状态核实。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
           "type": "integer",
           "minimum": 1
+        },
+        "executionId": {
+          "type": "string",
+          "format": "uuid"
         }
       },
       "required": [
-        "id"
+        "id",
+        "executionId"
       ],
       "additionalProperties": false
     },
@@ -11233,13 +11238,27 @@
   {
     "id": "M198",
     "name": "ui_navigate",
-    "description": "按路由键打开对象。只操作绑定页面。",
+    "description": "按已登记路由键打开业务页面或对象（仅允许白名单 routeKey，禁止任意 URL）。只操作已绑定页面。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "routeKey": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "已登记的页面路由键（须严格从 enum 中选择）",
+          "enum": [
+            "assistant.home",
+            "source.list",
+            "file.browser",
+            "pipeline.hub",
+            "etl.canvas",
+            "realtime.canvas",
+            "spider.canvas",
+            "form.workbench",
+            "quality.dashboard",
+            "service.dev",
+            "portal.product"
+          ]
         },
         "targetRef": {
           "type": "string",
@@ -12600,18 +12619,17 @@
   {
     "id": "M218",
     "name": "plan_cancel",
-    "description": "停止后续步骤。改变业务状态，仅用于明确指令。",
+    "description": "仅当当前用户原文为「取消计划 <planId> 版本 <revision> 无绑定」或「取消计划 <planId> 版本 <revision> 同时停止会话 <expectedRunConversationId> 运行 <expectedRunId>」时调用。先核对 plan_get，参数与授权必须一致。无绑定时两个预期字段都传 null。取消不可恢复，不回滚既有业务操作。",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "planId": {
-          "type": "string",
-          "minLength": 1
-        }
+        "planId": {"type": "string", "minLength": 36},
+        "revision": {"type": "integer", "minimum": 1},
+        "expectedRunId": {"type": ["string", "null"]},
+        "expectedRunConversationId": {"type": ["string", "null"]},
+        "requestId": {"type": "string", "minLength": 36, "description": "本次确认的 UUID，重试不变"}
       },
-      "required": [
-        "planId"
-      ],
+      "required": ["planId","revision","expectedRunId","expectedRunConversationId","requestId"],
       "additionalProperties": false
     },
     "outputSchema": {
@@ -12654,7 +12672,7 @@
       "skill": "omni-coordination",
       "page": "views/AiChatView.vue（新增）",
       "binding": [
-        "PlanService.cancel"
+        "ExecutionControlService.cancelPlan"
       ],
       "acceptance": "停止后续步骤成功，核对原页刷新后的状态。同号重放仅一笔写入"
     }
@@ -13084,7 +13102,7 @@
   {
     "id": "sql-02",
     "name": "sql_describe_schema",
-    "description": "批量获取指定数据源（缺省为平台主库 PostGIS）的表结构、字段类型、注释、主键、近似行数及空间几何列 SRID 元数据。",
+    "description": "批量获取指定数据源（缺省为平台主库 PostGIS）的表目录或完整表结构（含字段类型、注释、主键、近似行数、大表索引、空间列 SRID 及资产语义口径）。大库寻表可先传 includeColumns=false 查看最多 500 张表纯目录与命中指标，再按 tableNames 精查详情。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -13094,7 +13112,7 @@
         },
         "schema": {
           "type": "string",
-          "description": "Schema 名称，默认 public"
+          "description": "Schema 名称，缺省按数据源方言自动解析（PG 默认 public）"
         },
         "tablePattern": {
           "type": "string",
@@ -13107,11 +13125,20 @@
           },
           "description": "精确指定的表名列表"
         },
+        "includeColumns": {
+          "type": "boolean",
+          "default": true,
+          "description": "是否返回列详情；大库寻表传 false 仅返回纯表目录（最多 500 表）与匹配指标，节省上下文"
+        },
+        "keyword": {
+          "type": "string",
+          "description": "业务关键词（同时模糊匹配物理表名、注释、资产中文名及业务指标词典）"
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 100,
-          "description": "最多返回的表数量，默认 30"
+          "maximum": 500,
+          "description": "最多返回的表数量（includeColumns=true 默认 30 上限 100；includeColumns=false 默认 300 上限 500）"
         }
       },
       "additionalProperties": false

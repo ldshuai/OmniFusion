@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import com.datacollect.common.BusinessException;
 
 /**
  * P08：实时流作业与网络爬虫全量 MCP 工具适配（realtime_* 11 项 + spider_* 8 项）。
@@ -115,16 +117,30 @@ public class RealtimeAndSpiderTools {
 
         registry.registerHandler("realtime_start", (ctx, args) -> {
             long id = reqLong(args, "id");
-            Object res = realtimeJobManager.startJob(id);
+            if (!(args.get("__operationId") instanceof UUID operation))
+                throw new BusinessException(409,"缺少已领取的启动操作");
+            var res = realtimeJobManager.startJob(id,ctx.ownerId(),operation);
             Map<String, Object> data = new java.util.LinkedHashMap<>();
             data.put("jobId", id);
             data.put("instanceRef", "stream:" + id);
+            data.put("executionId", res.get("executionId"));
             data.put("result", res);
             return Map.of("status", "accepted", "data", data);
         });
 
-        registry.registerHandler("realtime_stop", (ctx, args) ->
-                realtimeJobManager.stopJob(reqLong(args, "id")));
+        registry.registerHandler("realtime_stop", (ctx, args) -> {
+            String raw = reqStr(args,"executionId");
+            UUID execution;
+            try { execution = UUID.fromString(raw); }
+            catch (IllegalArgumentException ex) { throw new BusinessException(400,"执行批次无效"); }
+            if (!execution.toString().equalsIgnoreCase(raw)) throw new BusinessException(400,"执行批次无效");
+            Long job = reqLong(args,"id");
+            if (!(args.get("__operationId") instanceof UUID operation))
+                throw new BusinessException(409,"缺少已领取的停止操作");
+            realtimeJobManager.stopJob(job,ctx.ownerId(),execution,operation);
+            return Map.of("status","accepted","data",Map.of(
+                    "instanceRef","stream:"+job,"executionId",execution.toString(),"stopState","requested"));
+        });
 
         registry.registerHandler("realtime_simulate", (ctx, args) -> {
             Map<String, Object> body = draftService.resolvePayload(ctx.ownerId(), reqStr(args, "payloadRef"));

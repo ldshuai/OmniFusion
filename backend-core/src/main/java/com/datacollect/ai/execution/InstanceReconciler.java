@@ -14,7 +14,7 @@ import java.util.*;
 
 /**
  * 异步实例对账器（P06）。
- * 定时巡检运行中/待核对的 ai_step 与 ai_operation，按 task_instance / rt_stream_job / data_export_job 真实终态回填，
+ * 定时巡检运行中/待核对的 ai_step 与 ai_operation，按 task_instance / ai_stream_execution / data_export_job 真实终态回填，
  * 并同步更新父计划状态。严禁把超时直接视作失败或盲目重跑。
  */
 @Service
@@ -46,7 +46,10 @@ public class InstanceReconciler {
     @Scheduled(fixedDelayString = "${dc.ai.reconcile-interval-ms:15000}")
     public void scheduledReconcile() {
         try {
-            int marked = operationLedger.markStalePendingAsUnknown(120);
+            long marked = jdbc.queryForList("""
+                    SELECT id FROM ai_operation WHERE state='pending' AND updated_at<now()-interval '2 minutes'
+                    ORDER BY updated_at LIMIT 100
+                    """,UUID.class).stream().filter(operationLedger::expirePending).count();
             int stepsUpdated = reconcileRunningSteps();
             int opsUpdated = reconcileUnknownOperations();
             if (marked > 0 || stepsUpdated > 0 || opsUpdated > 0) {
@@ -101,26 +104,24 @@ public class InstanceReconciler {
 
     @org.springframework.context.event.EventListener
     public void reconcileBeforeDelete(com.datacollect.realtime.RealtimeJobManager.StreamDeleting event) {
-        String ref = "stream:" + event.jobId();
-        ReconcileOutcome outcome = probeStreamJob(event.jobId());
-        if (outcome == null || "running".equals(outcome.state())) return;
-        reconcileSteps(jdbc.queryForList(
-                "SELECT id, plan_id, state, instance_ref FROM ai_step WHERE instance_ref=? AND state IN ('accepted','running','unknown')", ref));
-        reconcileOperations(jdbc.queryForList(
-                "SELECT id, step_id, receipt FROM ai_operation WHERE state IN ('unknown','accepted') AND step_id IS NULL " +
-                "AND COALESCE(receipt->>'instanceRef',receipt#>>'{data,instanceRef}')=?", ref));
+        reconcileStreamExecutions(event.jobId());
     }
 
     public int reconcileRunningSteps() {
+        int streams = reconcileStreamExecutions(null);
         List<Map<String, Object>> steps = jdbc.queryForList(
-                "SELECT id, plan_id, step_key, state, instance_ref FROM ai_step " +
-                "WHERE state IN ('accepted', 'running', 'unknown') AND instance_ref IS NOT NULL LIMIT 100"
+                """
+                SELECT id, plan_id, step_key, state, instance_ref FROM ai_step s
+                WHERE state IN ('accepted', 'running', 'unknown') AND instance_ref IS NOT NULL
+                  AND (instance_ref NOT LIKE 'stream:%' OR (state<>'unknown' AND NOT EXISTS (
+                    SELECT 1 FROM ai_operation o WHERE o.step_id=s.id AND o.receipt#>>'{data,executionId}' IS NOT NULL)))
+                ORDER BY updated_at LIMIT 100
+                """
         );
-        return reconcileSteps(steps);
+        return streams + reconcileSteps(steps);
     }
 
     private int reconcileSteps(List<Map<String, Object>> steps) {
-        Set<UUID> touchedPlans = new LinkedHashSet<>();
         int updated = 0;
         for (Map<String, Object> step : steps) {
             String ref = String.valueOf(step.get("instance_ref")).trim();
@@ -129,16 +130,11 @@ public class InstanceReconciler {
             UUID stepId = (UUID) step.get("id");
             String prevState = String.valueOf(step.get("state"));
             if (!outcome.state().equals(prevState) || outcome.error() != null) {
-                operationLedger.bindStepOutcome(stepId, outcome.state(), ref, outcome.error());
-                syncStepOperations(stepId, ref, outcome);
-                updated++;
-                if (step.get("plan_id") instanceof UUID pid) {
-                    touchedPlans.add(pid);
+                if (!syncStepOperations(stepId, ref, outcome)) {
+                    operationLedger.bindStepOutcome(stepId, outcome.state(), ref, outcome.error());
                 }
+                updated++;
             }
-        }
-        for (UUID planId : touchedPlans) {
-            refreshPlanState(planId);
         }
         return updated;
     }
@@ -153,6 +149,7 @@ public class InstanceReconciler {
             UUID opId = (UUID) op.get("id");
             String instanceRef = extractInstanceRefFromReceipt(op.get("receipt"));
             if (instanceRef == null) continue;
+            if (instanceRef.startsWith("stream:")) continue;
             ReconcileOutcome outcome = safeProbe(instanceRef);
             if (outcome == null || "running".equals(outcome.state())) continue;
             Map<String, Object> receipt = new LinkedHashMap<>();
@@ -161,10 +158,7 @@ public class InstanceReconciler {
             receipt.put("reconciled", true);
             if (outcome.metrics() != null) receipt.put("metrics", outcome.metrics());
             if (outcome.error() != null) receipt.put("error", outcome.error());
-            operationLedger.markOutcome(opId, outcome.state(), receipt);
-            if (op.get("step_id") instanceof UUID stepId) {
-                operationLedger.bindStepOutcome(stepId, outcome.state(), instanceRef, outcome.error());
-            }
+            operationLedger.complete(opId, outcome.state(), receipt, instanceRef, outcome.error(), true);
             updated++;
         }
         return updated;
@@ -184,7 +178,8 @@ public class InstanceReconciler {
         }
         return switch (prefix) {
             case "task", "crawl" -> probeTaskInstance(id);
-            case "stream" -> probeStreamJob(id);
+            // 旧数据只有作业 ID，无法证明当前作业对应哪一次执行。
+            case "stream" -> new ReconcileOutcome("unknown",Map.of(),null);
             case "export" -> probeExportJob(id);
             default -> null;
         };
@@ -214,20 +209,53 @@ public class InstanceReconciler {
         return new ReconcileOutcome(nextState, metrics, err);
     }
 
-    private ReconcileOutcome probeStreamJob(long jobId) {
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT status FROM rt_stream_job WHERE id = ?", jobId
-        );
-        if (rows.isEmpty()) return null;
-        String status = String.valueOf(rows.get(0).getOrDefault("status", "")).toUpperCase(Locale.ROOT);
-        String nextState = switch (status) {
-            case "RUNNING" -> "running";
-            case "STOPPED", "CANCELLED" -> "succeeded";
-            case "FAILED", "ERROR" -> "failed";
-            default -> "running";
-        };
-        return new ReconcileOutcome(nextState, Map.of("jobStatus", status),
-                "failed".equals(nextState) ? Map.of("code", "STREAM_FAILED", "safeMessage", "实时流作业异常停止") : null);
+    /** 执行记录在启动时写入。即便启动响应丢失，也能按原操作找回该批次。 */
+    private int reconcileStreamExecutions(Long jobId) {
+        var rows = jdbc.queryForList("""
+                SELECT e.execution_id,e.job_id,o.id AS operation_id,e.state,e.end_reason,o.tool
+                FROM ai_stream_execution e JOIN ai_operation o ON o.owner_id=e.owner_id AND (
+                       (o.tool='realtime_start' AND o.id=e.operation_id AND o.step_id IS NOT DISTINCT FROM e.step_id)
+                    OR (o.tool='realtime_stop' AND o.receipt#>>'{data,executionId}'=e.execution_id::text
+                        AND o.receipt#>>'{data,instanceRef}'='stream:'||e.job_id))
+                WHERE o.state IN ('accepted','unknown','pending')
+                  AND (o.receipt#>>'{data,executionId}' IS NULL OR o.receipt#>>'{data,executionId}'=e.execution_id::text)
+                  AND (o.receipt#>>'{data,instanceRef}' IS NULL OR o.receipt#>>'{data,instanceRef}'='stream:'||e.job_id)
+                  AND (e.state IN ('cancelled','succeeded','failed') OR
+                       (e.state='unknown' AND o.state<>'unknown') OR (e.state='running' AND o.state='unknown'))
+                  AND (?::bigint IS NULL OR e.job_id=?)
+                ORDER BY e.started_at LIMIT 100
+                """, jobId, jobId);
+        for (var row: rows) {
+            String ref = "stream:" + row.get("job_id");
+            String state = (String) row.get("state");
+            Map<String,Object> receipt = new LinkedHashMap<>();
+            receipt.put("instanceRef",ref);
+            receipt.put("executionId",row.get("execution_id"));
+            receipt.put("reconciled",true);
+            receipt.put("executionState",state);
+            receipt.put("endReason",row.get("end_reason"));
+            if ("realtime_stop".equals(row.get("tool"))) {
+                receipt.put("stopState", switch(state) {
+                    case "cancelled" -> "stopped";
+                    case "succeeded" -> "already_finished";
+                    case "running" -> "requested";
+                    default -> state;
+                });
+                if ("cancelled".equals(state)) state = "succeeded";
+            } else {
+                // Fill the identity when the start call was interrupted before storing its envelope.
+                receipt.put("data",Map.of("jobId",row.get("job_id"),"instanceRef",ref,"executionId",row.get("execution_id")));
+            }
+            if ("running".equals(state)) state = "accepted";
+            Map<String,Object> error = switch (state) {
+                case "cancelled" -> Map.of("code","STREAM_CANCELLED","safeMessage","实时作业已提前终止");
+                case "failed" -> Map.of("code","STREAM_FAILED","safeMessage","实时作业执行失败");
+                case "unknown" -> Map.of("code","STREAM_UNKNOWN","safeMessage","执行节点状态待核实");
+                default -> null;
+            };
+            operationLedger.complete((UUID)row.get("operation_id"),state,receipt,ref,error,true);
+        }
+        return rows.size();
     }
 
     private ReconcileOutcome probeExportJob(long jobId) {
@@ -252,11 +280,13 @@ public class InstanceReconciler {
         return new ReconcileOutcome(nextState, metrics, err);
     }
 
-    private void syncStepOperations(UUID stepId, String ref, ReconcileOutcome outcome) {
-        if ("running".equals(outcome.state())) return;
+    private boolean syncStepOperations(UUID stepId, String ref, ReconcileOutcome outcome) {
+        if ("running".equals(outcome.state())) return false;
         List<UUID> opIds = jdbc.queryForList(
-                "SELECT id FROM ai_operation WHERE step_id = ? AND state IN ('accepted', 'pending', 'unknown')",
-                UUID.class, stepId
+                """
+                SELECT id FROM ai_operation WHERE step_id = ? AND state IN ('accepted', 'pending', 'unknown')
+                    AND COALESCE(receipt->>'instanceRef',receipt#>>'{data,instanceRef}')=?
+                """, UUID.class, stepId, ref
         );
         for (UUID opId : opIds) {
             Map<String, Object> receipt = new LinkedHashMap<>();
@@ -265,22 +295,9 @@ public class InstanceReconciler {
             receipt.put("reconciled", true);
             if (outcome.metrics() != null) receipt.put("metrics", outcome.metrics());
             if (outcome.error() != null) receipt.put("error", outcome.error());
-            operationLedger.markOutcome(opId, outcome.state(), receipt);
+            operationLedger.complete(opId, outcome.state(), receipt, ref, outcome.error(), true);
         }
-    }
-
-    private void refreshPlanState(UUID planId) {
-        List<String> states = jdbc.queryForList("SELECT state FROM ai_step WHERE plan_id = ?", String.class, planId);
-        if (states.isEmpty()) return;
-        String nextPlanState;
-        if (states.stream().anyMatch("failed"::equals)) {
-            nextPlanState = "failed";
-        } else if (states.stream().allMatch(s -> "succeeded".equals(s) || "cancelled".equals(s))) {
-            nextPlanState = states.stream().allMatch("cancelled"::equals) ? "cancelled" : "succeeded";
-        } else {
-            nextPlanState = "running";
-        }
-        jdbc.update("UPDATE ai_plan SET state = ?, updated_at = NOW() WHERE id = ? AND state <> 'cancelled'", nextPlanState, planId);
+        return !opIds.isEmpty();
     }
 
     @SuppressWarnings("unchecked")

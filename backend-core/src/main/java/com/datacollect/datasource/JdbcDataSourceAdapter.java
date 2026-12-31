@@ -25,7 +25,7 @@ public class JdbcDataSourceAdapter implements DataSourceAdapter {
         String db = info.databaseName() != null ? info.databaseName() : "";
         return switch (type) {
             case "POSTGRESQL" -> String.format("jdbc:postgresql://%s:%d/%s", info.host(), port, db);
-            case "MYSQL" -> String.format("jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai", info.host(), port, db);
+            case "MYSQL" -> String.format("jdbc:mysql://%s:%d/%s?useSSL=false&allowPublicKeyRetrieval=true&allowMultiQueries=false&serverTimezone=Asia/Shanghai", info.host(), port, db);
             case "ORACLE" -> String.format("jdbc:oracle:thin:@//%s:%d/%s", info.host(), port, db);
             case "DAMENG" -> String.format("jdbc:dm://%s:%d/%s", info.host(), port, db);
             case "HIVE" -> String.format("jdbc:hive2://%s:%d/%s", info.host(), port, db);

@@ -1,6 +1,8 @@
 package com.datacollect.service;
 
+import com.datacollect.ai.sql.SqlSemanticService;
 import com.datacollect.auth.AuthPrincipal;
+import com.datacollect.common.BusinessException;
 import com.datacollect.common.PageResult;
 import com.datacollect.common.Result;
 import com.datacollect.datasource.DataSourceConfigDto;
@@ -13,6 +15,7 @@ import com.datacollect.service.gateway.OpenApiGatewayService;
 import com.datacollect.service.monitor.ServiceMonitorAlertService;
 import com.datacollect.service.portal.SubscriptionApprovalService;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -35,6 +38,12 @@ public class DataServiceController {
     private final DataPushService pushService;
     private final AssetCatalogLineageService catalogLineageService;
     private final ServiceMonitorAlertService monitorAlertService;
+    private SqlSemanticService sqlSemanticService;
+
+    @Autowired(required = false)
+    public void setSqlSemanticService(SqlSemanticService sqlSemanticService) {
+        this.sqlSemanticService = sqlSemanticService;
+    }
 
     public DataServiceController(
             DataServiceHubService hubService,
@@ -115,6 +124,47 @@ public class DataServiceController {
     @PutMapping("/api/service/resources/{id}/columns")
     public Result<Void> saveResourceColumns(@PathVariable Long id, @RequestBody List<Map<String, Object>> columns) {
         catalogLineageService.saveResourceColumns(id, columns);
+        return Result.ok();
+    }
+
+    @GetMapping("/api/service/resources/{id}/columns/{columnName}/sample-values")
+    public Result<List<String>> sampleColumnValues(@PathVariable Long id, @PathVariable String columnName) {
+        return Result.ok(catalogLineageService.sampleColumnValues(id, columnName));
+    }
+
+    @GetMapping("/api/service/resources/{id}/relations")
+    public Result<List<Map<String, Object>>> listResourceRelations(@PathVariable Long id) {
+        if (sqlSemanticService == null) return Result.ok(List.of());
+        return Result.ok(sqlSemanticService.listResourceRelations(id));
+    }
+
+    @PostMapping("/api/service/resources/{id}/relations")
+    public Result<Map<String, Long>> saveResourceRelation(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        if (sqlSemanticService == null) throw new BusinessException(503, "语义层服务未就绪");
+        return Result.ok(Map.of("id", sqlSemanticService.saveRelation(id, body)));
+    }
+
+    @DeleteMapping("/api/service/relations/{relationId}")
+    public Result<Void> deleteResourceRelation(@PathVariable Long relationId) {
+        if (sqlSemanticService != null) sqlSemanticService.deleteRelation(relationId);
+        return Result.ok();
+    }
+
+    @GetMapping("/api/service/semantic-metrics")
+    public Result<List<Map<String, Object>>> listSemanticMetrics(@RequestParam(required = false) Long datasourceId) {
+        if (sqlSemanticService == null) return Result.ok(List.of());
+        return Result.ok(sqlSemanticService.listMetrics(datasourceId));
+    }
+
+    @PostMapping("/api/service/semantic-metrics")
+    public Result<Map<String, Long>> saveSemanticMetric(@RequestBody Map<String, Object> body) {
+        if (sqlSemanticService == null) throw new BusinessException(503, "语义层服务未就绪");
+        return Result.ok(Map.of("id", sqlSemanticService.saveMetric(body)));
+    }
+
+    @DeleteMapping("/api/service/semantic-metrics/{id}")
+    public Result<Void> deleteSemanticMetric(@PathVariable Long id) {
+        if (sqlSemanticService != null) sqlSemanticService.deleteMetric(id);
         return Result.ok();
     }
 

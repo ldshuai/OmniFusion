@@ -19,7 +19,7 @@
         <span v-if="dirty" class="dirty-dot" title="存在未保存改动">● 未保存</span>
         <span v-if="mode === 'realtime'" class="glow-pill" :class="rtStatus === 'RUNNING' ? 'ok' : 'muted'">
           <span class="dot" />
-          {{ rtStatus === 'RUNNING' ? '运行中' : '已停止' }}
+          {{ rtStatus === 'RUNNING' ? '运行中' : rtStatus === 'STOPPING' ? '停止中' : rtStatus === 'STOPPED' ? '已停止' : '状态待核实' }}
         </span>
       </div>
 
@@ -75,11 +75,11 @@
             <template #icon><ExperimentOutlined /></template>
             试跑调试
           </a-button>
-          <a-button v-if="rtStatus !== 'RUNNING'" size="small" type="primary" ghost @click="startRtJob" :loading="running">
+          <a-button v-if="rtStatus === 'STOPPED'" size="small" type="primary" ghost @click="startRtJob" :loading="running">
             <template #icon><PlayCircleOutlined /></template>
             启动
           </a-button>
-          <a-button v-else size="small" danger @click="stopRtJob" :loading="running">
+          <a-button v-else-if="rtStatus === 'RUNNING' && rtExecutionId" size="small" danger @click="stopRtJob" :loading="running">
             <template #icon><PauseCircleOutlined /></template>
             停止
           </a-button>
@@ -847,7 +847,7 @@ import {
 import { aiV2State } from '../stores/aiV2Store'
 import { notifyPageRevision, registerPageAdapter, setLocalPageRevision, unregisterPageAdapter, type RouteKey } from '../assistant/PageRegistry'
 import { ref, type Ref, reactive, computed, watch, provide, onMounted, onUnmounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow, MarkerType, Position, type Node, type Edge, type Connection } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { MiniMap } from '@vue-flow/minimap'
@@ -1012,7 +1012,8 @@ const instanceLogs = ref<any[]>([])
 const currentLogInstId = ref<number | null>(null)
 
 // Realtime specifics
-const rtStatus = ref('STOPPED')
+const rtStatus = ref('UNKNOWN')
+const rtExecutionId = ref<string>()
 const rtMetrics = ref<any>({ inCount: 0, outCount: 0, errCount: 0, recentLogs: [] })
 const rtTestOpen = ref(false)
 const simLoading = ref(false)
@@ -2234,6 +2235,7 @@ const refreshRtMetrics = async () => {
   try {
     const rec: any = await http.get(`/realtime/jobs/${taskId.value}`)
     rtStatus.value = rec.status
+    rtExecutionId.value = rec.executionId
     rtMetrics.value = rec.liveMetrics || rtMetrics.value
   } catch { /* ignore */ }
 }
@@ -2253,8 +2255,8 @@ const startRtJob = async () => {
 const stopRtJob = async () => {
   running.value = true
   try {
-    await http.post(`/realtime/jobs/${taskId.value}/stop`)
-    message.success('实时流作业已停止')
+    await http.post(`/realtime/jobs/${taskId.value}/stop`, { executionId: rtExecutionId.value })
+    message.success('已请求停止，等待执行节点确认')
     await refreshRtMetrics()
   } finally { running.value = false }
 }
@@ -2403,6 +2405,23 @@ const focusNode = (nodeId: string | null) => {
   revealNode(nodeId)
 }
 
+// Switching between canvas IDs reuses the route record, but replaces the graph.
+onBeforeRouteUpdate((to, from) => {
+  if (to.path === from.path || !dirty.value) return true
+  return new Promise<boolean>(resolve => {
+    Modal.confirm({
+      title: '切换流程会丢失未保存的改动',
+      content: '如需保留改动，请先留在当前流程并保存。',
+      okText: '放弃改动并切换',
+      okType: 'danger',
+      cancelText: '留在当前流程',
+      autoFocusButton: 'cancel',
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false)
+    })
+  })
+})
+
 const goBack = () => {
   if (dirty.value) {
     Modal.confirm({
@@ -2426,7 +2445,7 @@ const goBack = () => {
 const onKeyDown = (e: KeyboardEvent) => {
   const tag = (document.activeElement?.tagName || '').toLowerCase()
   const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement as HTMLElement)?.isContentEditable
-  if ((e.target as HTMLElement)?.closest('.omni-ai-rail, .float-inspector, .ant-select-dropdown, .ant-popover')) return
+  if ((e.target as HTMLElement)?.closest('.omni-ai-rail, .float-inspector, .ant-select-dropdown, .ant-popover, .ant-modal-wrap')) return
   if (isTyping) return
 
   if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -2521,11 +2540,13 @@ const normalizeRealtimeOperatorGroups = (rawGroups: any[]): any[] => {
 }
 
 let canvasDisposed = false
+const canvasPageSubscriptions: Array<() => void> = []
 let mountedCanvasRoute: RouteKey | undefined
 onMounted(async () => {
   window.addEventListener('keydown', onKeyDown)
 
   const [ds, fls] = await Promise.all([http.get('/datasources'), http.get('/files')])
+  if (canvasDisposed) return
   datasources.value = ds as any
   fileResources.value = fls as any
 
@@ -2533,10 +2554,12 @@ onMounted(async () => {
     const [groups, resources] = await Promise.all([
       http.get('/etl/operators'), http.get('/service/resources').catch(() => [])
     ])
+    if (canvasDisposed) return
     operatorGroups.value = groups as any
     registeredResources.value = resources as any
     activeCats.value = []
     const rec: any = await http.get(`/etl/pipelines/${taskId.value}`)
+    if (canvasDisposed) return
     taskName.value = rec.name
     taskDesc.value = rec.description || ''
     engineMode.value = (rec.engine_mode || rec.dag?.engineMode || 'AUTO') as 'AUTO' | 'FLINK' | 'LOCAL'
@@ -2551,20 +2574,26 @@ onMounted(async () => {
       focusNode(unknownNode.value.id)
       await runValidate()
     }
+    if (canvasDisposed) return
     loadInstances()
   } else if (mode.value === 'realtime') {
     const rawRtOps = (await http.get('/realtime/operators')) as any
+    if (canvasDisposed) return
     operatorGroups.value = normalizeRealtimeOperatorGroups(rawRtOps)
     activeCats.value = []
     const rec: any = await http.get(`/realtime/jobs/${taskId.value}`)
+    if (canvasDisposed) return
     taskName.value = rec.name
     rtStatus.value = rec.status
+    rtExecutionId.value = rec.executionId
     rtMetrics.value = rec.liveMetrics || { inCount: 0, outCount: 0, errCount: 0, recentLogs: [] }
     renderGraph(rec.dag)
     pollTimer = window.setInterval(refreshRtMetrics, 3000)
   } else {
     spiderFlowList.value = (await http.get('/spider/flows')) as any
+    if (canvasDisposed) return
     const rec: any = await http.get(`/spider/flows/${taskId.value}`)
+    if (canvasDisposed) return
     taskName.value = rec.name
     taskDesc.value = rec.description || ''
     engineMode.value = (rec.engine_mode || 'AUTO') as 'AUTO' | 'FLINK' | 'LOCAL'
@@ -2576,7 +2605,6 @@ onMounted(async () => {
   }
   dirty.value = false
   pushAiCanvasSync()
-  if (canvasDisposed) return
   const mountCanvasAdapter = () => {
     const canvasRouteKey: RouteKey = mode.value === 'realtime' ? 'realtime.canvas' : mode.value === 'spider' ? 'spider.canvas' : 'etl.canvas'
     mountedCanvasRoute = canvasRouteKey
@@ -2595,7 +2623,8 @@ onMounted(async () => {
         edgeCount: vfEdges.value.length,
         dirty: dirty.value,
         revision: Math.max(1, aiCanvasRevision.value),
-        selectedNodeId: selectedNodeId.value || null
+        selectedNodeId: selectedNodeId.value || null,
+        selectedNodeLabel: selectedNode.value?.data?.label || null
       }),
       onCommand: async (action, args) => {
         if (action === 'get_selection') {
@@ -2679,22 +2708,20 @@ onMounted(async () => {
     })
   }
   mountCanvasAdapter()
-  watch(aiCanvasRevision, (rev) => {
+  // These watches are created after asynchronous initialization, outside the setup scope.
+  canvasPageSubscriptions.push(watch(aiCanvasRevision, (rev) => {
     const safeRev = Math.max(1, rev)
     const targetRef = `${mode.value}:${taskId.value}`
     setLocalPageRevision(safeRev, targetRef)
     if (aiStore.sidebarOpen || aiV2State.runState === 'running') {
       void notifyPageRevision(safeRev, targetRef)
     }
-  })
-  watch(() => aiStore.sidebarOpen, (open) => {
+  }))
+  canvasPageSubscriptions.push(watch(() => aiStore.sidebarOpen, (open) => {
     if (open) {
       void notifyPageRevision(Math.max(1, aiCanvasRevision.value), `${mode.value}:${taskId.value}`, { immediate: true })
     }
-  })
-  watch([() => mode.value, () => taskId.value], () => {
-    mountCanvasAdapter()
-  })
+  }))
   window.addEventListener('omni:ai-open-instance-logs', onCanvasAiOpenInstanceLogs)
   window.addEventListener('omni:ai-query-etl-snapshot', onQueryEtlSnapshot)
   window.addEventListener('omni:ai-apply-etl-draft', onApplyEtlDraft)
@@ -2707,6 +2734,7 @@ onUnmounted(() => {
   window.removeEventListener('omni:ai-apply-etl-draft', onApplyEtlDraft)
   window.removeEventListener('omni:ai-undo-etl-draft', onUndoEtlDraft)
   canvasDisposed = true
+  for (const stop of canvasPageSubscriptions) stop()
   if (mountedCanvasRoute) void unregisterPageAdapter(mountedCanvasRoute)
   syncEtlCanvasState({ active: false, mode: '', canvasId: '', revision: 0, dirty: false })
   if (pollTimer) clearInterval(pollTimer)

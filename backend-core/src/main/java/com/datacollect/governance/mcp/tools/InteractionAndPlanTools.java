@@ -118,14 +118,14 @@ public class InteractionAndPlanTools {
             long rev = ((Number) args.get("revision")).longValue();
             List<Map<String, Object>> steps = args.get("steps") instanceof List<?> l
                     ? (List<Map<String, Object>>) l : List.of();
-            return planService.updatePendingSteps(ctx.ownerId(), planId, rev, steps);
+            return planService.updateFromTool(ctx.ownerId(), UUID.fromString(ctx.requestId()), planId, rev, steps);
         });
 
         registry.registerHandler("plan_get_results", (ctx, args) ->
                 planService.getResults(ctx.ownerId(), UUID.fromString(String.valueOf(args.get("planId"))), optStr(args, "stepId")));
 
         registry.registerHandler("plan_cancel", (ctx, args) ->
-                planService.cancelPlan(ctx.ownerId(), UUID.fromString(String.valueOf(args.get("planId")))));
+                planService.cancelFromTool(ctx.ownerId(), UUID.fromString(ctx.requestId()), args));
     }
 
     private UUID resolveConversationId(Long ownerId, String scopeRef, String requestId) {

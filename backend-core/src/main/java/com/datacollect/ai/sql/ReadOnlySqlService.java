@@ -6,6 +6,7 @@ import com.datacollect.common.BusinessException;
 import com.datacollect.datasource.DataSourceConfigDto;
 import com.datacollect.datasource.DataSourceService;
 import com.datacollect.governance.mcp.ToolRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -28,7 +29,19 @@ public class ReadOnlySqlService {
     private final AiAuditLogger auditLogger;
     private final SqlWorkspaceBridge workspaceBridge;
     private final SqlAnalysisArtifacts artifacts;
+    private SqlResultSnapshots resultSnapshots;
+    private SqlSemanticService semanticService;
     private final ConcurrentHashMap<Long, Semaphore> userSemaphores = new ConcurrentHashMap<>();
+
+    @Autowired(required = false)
+    public void setResultSnapshots(SqlResultSnapshots resultSnapshots) {
+        this.resultSnapshots = resultSnapshots;
+    }
+
+    @Autowired(required = false)
+    public void setSemanticService(SqlSemanticService semanticService) {
+        this.semanticService = semanticService;
+    }
 
     public ReadOnlySqlService(
             DataSourceService dataSourceService,
@@ -95,15 +108,51 @@ public class ReadOnlySqlService {
             List<String> tableNames,
             Integer limit
     ) {
+        return describeSchema(ctx, datasourceId, schema, tablePattern, tableNames, limit, Boolean.TRUE, null);
+    }
+
+    /**
+     * 批量查询指定数据源（默认平台主库）的表与字段元数据，支持大库两步寻表：
+     * - includeColumns=false：仅返回表目录（最多 500 张表）与关键词命中的业务指标 matchedMetrics；
+     * - includeColumns=true：返回完整列定义、大表索引 indexes、语义枚举、逻辑外键与业务指标口径。
+     */
+    public Map<String, Object> describeSchema(
+            ToolRegistry.ToolCallContext ctx,
+            Long datasourceId,
+            String schema,
+            String tablePattern,
+            List<String> tableNames,
+            Integer limit,
+            Boolean includeColumns,
+            String keyword
+    ) {
         ensureEnabled();
         long startNs = System.nanoTime();
         ResolvedSource resolved = resolveSource(datasourceId);
+        boolean withCols = !Boolean.FALSE.equals(includeColumns);
+        int maxAllowed = withCols ? 100 : 500;
+        int defaultLimit = withCols ? 30 : 300;
+        int safeLimit = limit == null ? defaultLimit : Math.max(1, Math.min(maxAllowed, limit));
+        String cleanKeyword = (keyword == null || keyword.isBlank()) ? null : keyword.trim();
+
+        // 若传入关键词且未显式指定 tableNames，先查本地资产目录按中文名/业务域反查表名一并纳入检索
+        List<String> effectiveTableNames = tableNames;
+        List<SqlSemanticService.SemanticMetricInfo> matchedMetrics = List.of();
+        if (semanticService != null && cleanKeyword != null) {
+            matchedMetrics = semanticService.searchMetricsByKeyword(resolved.datasourceId(), cleanKeyword);
+            if (tableNames == null || tableNames.isEmpty()) {
+                List<String> assetMatched = semanticService.findTableNamesByKeyword(resolved.datasourceId(), cleanKeyword);
+                if (!assetMatched.isEmpty()) {
+                    effectiveTableNames = assetMatched;
+                }
+            }
+        }
+
         Semaphore sem = acquireUserSlot(ctx);
         try {
-            int safeLimit = limit == null ? 30 : Math.max(1, Math.min(100, limit));
             ReadOnlySqlExecutor.SchemaDescription desc = resolved.executor().describeSchema(
                     resolved.connInfo(),
-                    new ReadOnlySqlExecutor.SchemaFilter(schema, tablePattern, tableNames, safeLimit)
+                    new ReadOnlySqlExecutor.SchemaFilter(schema, tablePattern, effectiveTableNames, safeLimit, withCols, cleanKeyword)
             );
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
             audit(ctx, "sql_describe_schema", "ds:" + resolved.datasourceId(), "ALLOW", elapsedMs, "");
@@ -114,9 +163,35 @@ public class ReadOnlySqlService {
             result.put("dialect", desc.dialect());
             result.put("databaseVersion", desc.databaseVersion());
             result.put("postgisVersion", desc.postgisVersion());
+            result.put("includeColumns", withCols);
             result.put("tableCount", desc.tables().size());
             result.put("truncated", desc.truncated());
-            result.put("tables", desc.tables());
+
+            if (!withCols) {
+                Map<String, SqlSemanticService.TableSemantics> semByTable = Map.of();
+                if (semanticService != null && !desc.tables().isEmpty()) {
+                    List<String> names = desc.tables().stream().map(ReadOnlySqlExecutor.TableSchemaInfo::tableName).toList();
+                    String resolvedSchema = desc.tables().get(0).schema();
+                    semByTable = semanticService.loadForTables(resolved.datasourceId(), resolvedSchema, names).tablesByLowerName();
+                }
+                result.put("tables", formatBriefTables(desc.tables(), semByTable));
+                if (!matchedMetrics.isEmpty()) {
+                    result.put("matchedMetrics", matchedMetrics);
+                }
+            } else if (semanticService != null && !desc.tables().isEmpty()) {
+                List<String> names = desc.tables().stream().map(ReadOnlySqlExecutor.TableSchemaInfo::tableName).toList();
+                String resolvedSchema = desc.tables().get(0).schema();
+                SqlSemanticService.SemanticBundle bundle = semanticService.loadForTables(resolved.datasourceId(), resolvedSchema, names);
+                result.put("tables", enrichTablesWithSemantics(desc.tables(), bundle.tablesByLowerName()));
+                if (!bundle.logicalRelations().isEmpty()) {
+                    result.put("logicalRelations", bundle.logicalRelations());
+                }
+                if (!bundle.semanticMetrics().isEmpty()) {
+                    result.put("semanticMetrics", bundle.semanticMetrics());
+                }
+            } else {
+                result.put("tables", desc.tables());
+            }
             return result;
         } catch (RuntimeException e) {
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
@@ -140,7 +215,7 @@ public class ReadOnlySqlService {
         long startNs = System.nanoTime();
         String validatedSql;
         try {
-            validatedSql = guard.validateReadOnlySql(rawSql);
+            guard.validateReadOnlySql(rawSql);
         } catch (BusinessException e) {
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
             audit(ctx, "sql_query_readonly", "ds:" + (datasourceId == null ? "main" : datasourceId), "DENY", elapsedMs, "SQL_GUARD_" + e.getCode());
@@ -148,6 +223,13 @@ public class ReadOnlySqlService {
         }
 
         ResolvedSource resolved = resolveSource(datasourceId);
+        try {
+            validatedSql = guard.validateReadOnlySql(rawSql, resolved.executor().dialect());
+        } catch (BusinessException e) {
+            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+            audit(ctx, "sql_query_readonly", "ds:" + resolved.datasourceId(), "DENY", elapsedMs, "SQL_GUARD_" + e.getCode());
+            throw e;
+        }
         int maxRows = requestedMaxRows == null
                 ? properties.getSqlDefaultJsonRows()
                 : Math.max(1, Math.min(properties.getSqlMaxJsonRows(), requestedMaxRows));
@@ -163,19 +245,63 @@ public class ReadOnlySqlService {
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
             audit(ctx, "sql_query_readonly", "ds:" + resolved.datasourceId(), "ALLOW", elapsedMs, "");
 
+            List<Map<String, Object>> finalRows = qr.rows();
+            Set<String> allRedacted = new LinkedHashSet<>(qr.redactedColumns());
+            List<String> allNotices = new ArrayList<>(qr.notices());
+
+            if (semanticService != null && !finalRows.isEmpty()) {
+                SqlSemanticService.GovernanceMaskPolicy maskPolicy =
+                        semanticService.loadMaskingPolicyForSql(resolved.datasourceId(), validatedSql);
+                if (!maskPolicy.isEmpty()) {
+                    Set<String> govMasked = new LinkedHashSet<>();
+                    finalRows = semanticService.applyGovernanceMasking(qr.columns(), finalRows, maskPolicy, govMasked);
+                    if (!govMasked.isEmpty()) {
+                        allRedacted.addAll(govMasked);
+                        allNotices.add("已按数据资产脱敏策略掩码列: " + String.join(", ", govMasked));
+                    }
+                }
+            }
+
+            Map<String, String> defaultFilters = semanticService == null
+                    ? Map.of()
+                    : semanticService.loadDefaultFilters(resolved.datasourceId(), guard.extractReferencedTables(validatedSql));
+            for (String inlineNotice : SqlInlineNoticeChecker.collectNotices(validatedSql, resolved.executor().dialect(), defaultFilters)) {
+                if (!allNotices.contains(inlineNotice)) {
+                    allNotices.add(inlineNotice);
+                }
+            }
+
+            ReadOnlySqlExecutor.SqlQueryResult effectiveQr = new ReadOnlySqlExecutor.SqlQueryResult(
+                    qr.dialect(),
+                    qr.executedSql(),
+                    qr.columns(),
+                    finalRows,
+                    finalRows.size(),
+                    qr.truncated(),
+                    qr.elapsedMs(),
+                    List.copyOf(allRedacted),
+                    List.copyOf(allNotices)
+            );
+
+            Map<String, Object> chartHint = SqlChartHintInferrer.infer(effectiveQr.columns(), effectiveQr.rows(), effectiveQr.executedSql());
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("datasourceId", resolved.datasourceId());
             result.put("datasourceName", resolved.name());
-            result.put("dialect", qr.dialect());
-            result.put("executedSql", qr.executedSql());
-            result.put("columns", qr.columns());
-            result.put("rows", qr.rows());
-            result.put("rowCount", qr.rowCount());
+            result.put("dialect", effectiveQr.dialect());
+            result.put("executedSql", effectiveQr.executedSql());
+            result.put("columns", effectiveQr.columns());
+            result.put("rows", effectiveQr.rows());
+            result.put("rowCount", effectiveQr.rowCount());
             result.put("maxRowsApplied", maxRows);
-            result.put("truncated", qr.truncated());
-            result.put("elapsedMs", qr.elapsedMs());
-            result.put("redactedColumns", qr.redactedColumns());
-            result.put("notices", qr.notices());
+            result.put("truncated", effectiveQr.truncated());
+            result.put("elapsedMs", effectiveQr.elapsedMs());
+            result.put("redactedColumns", effectiveQr.redactedColumns());
+            result.put("notices", effectiveQr.notices());
+            result.put("chartHint", chartHint);
+            if (resultSnapshots != null) {
+                resultSnapshots.recordIfApplicable(ctx, resolved.datasourceId(), resolved.name(), effectiveQr, chartHint)
+                        .ifPresent(snap -> result.put("snapshotId", snap.get("snapshotId")));
+            }
             return result;
         } catch (RuntimeException e) {
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
@@ -201,7 +327,7 @@ public class ReadOnlySqlService {
         long startNs = System.nanoTime();
         String validatedSql;
         try {
-            validatedSql = guard.validateReadOnlySql(rawSql);
+            guard.validateReadOnlySql(rawSql);
         } catch (BusinessException e) {
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
             audit(ctx, "sql_export_to_workspace", "ds:" + (datasourceId == null ? "main" : datasourceId), "DENY", elapsedMs, "SQL_GUARD_" + e.getCode());
@@ -209,6 +335,13 @@ public class ReadOnlySqlService {
         }
 
         ResolvedSource resolved = resolveSource(datasourceId);
+        try {
+            validatedSql = guard.validateReadOnlySql(rawSql, resolved.executor().dialect());
+        } catch (BusinessException e) {
+            long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+            audit(ctx, "sql_export_to_workspace", "ds:" + resolved.datasourceId(), "DENY", elapsedMs, "SQL_GUARD_" + e.getCode());
+            throw e;
+        }
         SqlWorkspaceBridge.ThreadLocation loc = workspaceBridge.locate(ctx);
         String normFormat = (format == null || format.isBlank()) ? "csv" : format.trim().toLowerCase(Locale.ROOT);
         SqlWorkspaceBridge.PreparedExport prepared = workspaceBridge.prepareExportFile(loc, fileName, normFormat);
@@ -294,7 +427,8 @@ public class ReadOnlySqlService {
         DataSourceConfigDto.ConnInfo info = dataSourceService.getConnInfo(targetId);
         ReadOnlySqlExecutor executor = findExecutor(info.dsType())
                 .orElseThrow(() -> new BusinessException(400,
-                        "数据源「" + info.name() + "」（类型: " + info.dsType() + "）暂未接入只读 SQL 分析，现阶段仅支持 PostGIS/PostgreSQL"));
+                        "数据源「" + info.name() + "」（类型: " + info.dsType()
+                                + "）暂未接入只读 SQL 分析，当前支持 PostGIS/PostgreSQL、MySQL、Trino/Iceberg、达梦、Oracle"));
         return new ResolvedSource(targetId, info.name(), info, executor);
     }
 
@@ -364,6 +498,80 @@ public class ReadOnlySqlService {
 
     private static String str(Object v) {
         return v == null ? "" : String.valueOf(v).trim();
+    }
+
+    private static List<Map<String, Object>> formatBriefTables(
+            List<ReadOnlySqlExecutor.TableSchemaInfo> tables,
+            Map<String, SqlSemanticService.TableSemantics> semanticsByLower
+    ) {
+        List<Map<String, Object>> out = new ArrayList<>(tables.size());
+        for (ReadOnlySqlExecutor.TableSchemaInfo t : tables) {
+            SqlSemanticService.TableSemantics ts = semanticsByLower.get(t.tableName().toLowerCase(Locale.ROOT));
+            String comment = t.comment() == null ? "" : t.comment().trim();
+            if (ts != null && !ts.displayName().isBlank() && !ts.displayName().equals(t.tableName())) {
+                comment = comment.isEmpty() ? ts.displayName() : (ts.displayName() + " · " + comment);
+            }
+            Map<String, Object> tm = new LinkedHashMap<>();
+            tm.put("schema", t.schema());
+            tm.put("tableName", t.tableName());
+            tm.put("comment", comment);
+            tm.put("estimatedRows", t.estimatedRows());
+            out.add(tm);
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> enrichTablesWithSemantics(
+            List<ReadOnlySqlExecutor.TableSchemaInfo> tables,
+            Map<String, SqlSemanticService.TableSemantics> semanticsByLower
+    ) {
+        List<Map<String, Object>> out = new ArrayList<>(tables.size());
+        for (ReadOnlySqlExecutor.TableSchemaInfo t : tables) {
+            SqlSemanticService.TableSemantics ts = semanticsByLower.get(t.tableName().toLowerCase(Locale.ROOT));
+            Map<String, Object> tm = new LinkedHashMap<>();
+            tm.put("schema", t.schema());
+            tm.put("tableName", t.tableName());
+            tm.put("tableType", t.tableType());
+            tm.put("comment", t.comment());
+            tm.put("estimatedRows", t.estimatedRows());
+            if (t.indexes() != null && !t.indexes().isEmpty()) {
+                tm.put("indexes", t.indexes());
+            }
+            if (ts != null) {
+                if (!ts.displayName().isBlank() && !ts.displayName().equals(t.tableName())) {
+                    tm.put("displayName", ts.displayName());
+                }
+                if (!ts.description().isBlank()) tm.put("businessDescription", ts.description());
+                if (!ts.domainCategory().isBlank()) tm.put("domainCategory", ts.domainCategory());
+                if (!ts.defaultFilter().isBlank()) tm.put("defaultFilter", ts.defaultFilter());
+            }
+
+            List<Map<String, Object>> colsOut = new ArrayList<>(t.columns().size());
+            for (ReadOnlySqlExecutor.ColumnInfo c : t.columns()) {
+                Map<String, Object> cm = new LinkedHashMap<>();
+                cm.put("name", c.name());
+                cm.put("dataType", c.dataType());
+                cm.put("nullable", c.nullable());
+                cm.put("primaryKey", c.primaryKey());
+                cm.put("comment", c.comment());
+                if (c.geometryType() != null) cm.put("geometryType", c.geometryType());
+                if (c.srid() != null) cm.put("srid", c.srid());
+
+                SqlSemanticService.ColumnSemantics cs = ts == null ? null : ts.columnsByLowerName().get(c.name().toLowerCase(Locale.ROOT));
+                if (cs != null) {
+                    if (!cs.cnName().isBlank() && !cs.cnName().equals(c.name())) cm.put("cnName", cs.cnName());
+                    if (!cs.description().isBlank() && !cs.description().equals(c.comment())) cm.put("businessDescription", cs.description());
+                    if (!cs.synonyms().isEmpty()) cm.put("synonyms", cs.synonyms());
+                    if (!"NONE".equals(cs.valueSourceType())) cm.put("valueSourceType", cs.valueSourceType());
+                    if (!cs.enumValues().isEmpty()) cm.put("enumValues", cs.enumValues());
+                    if (!cs.sampleValues().isEmpty()) cm.put("sampleValues", cs.sampleValues());
+                }
+                colsOut.add(cm);
+            }
+            tm.put("columns", colsOut);
+            out.add(tm);
+        }
+        return out;
     }
 
     private record ResolvedSource(

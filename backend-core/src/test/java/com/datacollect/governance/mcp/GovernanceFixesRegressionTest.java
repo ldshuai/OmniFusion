@@ -121,15 +121,14 @@ class GovernanceFixesRegressionTest {
         when(jdbc.queryForList(contains("FROM task_instance"), eq(92L))).thenReturn(List.of(Map.of(
                 "status", "SUCCESS", "input_rows", 4, "output_rows", 3
         )));
-        when(jdbc.queryForList(contains("FROM ai_operation WHERE step_id"), eq(java.util.UUID.class), eq(stepId)))
+        when(jdbc.queryForList(contains("FROM ai_operation WHERE step_id"), eq(java.util.UUID.class), eq(stepId),eq("task:92")))
                 .thenReturn(List.of());
-        when(jdbc.queryForList(contains("SELECT state FROM ai_step"), eq(String.class), eq(planId)))
-                .thenReturn(List.of("succeeded"));
 
         InstanceReconciler reconciler = new InstanceReconciler(jdbc, ledger, mapper);
         int count = reconciler.reconcileRunningSteps();
         assertEquals(1, count);
         verify(ledger).bindStepOutcome(eq(stepId), eq("succeeded"), eq("task:92"), isNull());
-        verify(jdbc).update(contains("UPDATE ai_plan SET state = ?"), eq("succeeded"), eq(planId));
+        // Only the ledger may refresh the plan, under its transaction and lock.
+        verify(jdbc, never()).update(contains("UPDATE ai_plan"), any(Object[].class));
     }
 }

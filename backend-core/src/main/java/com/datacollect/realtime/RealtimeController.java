@@ -2,6 +2,8 @@ package com.datacollect.realtime;
 
 import com.datacollect.auth.AuthPrincipal;
 import com.datacollect.common.Result;
+import com.datacollect.common.BusinessException;
+import java.util.UUID;
 import com.datacollect.etl.DagModels.DagDefinition;
 import com.datacollect.etl.DagModels.ValidationResult;
 import jakarta.validation.Valid;
@@ -21,6 +23,15 @@ public class RealtimeController {
     public RealtimeController(RealtimeOperatorRegistry operatorRegistry, RealtimeJobManager jobManager) {
         this.operatorRegistry = operatorRegistry;
         this.jobManager = jobManager;
+    }
+
+    public record StopJobReq(UUID executionId) {}
+
+    private Long operator(AuthPrincipal user, String permission) {
+        if (user == null || user.userId() == null) throw new BusinessException(401,"请先登录");
+        if (!user.isAdmin() && !user.hasRole("OPERATOR") && !user.hasPermission(permission))
+            throw new BusinessException(403,"无权控制实时作业");
+        return user.userId();
     }
 
     public record SaveJobReq(@NotBlank String name, DagDefinition dag) {}
@@ -71,13 +82,14 @@ public class RealtimeController {
     }
 
     @PostMapping("/jobs/{id}/start")
-    public Result<Map<String, Object>> start(@PathVariable Long id) {
-        return Result.ok(jobManager.startJob(id));
+    public Result<Map<String, Object>> start(@PathVariable Long id, @AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(jobManager.startJob(id,operator(user,"governance.realtime_start"),null));
     }
 
     @PostMapping("/jobs/{id}/stop")
-    public Result<Map<String, Object>> stop(@PathVariable Long id) {
-        return Result.ok(jobManager.stopJob(id));
+    public Result<Map<String, Object>> stop(@PathVariable Long id, @RequestBody StopJobReq req,
+                                           @AuthenticationPrincipal AuthPrincipal user) {
+        return Result.ok(jobManager.stopJob(id,operator(user,"governance.realtime_stop"),req.executionId()));
     }
 
     @PostMapping("/jobs/{id}/simulate")

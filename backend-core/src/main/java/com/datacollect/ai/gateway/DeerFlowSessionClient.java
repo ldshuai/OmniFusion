@@ -255,6 +255,180 @@ public class DeerFlowSessionClient {
      * 发起流式运行，通过 context 传递受控 omni_tool_token（统一替换旧 omni_service_token）。
      * 不将任何凭据写入 prompt 或模型参数。
      */
+    public String dispatchScope() {
+        return baseUrl()+"|"+properties.getGatewayOwnerUserId()+"|"+properties.getAssistantId();
+    }
+
+    public record DispatchIdentity(String key, String run, String digest) {}
+
+    public record RunEvidence(String upstreamId, String status, String interaction, String question) {
+        public boolean terminal() {
+            return Set.of("success","error","interrupted","timeout","waiting_for_input").contains(status);
+        }
+    }
+
+    /** A missing response never authorizes POST. Only a unique matching server stamp can identify a lost run. */
+    public RunEvidence inspectRun(String thread, long owner, DispatchIdentity identity, String upstream) {
+        String base = "/api/threads/" + enc(thread);
+        if (isBlank(upstream)) {
+            JsonNode list = readEvidence(base + "/runs", owner);
+            if (!list.isArray()) throw uncertain();
+            for (JsonNode candidate : list) {
+                if (!matches(candidate, thread, identity)) continue;
+                if (upstream != null) throw uncertain();
+                upstream = candidate.path("run_id").asText();
+            }
+        }
+        if (isBlank(upstream)) throw uncertain();
+        JsonNode run = verifiedRun(thread, owner, identity, upstream);
+        String status = run.path("status").asText("");
+        String interaction = "unknown";
+        String question=null;
+        if ("waiting_for_input".equals(status)) {
+            interaction = "unknown";
+        } else if (!Set.of("pending","running").contains(status)) {
+            try {
+                var state=readEvidence(base + "/state",owner);
+                if (!state.path("checkpoint_id").isTextual() || state.path("checkpoint_id").asText().isBlank())
+                    throw uncertain();
+                interaction = interactionState(state);
+                if ("interrupted".equals(status) && cancelledBeforeModel(state)) interaction="clear";
+                if ("pending".equals(interaction)) {
+                    var messages=state.path("values").path("messages");
+                    for(int i=messages.size()-1;i>=0;i--){
+                        var item=messages.get(i);
+                        if ("human_input_request".equals(item.path("artifact").path("human_input").path("kind").asText())){
+                            question=item.path("content").asText("");
+                            break;
+                        }
+                    }
+                }
+                if ("pending".equals(interaction) && !"success".equals(status)) interaction="unknown";
+            } catch (BusinessException unavailable) {
+                // Preserve the confirmed terminal answer. An indeterminate interaction still blocks handoff.
+                interaction = "unknown";
+            }
+        }
+        return new RunEvidence(upstream,status,interaction,question);
+    }
+
+    // A confirmed interruption can leave either an empty checkpoint or just the
+    // first model task after a user message. Neither is an approval or a tool wait.
+    static boolean cancelledBeforeModel(JsonNode state) {
+        var tasks=state.path("tasks");
+        var next=state.path("next");
+        var messages=state.at("/values/messages");
+        if (!state.path("checkpoint_id").isTextual() || state.path("checkpoint_id").asText().isBlank()
+                || !tasks.isArray() || !next.isArray() || !messages.isArray()
+                || !hasNoInterrupts(state)) return false;
+        if (messages.isEmpty()) return tasks.isEmpty() && next.isEmpty();
+        if (tasks.size()!=1 || next.size()!=1 || !"model".equals(next.get(0).asText())) return false;
+        var task=tasks.get(0);
+        return "model".equals(task.path("name").asText()) && task.path("interrupts").isArray()
+                && task.path("interrupts").isEmpty() && "human".equals(messages.get(messages.size()-1).path("type").asText());
+    }
+
+    // Gateway ThreadStateResponse omits top-level interrupts. A present malformed
+    // value must not pass via JsonNode.isEmpty(), which is true for scalar nodes.
+    private static boolean hasNoInterrupts(JsonNode state) {
+        return !state.has("interrupts") || (state.path("interrupts").isArray() && state.path("interrupts").isEmpty());
+    }
+
+    static String interactionState(JsonNode state) {
+        if (!hasNoInterrupts(state) || !state.path("next").isArray() || !state.path("next").isEmpty()
+                || !state.path("tasks").isArray() || !state.path("tasks").isEmpty()) return "unknown";
+        JsonNode messages = state.path("values").path("messages");
+        if (!messages.isArray() || messages.isEmpty()) return "unknown";
+        for (int i=messages.size()-1; i>=0; i--) {
+            var message=messages.get(i);
+            String role=message.path("type").asText(message.path("role").asText(""));
+            if (!"tool".equalsIgnoreCase(role) && !"ToolMessage".equalsIgnoreCase(role)) {
+                if (i != messages.size()-1) return "unknown";
+                if (message.has("tool_calls") && (!message.path("tool_calls").isArray()
+                        || !message.path("tool_calls").isEmpty())) return "unknown";
+                return switch (role.toLowerCase(Locale.ROOT)) {
+                    case "ai", "assistant", "aimessage", "human", "humanmessage", "user" -> "clear";
+                    default -> "unknown";
+                };
+            }
+            if ("human_input_request".equals(message.path("artifact").path("human_input").path("kind").asText()))
+                return "pending";
+        }
+        return "unknown";
+    }
+
+    private JsonNode verifiedRun(String thread, long owner, DispatchIdentity identity, String upstream) {
+        var run = readEvidence("/api/threads/" + enc(thread) + "/runs/" + enc(upstream), owner);
+        if (!matches(run, thread, identity) || !upstream.equals(run.path("run_id").asText())) throw uncertain();
+        return run;
+    }
+
+    private static boolean matches(JsonNode run, String thread, DispatchIdentity identity) {
+        JsonNode meta=run.path("metadata");
+        return thread.equals(run.path("thread_id").asText()) && !run.path("run_id").asText("").isBlank()
+                && identity.run().equals(meta.path("omni_run_id").asText())
+                && identity.digest().equals(meta.path("omni_request_digest").asText())
+                && identity.key().equals(meta.path("omni_admission_key").asText());
+    }
+
+    /** Read the exact completed run journal. Never substitute the latest thread's answer. */
+    public String recoverAnswer(String thread, String upstream, long owner) {
+        String path="/api/threads/"+enc(thread)+"/runs/"+enc(upstream)+"/messages?limit=200&after_seq=";
+        long cursor=1;
+        StringBuilder answer=new StringBuilder();
+        boolean finalAnswer=false;
+        Set<String> seen=new HashSet<>();
+        for (int pageNo=0;pageNo<100;pageNo++) {
+            var page=readEvidence(path+cursor,owner);
+            if (!page.path("data").isArray() || !page.path("has_more").isBoolean()) throw uncertain();
+            long prior=cursor;
+            for (var event:page.path("data")) {
+                if (!thread.equals(event.path("thread_id").asText())
+                        || (event.hasNonNull("run_id") && !upstream.equals(event.path("run_id").asText()))) throw uncertain();
+                cursor=Math.max(cursor,event.path("seq").asLong());
+                if (!"llm.ai.response".equals(event.path("event_type").asText())) continue;
+                var msg=event.path("content");
+                if (msg.path("additional_kwargs").path("hide_from_ui").asBoolean()) continue;
+                if (msg.path("additional_kwargs").path("deerflow_error_fallback").asBoolean()) throw uncertain();
+                String messageId=msg.path("id").asText("");
+                if (!messageId.isBlank() && !seen.add(messageId)) continue;
+                int start=answer.length();
+                var content=msg.path("content");
+                if (content.isTextual()) answer.append(content.asText());
+                else if (content.isArray()) for (var block:content) {
+                    if ("text".equals(block.path("type").asText())) answer.append(block.path("text").asText());
+                }
+                finalAnswer=(!msg.has("tool_calls") || msg.path("tool_calls").isArray() && msg.path("tool_calls").isEmpty())
+                        && !answer.substring(start).isBlank();
+            }
+            if (!page.path("has_more").asBoolean()) {
+                if (finalAnswer && !answer.toString().isBlank()) return answer.toString();
+                throw uncertain();
+            }
+            if (prior==cursor) throw uncertain();
+        }
+        throw uncertain();
+    }
+
+    private JsonNode readEvidence(String path, long owner) {
+        ensureEnabled();
+        try {
+            var request=internalRequestBuilder(baseUrl()+path,owner).timeout(Duration.ofSeconds(12)).GET().build();
+            var response=httpClient.send(request,HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode()!=200) throw uncertain();
+            return objectMapper.readTree(response.body());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw uncertain();
+        } catch (Exception e) {
+            throw uncertain();
+        }
+    }
+
+    private static BusinessException uncertain() {
+        return new BusinessException(503,"上游执行结果待核实，禁止重复提交");
+    }
+
     public void streamRun(
             String threadId,
             String requestId,
@@ -266,6 +440,21 @@ public class DeerFlowSessionClient {
             List<String> toolScopes,
             Consumer<String> onUpstreamRunId,
             Consumer<GatewayEvent> onEvent
+    ) {
+        streamRun(threadId,requestId,ownerDigest,modelId,userText,pageContext,fileRefs,toolScopes,onUpstreamRunId,onEvent,null);
+    }
+
+    public void streamRun(
+            String threadId,
+            String requestId,
+            String ownerDigest,
+            String modelId,
+            String userText,
+            Map<String, Object> pageContext,
+            List<String> fileRefs,
+            List<String> toolScopes,
+            Consumer<String> onUpstreamRunId,
+            Consumer<GatewayEvent> onEvent, DispatchIdentity identity
     ) {
         ensureEnabled();
         String validatedModel = resolveAndValidateModel(modelId);
@@ -286,7 +475,16 @@ public class DeerFlowSessionClient {
         Map<String, Object> payload = buildStreamPayload(requestId, validatedModel, userText, pageContext, fileRefs, toolToken, toolScopes);
         long startNs = System.nanoTime();
         try {
-            HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/stream", parseOwnerIdFromDigest(ownerDigest))
+            Long owner = parseOwnerIdFromDigest(ownerDigest);
+            if (identity != null && owner == null) throw uncertain();
+            var builder = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/stream", owner);
+            if (identity != null) {
+                builder.header("Idempotency-Key", identity.key());
+                payload.put("on_disconnect","continue");
+                payload.put("metadata",Map.of("omni_run_id",identity.run(),
+                        "omni_request_digest",identity.digest(),"omni_admission_key",identity.key()));
+            }
+            HttpRequest req = builder
                     .timeout(Duration.ofSeconds(Math.max(30, properties.getGatewayTimeoutSeconds())))
                     .header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
@@ -295,14 +493,27 @@ public class DeerFlowSessionClient {
                     .build();
 
             HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
-            if (resp.statusCode() >= 400) {
+            if (resp.statusCode() != 200) {
+                resp.body().close();
                 auditLogger.record(requestId, ownerDigest, "gateway.stream", "", threadId, "DENY", elapsedMs(startNs), "HTTP_" + resp.statusCode());
                 throw new BusinessException(resp.statusCode() == 401 || resp.statusCode() == 403 ? 502 : 503,
                         "DeerFlow 流式请求被拒绝或不可用，状态码: " + resp.statusCode());
             }
 
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
-                parseSseStream(reader, onUpstreamRunId, onEvent);
+                if (identity != null) {
+                    String prefix="/api/threads/"+enc(threadId)+"/runs/";
+                    String location=resp.headers().firstValue("Content-Location").orElse("");
+                    if (!location.startsWith(prefix) || !location.substring(prefix.length()).matches("[a-zA-Z0-9_-]{1,160}")) throw uncertain();
+                    String upstream=location.substring(prefix.length());
+                    // Binding this ID also authorizes deferred cancellation. Do not trust
+                    // a syntactically valid Location for a different turn on this thread.
+                    verifiedRun(threadId, owner, identity, upstream);
+                    onUpstreamRunId.accept(upstream);
+                    parseSseStream(reader, observed -> {
+                        if (!observed.equals(upstream)) throw uncertain();
+                    }, onEvent);
+                } else parseSseStream(reader, onUpstreamRunId, onEvent);
             }
             auditLogger.record(requestId, ownerDigest, "gateway.stream", "", threadId, "ALLOW", elapsedMs(startNs), "OK");
         } catch (BusinessException e) {
@@ -365,16 +576,31 @@ public class DeerFlowSessionClient {
     }
 
     public void cancelRun(String threadId, String upstreamRunId, Long omniOwnerId) {
-        if (!properties.isEnabled() || isBlank(threadId) || isBlank(upstreamRunId)) return;
+        cancelConfirmed(threadId,upstreamRunId,omniOwnerId);
+    }
+
+    public boolean cancelConfirmed(String threadId, String upstreamRunId, Long omniOwnerId) {
+        if (!properties.isEnabled() || isBlank(threadId) || isBlank(upstreamRunId)) return false;
         try {
             HttpRequest req = internalRequestBuilder(baseUrl() + "/api/threads/" + enc(threadId) + "/runs/" + enc(upstreamRunId) + "/cancel", omniOwnerId)
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8))
                     .build();
-            httpClient.send(req, HttpResponse.BodyHandlers.discarding());
+            int status = httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode();
+            if (status != 409) return status >= 200 && status < 300;
+            // A lost acknowledgement can leave the run already interrupted. Verify the exact run.
+            HttpRequest probe = internalRequestBuilder(baseUrl()+"/api/threads/"+enc(threadId)+"/runs/"+enc(upstreamRunId),
+                    omniOwnerId).timeout(Duration.ofSeconds(5)).GET().build();
+            var response = httpClient.send(probe,HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode()!=200) return false;
+            JsonNode record = objectMapper.readTree(response.body());
+            return upstreamRunId.equals(record.path("run_id").asText()) && threadId.equals(record.path("thread_id").asText())
+                    && "interrupted".equals(record.path("status").asText());
         } catch (Exception e) {
             log.warn("DeerFlow cancelRun failed: {}", e.getClass().getSimpleName());
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -625,6 +851,14 @@ public class DeerFlowSessionClient {
         return body;
     }
 
+    private void captureRunId(String eventType, String raw, Consumer<String> callback) {
+        if (!"metadata".equals(eventType) || callback==null) return;
+        String id;
+        try { id = objectMapper.readTree(raw).path("run_id").asText(""); }
+        catch (java.io.IOException malformed) { return; }
+        if (!id.isBlank()) callback.accept(id);
+    }
+
     private void parseSseStream(BufferedReader reader,
                                 Consumer<String> onUpstreamRunId,
                                 Consumer<GatewayEvent> onEvent) throws Exception {
@@ -635,13 +869,7 @@ public class DeerFlowSessionClient {
             if (line.isEmpty()) {
                 if (data.length() > 0) {
                     String raw = data.toString();
-                    if ("metadata".equals(eventType) && onUpstreamRunId != null) {
-                        try {
-                            JsonNode n = objectMapper.readTree(raw);
-                            String rid = n.path("run_id").asText("");
-                            if (!rid.isBlank()) onUpstreamRunId.accept(rid);
-                        } catch (Exception ignored) {}
-                    }
+                    captureRunId(eventType,raw,onUpstreamRunId);
                     onEvent.accept(new GatewayEvent(eventType, raw));
                     data.setLength(0);
                 }
@@ -654,6 +882,7 @@ public class DeerFlowSessionClient {
             }
         }
         if (data.length() > 0) {
+            captureRunId(eventType,data.toString(),onUpstreamRunId);
             onEvent.accept(new GatewayEvent(eventType, data.toString()));
         }
     }

@@ -86,7 +86,7 @@
             <button
               type="button"
               class="rp-row-main"
-              :disabled="attachingId === f.id"
+              :disabled="attachingId !== null"
               @click="attach(f)"
             >
               <span class="rp-badge kind-file">
@@ -144,19 +144,22 @@ const breadcrumbs = computed(() => {
   })
 })
 
+let directoryRequest = 0
 watch(
   () => props.open,
   async (val) => {
+    directoryRequest++
     if (!val) return
     currentFolder.value = '/'
     keyword.value = ''
     await loadCurrentFolder()
     await nextTick()
-    setTimeout(() => searchInput.value?.focus(), 100)
+    if (props.open) searchInput.value?.focus()
   },
 )
 
 async function loadCurrentFolder() {
+  const request = ++directoryRequest
   loading.value = true
   loadError.value = ''
   const path = currentFolder.value
@@ -165,12 +168,14 @@ async function loadCurrentFolder() {
       http.get('/files/folders', { params: { folderPath: path } }),
       http.get('/files', { params: { folderPath: path } }),
     ])
+    if (request !== directoryRequest) return
     folders.value = Array.isArray(folderRes) ? folderRes : []
     files.value = Array.isArray(fileRes) ? fileRes : fileRes?.items || fileRes?.records || []
   } catch {
+    if (request !== directoryRequest) return
     loadError.value = '加载平台目录失败，请重试'
   } finally {
-    loading.value = false
+    if (request === directoryRequest) loading.value = false
   }
 }
 
@@ -227,6 +232,9 @@ function formatMeta(f: any) {
 }
 
 async function attach(f: any) {
+  if (attachingId.value !== null || loading.value || loadError.value) return
+  const draft = s.draftFiles
+  const request = directoryRequest
   const resourceRef = `file:${f.id}`
   if (isAttached(f.id)) {
     emit('update:open', false)
@@ -238,16 +246,19 @@ async function attach(f: any) {
       resourceRef,
       conversationId: s.activeId || undefined,
     })
-    s.draftFiles.push({ ...registered, name: registered.name || f.name })
-    emit('update:open', false)
+    if (!draft.some(item => item.resourceRef === resourceRef)) {
+      draft.push({ ...registered, name: registered.name || f.name })
+    }
+    if (draft === s.draftFiles && request === directoryRequest) emit('update:open', false)
   } catch {
-    message.error('添加平台文件失败，请确认文件权限与大小限制')
+    if (draft === s.draftFiles) message.error('添加平台文件失败，请确认文件权限与大小限制')
   } finally {
     attachingId.value = null
   }
 }
 
 function pickFirst() {
+  if (loading.value || loadError.value) return
   if (filteredFolders.value.length && !filteredFiles.value.length) {
     enterChildFolder(filteredFolders.value[0])
   } else if (filteredFiles.value.length) {

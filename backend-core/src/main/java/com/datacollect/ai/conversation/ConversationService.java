@@ -1,8 +1,15 @@
 package com.datacollect.ai.conversation;
 
 import com.datacollect.ai.execution.PlanService;
+import com.datacollect.ai.execution.PlanStateTransitions;
+import com.datacollect.ai.execution.ExecutionControlService;
+import com.datacollect.ai.execution.UpstreamCancellation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.datacollect.ai.sandbox.GisArtifacts;
 import com.datacollect.ai.sql.SqlAnalysisArtifacts;
+import com.datacollect.ai.sql.SqlResultSnapshots;
 import com.datacollect.ai.sandbox.GisJobFeed;
 import com.datacollect.ai.gateway.DeerFlowSessionClient;
 import com.datacollect.common.BusinessException;
@@ -10,7 +17,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -34,6 +41,9 @@ public class ConversationService {
 
     public record RunHandle(UUID runId, String eventsUrl, boolean reused) {}
 
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private FollowUpService followUps;
     private final JdbcTemplate jdbc;
     private final DeerFlowSessionClient deerFlow;
     private final PlanService planService;
@@ -43,6 +53,14 @@ public class ConversationService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private GisJobFeed gisFeed;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExecutionControlService controls;
+    @org.springframework.beans.factory.annotation.Autowired
+    private UpstreamCancellation notifications;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private RunDispatchService runDispatch;
 
     private final Set<UUID> liveRuns = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor = Executors.newCachedThreadPool();
@@ -70,6 +88,26 @@ public class ConversationService {
                     em.send(SseEmitter.event().comment("heartbeat"));
                 } catch (Exception ex) {
                     removeEmitter(entry.getKey(), em);
+                }
+            }
+        }
+    }
+
+    private final Map<SseEmitter,Long> delivered = new ConcurrentHashMap<>();
+
+    // A dispatch lease can belong to another node, including after a restart.
+    // Use the same durable seq for local push, remote catch-up and browser replay.
+    @Scheduled(fixedDelay=1500)
+    public void deliverRemoteCancellations() {
+        for(UUID run:emitters.keySet()){
+            synchronized(streamLock(run)){
+                var subscribers=emitters.get(run);
+                if(subscribers==null || subscribers.isEmpty())continue;
+                long after=subscribers.stream().mapToLong(em->delivered.getOrDefault(em,0L)).min().orElse(0);
+                for(var ev:jdbc.queryForList("""
+                        SELECT seq,kind,payload FROM ai_event WHERE run_id=? AND seq>? ORDER BY seq LIMIT 512
+                        """,run,after)){
+                    notifySubscribers(run,((Number)ev.get("seq")).longValue(),(String)ev.get("kind"),ev.get("payload"));
                 }
             }
         }
@@ -165,6 +203,8 @@ public class ConversationService {
         Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
         String cleanProjectId = (projectId == null || projectId.isBlank()) ? null : projectId.trim();
         String threadId = String.valueOf(conv.get("thread_id"));
+        if(followUps!=null)followUps.reserveMove(ownerId,conversationId);
+        try {
         deerFlow.setThreadProject(threadId, cleanProjectId, ownerId);
         long newRev = ((Number) conv.get("revision")).longValue() + 1;
         jdbc.update(
@@ -172,6 +212,9 @@ public class ConversationService {
                 cleanProjectId, newRev, conversationId, ownerId
         );
         return toPublicConversation(requireOwnedConversation(ownerId, conversationId));
+        } finally {
+            if(followUps!=null)followUps.releaseMove(conversationId);
+        }
     }
 
     public void detachConversationsByProject(String projectId) {
@@ -300,8 +343,31 @@ public class ConversationService {
             }
         }
 
+        List<UUID> assistantMsgIds = items.stream()
+                .filter(m -> "assistant".equals(m.get("role")))
+                .map(m -> {
+                    try {
+                        return UUID.fromString(String.valueOf(m.get("id")));
+                    } catch (Exception ignored) {
+                        return null;
+                    }
+                })
+                .filter(Objects::nonNull)
+                .toList();
+        if (!assistantMsgIds.isEmpty()) {
+            Map<String, List<Map<String, Object>>> sqlSnapsByMsg =
+                    SqlResultSnapshots.forMessages(jdbc, objectMapper, ownerId, assistantMsgIds);
+            for (var item : items) {
+                List<Map<String, Object>> snaps = sqlSnapsByMsg.get(String.valueOf(item.get("id")));
+                if (snaps != null && !snaps.isEmpty()) {
+                    item.put("sqlResults", snaps);
+                }
+            }
+        }
+
         List<Map<String, Object>> latestRuns = jdbc.queryForList(
-                "SELECT id, state, last_seq FROM ai_run WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1",
+                "SELECT id, state, last_seq, plan_id FROM ai_run WHERE conversation_id = ? " +
+                "ORDER BY (state = 'running') DESC, created_at DESC, id DESC LIMIT 1",
                 conversationId
         );
         Map<String, Object> activeRun = null;
@@ -315,12 +381,14 @@ public class ConversationService {
                     FROM ai_event WHERE run_id=?
                     """,latestRuns.get(0).get("id"));
                 lastSeq=((Number)snapshot.get("seq")).longValue();
-                activeRun = Map.of(
-                        "partialBody", snapshot.get("body"),
-                        "runId", String.valueOf(latestRuns.get(0).get("id")),
-                        "state", "running",
-                        "lastSeq", lastSeq
-                );
+                var current = latestRuns.get(0);
+                activeRun = new LinkedHashMap<>();
+                activeRun.put("partialBody", snapshot.get("body"));
+                activeRun.put("runId", current.get("id").toString());
+                activeRun.put("state", "running");
+                activeRun.put("lastSeq", lastSeq);
+                // 跨会话继续时，绑定的计划可能与本会话最近更新的计划不同。
+                activeRun.put("planId", Objects.toString(current.get("plan_id"), null));
             }
         }
 
@@ -331,9 +399,7 @@ public class ConversationService {
                 UUID.class, conversationId, ownerId
         );
         if (!planIds.isEmpty()) {
-            try {
-                latestPlan = planService.getPlan(ownerId, planIds.get(0));
-            } catch (Exception ignored) {}
+            latestPlan = planService.getPlan(ownerId, planIds.get(0));
         }
 
         List<Map<String, Object>> toolOps = jdbc.queryForList(
@@ -357,6 +423,11 @@ public class ConversationService {
         out.put("items", items);
         out.put("lastSeq", lastSeq);
         out.put("activeRun", activeRun);
+        if (followUps!=null && followUps.durable() && beforeOrdinal==null) {
+            var summary=followUps.summary(conversationId);
+            out.put("inboxRevision",summary.get("inbox_revision"));
+            out.put("inbox",summary);
+        }
         out.put("plan", latestPlan);
         out.put("toolActivities", toolSummaries);
         if (beforeOrdinal==null && gisFeed!=null) gisFeed.addSnapshot(ownerId,conversationId,out);
@@ -390,8 +461,13 @@ public class ConversationService {
         return toPublicConversation(requireOwnedConversation(ownerId,child));
     }
 
+    @Transactional
     public Map<String, Object> updateConversation(Long ownerId, UUID conversationId, Map<String, Object> patch) {
         Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        if(followUps!=null && Boolean.parseBoolean(String.valueOf(patch.get("archived")))){
+            conv=lockConversation(ownerId,conversationId);
+            followUps.guardChange(conversationId);
+        }
         long currentRev = ((Number) conv.get("revision")).longValue();
         if (patch.containsKey("revision") && patch.get("revision") != null) {
             long reqRev = Long.parseLong(String.valueOf(patch.get("revision")));
@@ -425,28 +501,47 @@ public class ConversationService {
                 "archived", archived, "modelId", model, "revision", newRev);
     }
 
+    Map<String,Object> lockConversation(Long owner, UUID id) {
+        var rows = jdbc.queryForList("""
+                SELECT * FROM ai_conversation WHERE id=? AND owner_id=? AND deleted_at IS NULL FOR UPDATE
+                """,id,owner);
+        if (rows.isEmpty()) throw new BusinessException(404,"会话不存在或无权访问");
+        return rows.get(0);
+    }
+
+    @Transactional
     public void deleteConversation(Long ownerId, UUID conversationId) {
-        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
-        List<UUID> runningRuns = jdbc.queryForList(
-                "SELECT id FROM ai_run WHERE conversation_id = ? AND state = 'running' LIMIT 1",
-                UUID.class, conversationId
-        );
-        if (!runningRuns.isEmpty()) {
-            throw new BusinessException(409, "当前会话存在运行中的任务（runId=" + runningRuns.get(0) + "），请先停止或等待任务完成");
-        }
-        List<UUID> runningPlans = jdbc.queryForList(
-                "SELECT id FROM ai_plan WHERE conversation_id = ? AND owner_id = ? AND state IN ('running') LIMIT 1",
-                UUID.class, conversationId, ownerId
-        );
-        if (!runningPlans.isEmpty()) {
-            throw new BusinessException(409, "当前会话存在执行中的多步计划（planId=" + runningPlans.get(0) + "），请先完成或取消计划");
-        }
-        jdbc.update(
-                "UPDATE ai_conversation SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND owner_id = ?",
-                conversationId, ownerId
-        );
+        jdbc.queryForList("""
+                SELECT id FROM ai_plan WHERE owner_id=? AND (conversation_id=? OR id IN
+                  (SELECT plan_id FROM ai_run WHERE conversation_id=?)) ORDER BY id FOR UPDATE
+                """,ownerId,conversationId,conversationId);
+        var conv = lockConversation(ownerId,conversationId);
+        if(followUps!=null)followUps.guardChange(conversationId);
+        var blockers = jdbc.queryForList("""
+                WITH plans AS (SELECT id,state FROM ai_plan WHERE conversation_id=?),
+                     runs AS (SELECT id,state FROM ai_run WHERE conversation_id=? OR plan_id IN (SELECT id FROM plans))
+                SELECT '仍有回答正在生成，请先停止或等待完成' WHERE EXISTS (SELECT FROM runs WHERE state='running')
+                UNION ALL SELECT '计划仍在执行，请先核对进度' WHERE EXISTS (SELECT FROM plans WHERE state='running')
+                UNION ALL SELECT '业务任务仍在执行或等待对账' WHERE
+                  EXISTS (SELECT FROM ai_step WHERE plan_id IN (SELECT id FROM plans) AND state IN ('running','accepted','unknown'))
+                  OR EXISTS (SELECT FROM ai_operation o LEFT JOIN ai_step s ON o.step_id=s.id
+                    WHERE (o.run_id IN (SELECT id FROM runs) OR s.plan_id IN (SELECT id FROM plans))
+                    AND o.state IN ('pending','unknown','accepted'))
+                  OR EXISTS (SELECT FROM ai_gis_job WHERE conversation_id=? AND
+                    (execution_state IN ('queued','running','unknown') OR delivery_state IN ('pending_resume','resuming')))
+                  OR EXISTS (SELECT FROM ai_stream_execution x JOIN ai_operation o ON x.operation_id=o.id
+                    WHERE x.ended_at IS NULL AND o.run_id IN (SELECT id FROM runs))
+                UNION ALL SELECT '停止请求仍在核实，请稍后再试' WHERE EXISTS (
+                  SELECT FROM ai_control_request WHERE (conversation_id=? OR run_id IN (SELECT id FROM runs)
+                    OR plan_id IN (SELECT id FROM plans)) AND (result->>'stopState' IN ('requested','unknown')
+                    OR result->>'upstreamState'='pending'))
+                """,String.class,conversationId,conversationId,conversationId,conversationId);
+        if (!blockers.isEmpty()) throw new BusinessException(409,blockers.get(0));
+        jdbc.update("UPDATE ai_conversation SET deleted_at=now(),updated_at=now() WHERE id=?",conversationId);
         String threadId = String.valueOf(conv.get("thread_id"));
-        executor.submit(() -> deerFlow.deleteThread(threadId, ownerId));
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { executor.submit(() -> deerFlow.deleteThread(threadId,ownerId)); }
+        });
     }
 
     public Map<String, Object> getContextUsage(Long ownerId, UUID conversationId) {
@@ -575,7 +670,25 @@ public class ConversationService {
             String modelId,
             List<String> toolScopes
     ) {
-        Map<String, Object> conv = requireOwnedConversation(ownerId, conversationId);
+        if (followUps!=null) {
+            if(planId!=null)jdbc.queryForList("SELECT id FROM ai_plan WHERE id=? AND owner_id=? FOR UPDATE",planId,ownerId);
+            lockConversation(ownerId,conversationId);
+            followUps.guard(conversationId,false);
+        }
+        return placeAcceptedRun(planId,ownerId,conversationId,clientMessageId,text,page,fileRefs,resourceRefs,modelId,toolScopes);
+    }
+
+    String legacyDigest(String text,String model,List<String> files,List<Map<String,Object>> refs,Map<String,Object> page) {
+        return sha256(text.trim()+"|"+model+"|"+files+"|"+toJson(normalizeAndCheckResourceRefs(refs))+"|"+toJson(page));
+    }
+
+    RunHandle placeAcceptedRun(UUID planId,Long ownerId,UUID conversationId,String clientMessageId,
+                               String text,Map<String,Object> page,List<String> fileRefs,
+                               List<Map<String,Object>> resourceRefs,String modelId,List<String> toolScopes) {
+        if (planId!=null && jdbc.queryForList("""
+                SELECT id FROM ai_plan WHERE id=? AND owner_id=? AND state='running' FOR UPDATE
+                """,planId,ownerId).isEmpty()) throw new BusinessException(409,"计划已变更，无法创建绑定运行");
+        Map<String, Object> conv = lockConversation(ownerId, conversationId);
         if (clientMessageId == null || clientMessageId.isBlank() || clientMessageId.trim().startsWith("gis-completed:")) {
             throw new BusinessException(400, "缺少 clientMessageId");
         }
@@ -613,8 +726,8 @@ public class ConversationService {
 
         UUID runId = UUID.randomUUID();
         int inserted = jdbc.update(
-                    "INSERT INTO ai_run (id, conversation_id, client_message_id, request_digest, state, last_seq) " +
-                    "VALUES (?, ?, ?, ?, 'running', 0) ON CONFLICT DO NOTHING",
+                    "INSERT INTO ai_run (id, conversation_id, client_message_id, request_digest, state, last_seq, upstream_dispatched) " +
+                    "VALUES (?, ?, ?, ?, 'running', 0, false) ON CONFLICT DO NOTHING",
                     runId, conversationId, clientMessageId.trim(), digest
             );
         if (inserted == 0) {
@@ -645,8 +758,15 @@ public class ConversationService {
                 "INSERT INTO ai_message (id, conversation_id, ordinal, role, body, artifacts) VALUES (?, ?, ?, 'user', ?, CAST(? AS JSONB))",
                 messageId, conversationId, nextOrd, text.trim(), toJson(msgArtifacts)
         );
-        jdbc.update("UPDATE ai_run SET basis_message_id=?, plan_id=?, page_ref=?, tab_id=?, without_memory=? WHERE id=?",
-                messageId, planId, page == null ? null : page.get("pageRef"), page == null ? null : page.get("tabId"), page != null && Boolean.TRUE.equals(page.get("withoutMemory")), runId);
+        try {
+            jdbc.update("UPDATE ai_run SET basis_message_id=?, plan_id=?, page_ref=?, tab_id=?, without_memory=? WHERE id=?",
+                    messageId, planId, page == null ? null : page.get("pageRef"), page == null ? null : page.get("tabId"),
+                    page != null && Boolean.TRUE.equals(page.get("withoutMemory")), runId);
+        } catch (DuplicateKeyException e) {
+            // idx_ai_plan_active_run 也覆盖从其他会话继续的计划。
+            if (planId == null) throw e;
+            throw new BusinessException(409, "该计划已有运行中的任务，请等待完成后刷新");
+        }
         if ("新会话".equals(conv.get("title"))) {
             jdbc.update("UPDATE ai_conversation SET title = ?, updated_at = NOW() WHERE id = ?",
                     truncate(text.trim(), 28), conversationId);
@@ -654,7 +774,7 @@ public class ConversationService {
             jdbc.update("UPDATE ai_conversation SET updated_at = NOW() WHERE id = ?", conversationId);
         }
 
-        appendEvent(runId, "run.started", Map.of("runId", runId.toString(), "modelId", chosenModel));
+        appendLocked(runId, "run.started", Map.of("runId", runId.toString(), "modelId", chosenModel));
         String threadId = String.valueOf(conv.get("thread_id"));
 
         Map<String, Object> enrichedPage = new LinkedHashMap<>(page == null ? Map.of() : page);
@@ -675,7 +795,10 @@ public class ConversationService {
         }
         promptBuf.append(text.trim());
         String prompt = promptBuf.toString();
-        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+        if (runDispatch!=null && runDispatch.enabled()) {
+            runDispatch.create(runId,ownerId,conversationId,conv,chosenModel,prompt,enrichedPage,safeFileRefs,toolScopes,
+                    planId==null ? "user" : "plan_continue");
+        } else org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                 new org.springframework.transaction.support.TransactionSynchronization() {
                     @Override public void afterCommit() {
                         executor.submit(() -> executeUpstreamRun(runId, ownerId, conversationId, threadId,
@@ -685,9 +808,14 @@ public class ConversationService {
         return new RunHandle(runId, "/api/ai/v2/runs/" + runId + "/events", false);
     }
 
+    public void wakeAfterGisDelivery(UUID conversationId) {
+        if (followUps!=null) jdbc.update("UPDATE ai_inbox_schedule SET wake_at=now() WHERE conversation_id=?",conversationId);
+    }
+
     /** Called in the same transaction that claims the durable GIS delivery event. */
     public UUID startGisResume(long ownerId, UUID conversationId, UUID job, String state, boolean withoutMemory) {
-        var conv = requireOwnedConversation(ownerId, conversationId);
+        var conv = lockConversation(ownerId, conversationId);
+        if(followUps!=null)followUps.guard(conversationId,true);
         String key = "gis-completed:" + job;
         UUID runId = UUID.randomUUID();
         String model = (String) conv.get("model");
@@ -696,14 +824,18 @@ public class ConversationService {
                 ? "。查询本任务并用 sandbox_publish_outputs 发布已登记成果及报告。仅对发布成功的文件报告可下载。禁止重新计算。"
                 : "。仅汇报失败或待核实状态，不得发布或重新执行。");
         int inserted = jdbc.update("""
-                INSERT INTO ai_run(id,conversation_id,client_message_id,request_digest,state,without_memory)
-                VALUES(?,?,?,?,'running',?) ON CONFLICT DO NOTHING
+                INSERT INTO ai_run(id,conversation_id,client_message_id,request_digest,state,without_memory,upstream_dispatched)
+                VALUES(?,?,?,?,'running',?,false) ON CONFLICT DO NOTHING
                 """,runId,conversationId,key,sha256(prompt),withoutMemory);
         if (inserted==0) return null;
-        appendEvent(runId,"run.started",Map.of("runId",runId,"modelId",model,"gisJobId",job));
+        appendLocked(runId,"run.started",Map.of("runId",runId,"modelId",model,"gisJobId",job));
         Map<String,Object> page = Map.of("conversationId",conversationId.toString(),
                 "withoutMemory",withoutMemory,"gisEvent",job);
-        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+        if (runDispatch!=null && runDispatch.enabled()) {
+            runDispatch.create(runId,ownerId,conversationId,conv,model,prompt,page,List.of(),
+                    "succeeded".equals(state) ? List.of("sandbox_job_status","sandbox_publish_outputs")
+                            : List.of("sandbox_job_status"), "gis_resume");
+        } else org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                 new org.springframework.transaction.support.TransactionSynchronization() {
                     @Override public void afterCommit() {
                         executor.submit(() -> executeUpstreamRun(runId,ownerId,conversationId,
@@ -741,13 +873,37 @@ public class ConversationService {
             List<String> fileRefs,
             List<String> toolScopes
     ) {
+        executeTurn(runId,ownerId,conversationId,threadId,modelId,userText,page,fileRefs,toolScopes,null,null);
+    }
+
+    void executeDispatched(RunDispatchService.Lease lease, RunDispatchService.Snapshot request,
+                           DeerFlowSessionClient.RunEvidence evidence) {
+        executeTurn(lease.run(),request.owner(),request.conversation(),request.thread(),request.model(),request.prompt(),
+                request.page(),request.files(),request.scopes(),lease,evidence);
+    }
+
+    void failDispatch(RunDispatchService.Lease lease, String reason) {
+        UUID runId=lease.run();
+        finish(runId,"failed",() -> appendLocked(runId,"run.failed",
+                Map.of("runId",runId.toString(),"message",reason)),false,lease,"clear");
+    }
+
+    private void executeTurn(UUID runId, Long ownerId, UUID conversationId, String threadId,
+                             String modelId, String userText, Map<String,Object> page, List<String> fileRefs,
+                             List<String> toolScopes, RunDispatchService.Lease lease,
+                             DeerFlowSessionClient.RunEvidence recovered) {
         liveRuns.add(runId);
+        boolean[] streamEnd = {false};
+        boolean[] hadToolSinceLastText = {false};
+        int[] finalTextStart = {0};
         StringBuilder assistantBuf = new StringBuilder();
         String[] upstreamError = new String[1];
         String[] persistedUpstreamRunId = new String[1];
         Map<String, long[]> usageByMessageId = new LinkedHashMap<>();
         int[] anonUsageSeq = new int[1];
         java.util.function.Consumer<DeerFlowSessionClient.GatewayEvent> eventConsumer = evt -> {
+            if ("end".equals(evt.eventType())) streamEnd[0]=true;
+            if (lease!=null && "gap".equals(evt.eventType())) throw new IllegalStateException("Stream gap");
             List<ParsedStreamItem> items = parseGatewayEvent(evt.eventType(), evt.rawData(), objectMapper);
             for (ParsedStreamItem item : items) {
                 if ("error".equals(item.kind())) {
@@ -769,97 +925,172 @@ public class ConversationService {
                 } else if ("text.delta".equals(item.kind())) {
                     String delta = String.valueOf(item.payload().getOrDefault("delta", ""));
                     if (!delta.isEmpty()) {
+                        delta = separatePostToolDelta(assistantBuf, delta, hadToolSinceLastText[0]);
+                        hadToolSinceLastText[0] = false;
                         assistantBuf.append(delta);
-                        appendEvent(runId, "text.delta", Map.of("runId", runId.toString(), "delta", delta));
+                        appendEvent(lease,runId, "text.delta", Map.of("runId", runId.toString(), "delta", delta));
                     }
                 } else {
+                    if ("tool.started".equals(item.kind()) || "tool.result".equals(item.kind())) {
+                        hadToolSinceLastText[0] = true;
+                        finalTextStart[0] = assistantBuf.length();
+                    }
                     Map<String, Object> payload = new LinkedHashMap<>(item.payload());
                     payload.put("runId", runId.toString());
-                    appendEvent(runId, item.kind(), payload);
+                    appendEvent(lease,runId, item.kind(), payload);
                 }
             }
         };
         try {
-            try {
-                deerFlow.streamRun(
-                        threadId,
-                        runId.toString(),
-                        "user:" + ownerId,
-                        modelId,
-                        userText,
-                        page,
-                        fileRefs,
-                        toolScopes,
-                        upstreamId -> {
-                            persistedUpstreamRunId[0] = upstreamId;
-                            jdbc.update("UPDATE ai_run SET upstream_run_id = ?, updated_at = NOW() WHERE id = ?", upstreamId, runId);
-                        },
-                        eventConsumer
-                );
-            } catch (BusinessException streamErr) {
-                // 上游断流且已取得 upstreamRunId 时，按重订阅契约恢复流，不重发创建请求
-                if ((streamErr.getCode() == 503 || streamErr.getCode() == 504)
-                        && persistedUpstreamRunId[0] != null && !persistedUpstreamRunId[0].isBlank()) {
-                    log.info("Reconnecting DeerFlow stream for runId={} upstreamRunId={}", runId, persistedUpstreamRunId[0]);
-                    deerFlow.reconnectStream(threadId, persistedUpstreamRunId[0], runId.toString(), "user:" + ownerId, eventConsumer);
-                } else {
-                    throw streamErr;
+            String interaction="clear";
+            if (lease!=null) {
+                var evidence=recovered;
+                if (evidence==null) {
+                    deerFlow.streamRun(threadId,runId.toString(),"user:"+ownerId,modelId,userText,page,fileRefs,toolScopes,
+                            upstream -> {
+                                runDispatch.attach(lease,upstream);
+                                persistedUpstreamRunId[0]=upstream;
+                            },eventConsumer,lease.identity());
+                    if (!streamEnd[0]) throw new IllegalStateException("Incomplete stream");
+                    evidence=deerFlow.inspectRun(threadId,ownerId,lease.identity(),persistedUpstreamRunId[0]);
+                }
+                if (!evidence.terminal()) throw new IllegalStateException("Non-terminal run");
+                interaction=evidence.interaction();
+                if (!"success".equals(evidence.status())) {
+                    upstreamError[0]="pending".equals(interaction) ? "需要先完成人工交互" : "上游运行未成功，请先核查业务回执";
+                } else if ("pending".equals(interaction) && evidence.question()!=null && !evidence.question().isBlank()) {
+                    if (!assistantBuf.toString().contains(evidence.question())) {
+                        if (!assistantBuf.isEmpty()) assistantBuf.append("\n");
+                        assistantBuf.append(evidence.question());
+                    }
+                } else if (recovered!=null) {
+                    assistantBuf.append(deerFlow.recoverAnswer(threadId,evidence.upstreamId(),ownerId));
+                }
+            } else {
+                if (jdbc.update("UPDATE ai_run SET upstream_dispatched=true WHERE id=? AND state='running'",runId)==0) return;
+                try {
+                    deerFlow.streamRun(
+                            threadId,
+                            runId.toString(),
+                            "user:" + ownerId,
+                            modelId,
+                            userText,
+                            page,
+                            fileRefs,
+                            toolScopes,
+                            upstreamId -> {
+                                persistedUpstreamRunId[0] = upstreamId;
+                                notifications.receivedId(runId,upstreamId);
+                            },
+                            eventConsumer
+                    );
+                } catch (BusinessException streamErr) {
+                    // 上游断流且已取得 upstreamRunId 时，按重订阅契约恢复流，不重发创建请求
+                    if ((streamErr.getCode() == 503 || streamErr.getCode() == 504)
+                            && persistedUpstreamRunId[0] != null && !persistedUpstreamRunId[0].isBlank()
+                            && !jdbc.queryForList("SELECT 1 FROM ai_run WHERE id=? AND state='running'",runId).isEmpty()) {
+                        log.info("Reconnecting DeerFlow stream for runId={} upstreamRunId={}", runId, persistedUpstreamRunId[0]);
+                        deerFlow.reconnectStream(threadId, persistedUpstreamRunId[0], runId.toString(), "user:" + ownerId, eventConsumer);
+                    } else {
+                        throw streamErr;
+                    }
                 }
             }
-            if (assistantBuf.toString().isBlank() && upstreamError[0]==null) {
+            // A pre-tool progress message is not proof that the model answered after the tool.
+            int answerStart = lease!=null && !"pending".equals(interaction) ? finalTextStart[0] : 0;
+            if (assistantBuf.substring(answerStart).isBlank() && upstreamError[0]==null) {
                 upstreamError[0]="上游未返回最终答复，请先核对已执行的业务回执";
             }
             if (upstreamError[0] != null) {
-                int marked = jdbc.update("UPDATE ai_run SET state = 'failed', updated_at = NOW() WHERE id = ? AND state = 'running'", runId);
-                if (marked > 0) {
+                finish(runId,"failed",() -> {
                     Map<String, Object> failPayload = new LinkedHashMap<>();
-                    failPayload.put("runId", runId.toString());
-                    failPayload.put("message", upstreamError[0]);
-                    Map<String, Object> usageSummary = summarizeTokenUsage(usageByMessageId);
-                    if (usageSummary != null) failPayload.put("tokenUsage", usageSummary);
-                    appendEvent(runId, "run.failed", failPayload);
-                }
+                    failPayload.put("runId",runId.toString());
+                    failPayload.put("message",upstreamError[0]);
+                    var usageSummary = summarizeTokenUsage(usageByMessageId);
+                    if (usageSummary != null) failPayload.put("tokenUsage",usageSummary);
+                    appendLocked(runId,"run.failed",failPayload);
+                },false,lease,interaction);
                 return;
             }
-            synchronized (streamLock(runId)) {
-                transactions.executeWithoutResult(tx -> {
-                    int doneUpdated = jdbc.update("UPDATE ai_run SET state = 'done', updated_at = NOW() WHERE id = ? AND state = 'running'", runId);
-                    if (doneUpdated == 0) {
-                        // 已被用户取消，不覆写终态
-                        return;
-                    }
-                    long ord = nextMessageOrdinal(conversationId);
-                    String finalBody = assistantBuf.toString();
-                    UUID answerId = UUID.randomUUID();
-                    var artifacts = new ArrayList<>(GisArtifacts.forRun(jdbc, runId));
-                    artifacts.addAll(SqlAnalysisArtifacts.forRun(jdbc, runId));
-                    jdbc.update(
-                            "INSERT INTO ai_message (id, conversation_id, ordinal, role, body, artifacts) VALUES (?, ?, ?, 'assistant', ?, ?::jsonb)",
-                            answerId, conversationId, ord, finalBody, toJson(artifacts)
-                    );
-                    jdbc.update("""
-                            UPDATE ai_gis_job SET delivery_state='delivered',message_id=?,delivered_at=now()
-                            WHERE (origin_run_id=? AND delivery_state='inline')
-                            OR (resume_run_id=? AND delivery_state='resuming')
-                            """,answerId,runId,runId);
-                    Map<String, Object> donePayload = new LinkedHashMap<>();
-                    donePayload.put("runId", runId.toString());
-                    donePayload.put("state", "done");
-                    Map<String, Object> usageSummary = summarizeTokenUsage(usageByMessageId);
-                    if (usageSummary != null) donePayload.put("tokenUsage", usageSummary);
-                    for (var artifact:artifacts) appendEvent(runId,"artifact",artifact);
-                    appendEvent(runId, "run.done", donePayload);
-                });
-            }
+            finish(runId,"done",() -> {
+                long ord = nextMessageOrdinal(conversationId);
+                String finalBody = assistantBuf.toString();
+                UUID answerId = UUID.randomUUID();
+                var artifacts = new ArrayList<>(GisArtifacts.forRun(jdbc, runId));
+                artifacts.addAll(SqlAnalysisArtifacts.forRun(jdbc, runId));
+                jdbc.update(
+                        "INSERT INTO ai_message (id, conversation_id, ordinal, role, body, artifacts) VALUES (?, ?, ?, 'assistant', ?, ?::jsonb)",
+                        answerId, conversationId, ord, finalBody, toJson(artifacts)
+                );
+                if (runDispatch!=null) jdbc.update("UPDATE ai_run SET answer_message_id=? WHERE id=?",answerId,runId);
+                var sqlSnapshots = SqlResultSnapshots.bindToMessage(jdbc, objectMapper, runId, answerId);
+                jdbc.update("""
+                        UPDATE ai_gis_job SET delivery_state='delivered',message_id=?,delivered_at=now()
+                        WHERE (origin_run_id=? AND delivery_state='inline')
+                        OR (resume_run_id=? AND delivery_state='resuming')
+                        """,answerId,runId,runId);
+                Map<String, Object> donePayload = new LinkedHashMap<>();
+                donePayload.put("runId", runId.toString());
+                donePayload.put("state", "done");
+                Map<String, Object> usageSummary = summarizeTokenUsage(usageByMessageId);
+                if (usageSummary != null) donePayload.put("tokenUsage", usageSummary);
+                for (var artifact:artifacts) appendLocked(runId,"artifact",artifact);
+                for (var snap:sqlSnapshots) appendLocked(runId,"sql.result",snap);
+                appendLocked(runId, "run.done", donePayload);
+            },false,lease,interaction);
         } catch (Exception e) {
+            if (lease!=null) throw new IllegalStateException("Dispatch verification required",e);
             String safeMsg = e instanceof BusinessException be ? be.getMessage() : "助手运行异常，请稍后重试";
-            int marked = jdbc.update("UPDATE ai_run SET state = 'failed', updated_at = NOW() WHERE id = ? AND state = 'running'", runId);
-            if (marked > 0) {
-                appendEvent(runId, "run.failed", Map.of("runId", runId.toString(), "message", safeMsg));
-            }
+            finish(runId,"failed",() -> appendLocked(runId,"run.failed",Map.of("runId",runId.toString(),"message",safeMsg)));
         } finally {
             liveRuns.remove(runId);
-            completeEmitters(runId);
+        }
+    }
+
+    public void expireGisRun(UUID runId) {
+        finish(runId,"failed",() -> appendLocked(runId,"run.failed",Map.of(
+                "runId",runId.toString(),"message","运行心跳已超时，正在核对 GIS 业务结果")),true);
+    }
+
+    private void finish(UUID runId, String state, Runnable writeAnswer) {
+        finish(runId,state,writeAnswer,false);
+    }
+
+    private void finish(UUID runId,String state,Runnable writeAnswer,boolean expiredGisOnly) {
+        finish(runId,state,writeAnswer,expiredGisOnly,null,"clear");
+    }
+
+    private void finish(UUID runId,String state,Runnable writeAnswer,boolean expiredGisOnly,
+                        RunDispatchService.Lease lease,String interaction) {
+        // A plan may bind during discovery. Release all locks before retrying in plan-first order.
+        synchronized (streamLock(runId)) {
+            for (int attempt=0; attempt<2; attempt++) {
+                boolean finished = Boolean.TRUE.equals(transactions.execute(tx -> {
+                    var rows = jdbc.queryForList("SELECT conversation_id,plan_id FROM ai_run WHERE id=? AND state='running'",runId);
+                    if (rows.isEmpty()) {
+                        if (lease!=null) throw new IllegalStateException("Run already closed");
+                        return true;
+                    }
+                    UUID plan = (UUID)rows.get(0).get("plan_id");
+                    UUID conversation = (UUID)rows.get(0).get("conversation_id");
+                    UUID home = plan==null ? conversation : jdbc.queryForObject(
+                            "SELECT conversation_id FROM ai_plan WHERE id=? FOR UPDATE",UUID.class,plan);
+                    jdbc.queryForList("SELECT id FROM ai_conversation WHERE id IN (?,?) ORDER BY id FOR UPDATE",home,conversation);
+                    if (jdbc.update("""
+                            UPDATE ai_run SET state=?,updated_at=now() WHERE id=? AND state='running'
+                            AND plan_id IS NOT DISTINCT FROM ?
+                            AND (NOT ? OR (updated_at < now()-interval '3 minutes' AND EXISTS (
+                                SELECT FROM ai_gis_job j WHERE (j.origin_run_id=ai_run.id OR j.resume_run_id=ai_run.id)
+                                AND j.delivery_state IN ('waiting','pending_resume','inline','resuming'))))
+                            """,state,runId,plan,expiredGisOnly)==0) return false;
+                    PlanStateTransitions.cancelReserved(jdbc,plan,runId);
+                    PlanStateTransitions.refresh(jdbc,plan);
+                    writeAnswer.run();
+                    if (lease!=null) runDispatch.settle(lease,interaction);
+                    return true;
+                }));
+                if (finished) return;
+            }
         }
     }
 
@@ -893,17 +1124,22 @@ public class ConversationService {
 
         // 先重放缺失序号，再挂载到实时列表，避免重放与实时推流乱序
         List<Map<String, Object>> missed = jdbc.queryForList(
-                "SELECT seq, kind, payload FROM ai_event WHERE run_id = ? AND seq > ? ORDER BY seq ASC",
-                runId, afterSeq
+                "SELECT seq, kind, payload FROM ai_event WHERE run_id = ? AND seq > ? AND seq<=? ORDER BY seq ASC",
+                runId, afterSeq,lastSeq
         );
         for (Map<String, Object> ev : missed) {
-            sendSse(emitter, ((Number) ev.get("seq")).longValue(), String.valueOf(ev.get("kind")), ev.get("payload"));
+            if (!sendSse(emitter, ((Number) ev.get("seq")).longValue(), String.valueOf(ev.get("kind")), ev.get("payload"))) return emitter;
         }
         String state = String.valueOf(runs.get(0).get("state"));
         if (!"running".equals(state)) {
             emitter.complete();
         } else {
-            emitters.computeIfAbsent(runId, k -> new CopyOnWriteArrayList<>()).add(emitter);
+            delivered.put(emitter,lastSeq);
+            emitters.compute(runId,(key,list) -> {
+                if (list==null) list=new CopyOnWriteArrayList<>();
+                list.add(emitter);
+                return list;
+            });
         }
         return emitter;
     }
@@ -913,31 +1149,22 @@ public class ConversationService {
     }
 
     public String cancelRun(Long ownerId, UUID runId, String reason) {
-        List<Map<String, Object>> runs = jdbc.queryForList(
-                "SELECT r.id, r.conversation_id, r.upstream_run_id, c.thread_id FROM ai_run r JOIN ai_conversation c ON r.conversation_id = c.id " +
-                "WHERE r.id = ? AND c.owner_id = ?",
-                runId, ownerId
-        );
-        if (runs.isEmpty()) throw new BusinessException(404, "运行记录不存在");
-        if (!planService.cancelActiveRun(ownerId, runId))
-            return jdbc.queryForObject("SELECT state FROM ai_run WHERE id=?",String.class,runId);
-        Object upId = runs.get(0).get("upstream_run_id");
-        Object tid = runs.get(0).get("thread_id");
-        if (upId != null && tid != null) {
-            deerFlow.cancelRun(String.valueOf(tid), String.valueOf(upId), ownerId);
-        }
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("runId", runId.toString());
-        payload.put("state", "cancelled");
-        payload.put("message", reason != null && !reason.isBlank() ? "已取消生成：" + reason.trim() : "已取消生成");
-        appendEvent(runId, "run.failed", payload);
-        completeEmitters(runId);
-        return "cancelled";
+        return controls.legacy(ownerId,runId,reason);
     }
 
-    private void appendEvent(UUID runId, String kind, Map<String, Object> payload) {
+    public void appendCancellation(UUID runId, String reason) {
+        String message = reason!=null && !reason.isBlank() ? "已取消生成：" + reason.trim() : "已取消生成";
+        appendLocked(runId,"run.failed",Map.of("runId",runId.toString(),"state","cancelled","message",message));
+    }
+
+    private void appendEvent(RunDispatchService.Lease lease,UUID runId, String kind, Map<String, Object> payload) {
         synchronized (streamLock(runId)) {
-            appendLocked(runId,kind,payload);
+            transactions.executeWithoutResult(tx -> {
+                if (!jdbc.queryForList("SELECT 1 FROM ai_run WHERE id=? AND state='running' FOR UPDATE",runId).isEmpty()) {
+                    if (lease!=null) runDispatch.fence(lease);
+                    appendLocked(runId,kind,payload);
+                }
+            });
         }
     }
 
@@ -954,19 +1181,27 @@ public class ConversationService {
                 "INSERT INTO ai_event (run_id, seq, kind, payload) VALUES (?, ?, ?, CAST(? AS JSONB))",
                 runId, seq, kind, json
         );
-        Runnable notify = () -> {
-            var list = emitters.get(runId);
-            if (list != null) for (var em : list) sendSse(em, seq, kind, json);
-        };
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override public void afterCommit() { notify.run(); }
-                    });
-        } else notify.run();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                notifySubscribers(runId,seq,kind,json);
+            }
+        });
     }
 
-    private void validateOwnedAttachments(Long ownerId, UUID conversationId, List<String> fileRefs) {
+    private void notifySubscribers(UUID runId, long seq, String kind, Object payload) {
+        synchronized (streamLock(runId)) {
+            var list = emitters.get(runId);
+            if (list == null) return;
+            for (var em : list) {
+                if(seq<=delivered.getOrDefault(em,0L))continue;
+                if (!sendSse(em,seq,kind,payload)) removeEmitter(runId,em);
+                else delivered.replace(em,seq);
+            }
+            if ("run.failed".equals(kind) || "run.done".equals(kind)) completeEmitters(runId);
+        }
+    }
+
+    void validateOwnedAttachments(Long ownerId, UUID conversationId, List<String> fileRefs) {
         if (fileRefs == null || fileRefs.isEmpty()) return;
         for (String ref : fileRefs) {
             if (ref == null || ref.isBlank()) throw new BusinessException(400,"无效附件引用");
@@ -998,11 +1233,26 @@ public class ConversationService {
                 .replaceAll("(?i)(password|passwd|secret|token|apikey)\\s*[:=]\\s*\\S+", "$1=***");
     }
 
-    private void sendSse(SseEmitter emitter, long seq, String kind, Object payload) {
+    static String separatePostToolDelta(StringBuilder assistantBuf, String delta, boolean hadToolSinceLastText) {
+        if (!hadToolSinceLastText || assistantBuf.isEmpty() || delta == null || delta.isEmpty()) {
+            return delta;
+        }
+        char last = assistantBuf.charAt(assistantBuf.length() - 1);
+        char first = delta.charAt(0);
+        if (last == '\n' || first == '\n') {
+            return delta;
+        }
+        return "\n\n" + delta;
+    }
+
+    static boolean sendSse(SseEmitter emitter, long seq, String kind, Object payload) {
         try {
             emitter.send(SseEmitter.event().id(String.valueOf(seq)).name(kind).data(String.valueOf(payload)));
-        } catch (Exception e) {
-            emitter.complete();
+            return true;
+        } catch (java.io.IOException | IllegalStateException disconnected) {
+            // A failed write triggers async error dispatch. Calling complete() again can
+            // throw from Tomcat and turn an already committed cancellation into a 500.
+            return false;
         }
     }
 
@@ -1010,14 +1260,18 @@ public class ConversationService {
         CopyOnWriteArrayList<SseEmitter> list = emitters.remove(runId);
         if (list != null) {
             list.forEach(em -> {
+                delivered.remove(em);
                 try { em.complete(); } catch (Exception ignored) {}
             });
         }
     }
 
     private void removeEmitter(UUID runId, SseEmitter emitter) {
-        CopyOnWriteArrayList<SseEmitter> list = emitters.get(runId);
-        if (list != null) list.remove(emitter);
+        delivered.remove(emitter);
+        emitters.computeIfPresent(runId,(id,list) -> {
+            list.remove(emitter);
+            return list.isEmpty() ? null : list;
+        });
     }
 
     private Map<String, Object> requireOwnedConversation(Long ownerId, UUID conversationId) {
@@ -1255,7 +1509,7 @@ public class ConversationService {
         try { return objectMapper.readValue(o.toString(), new TypeReference<>() {}); } catch (Exception e) { return List.of(); }
     }
 
-    private List<Map<String, Object>> normalizeAndCheckResourceRefs(List<Map<String, Object>> rawRefs) {
+    List<Map<String, Object>> normalizeAndCheckResourceRefs(List<Map<String, Object>> rawRefs) {
         if (rawRefs == null || rawRefs.isEmpty()) return List.of();
         List<Map<String, Object>> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
@@ -1328,7 +1582,7 @@ public class ConversationService {
         return s.length() <= max ? s : s.substring(0, max);
     }
 
-    private static String sha256(String input) {
+    static String sha256(String input) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));

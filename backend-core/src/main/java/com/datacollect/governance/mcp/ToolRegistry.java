@@ -162,7 +162,7 @@ public class ToolRegistry {
         if (schema.get("required") instanceof List<?> reqList) {
             for (Object r : reqList) {
                 String key = String.valueOf(r);
-                if (!safeArgs.containsKey(key) || safeArgs.get(key) == null) {
+                if (!safeArgs.containsKey(key)) {
                     errors.add("缺少必填参数: " + key);
                 }
             }
@@ -183,13 +183,20 @@ public class ToolRegistry {
         for (Map.Entry<String, Object> entry : safeArgs.entrySet()) {
             Object val = entry.getValue();
             if (val == null) {
-                errors.add("参数 " + entry.getKey() + " 不能为 null");
+                if (!(props.get(entry.getKey()) instanceof Map<?,?> spec
+                        && spec.get("type") instanceof List<?> types && types.contains("null")))
+                    errors.add("参数 " + entry.getKey() + " 不能为 null");
                 continue;
             }
             Object rawSpec = props.get(entry.getKey());
             if (!(rawSpec instanceof Map<?, ?> spec)) continue;
 
             Object expectedType = spec.get("type");
+            if (expectedType instanceof List<?> types && types.stream()
+                    .noneMatch(t -> t instanceof String name && matchesType(val, name))) {
+                errors.add("参数 " + entry.getKey() + " 类型应为 " + types);
+                continue;
+            }
             if (expectedType instanceof String t && !matchesType(val, t)) {
                 errors.add("参数 " + entry.getKey() + " 类型应为 " + t);
                 continue;
@@ -235,6 +242,7 @@ public class ToolRegistry {
 
     private static boolean matchesType(Object val, String type) {
         return switch (type) {
+            case "null" -> val == null;
             case "string" -> val instanceof String;
             case "boolean" -> val instanceof Boolean;
             case "integer" -> val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte;

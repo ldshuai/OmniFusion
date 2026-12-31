@@ -140,7 +140,7 @@
                 <div class="status-row">
                   <span class="glow-pill" :class="record.status === 'RUNNING' ? 'ok' : 'muted'">
                     <span class="dot" :class="{ pulse: record.status === 'RUNNING' }" />
-                    {{ record.status === 'RUNNING' ? '运行中' : '已停止' }}
+                    {{ record.status === 'RUNNING' ? '运行中' : record.status === 'STOPPING' ? '停止中' : record.status === 'STOPPED' ? '已停止' : '状态待核实' }}
                   </span>
                   <span v-if="record.liveMetrics" class="metrics-inline mono-text tabular-num">
                     入 {{ record.liveMetrics.inCount || 0 }} / 出 {{ record.liveMetrics.outCount || 0 }}
@@ -181,14 +181,14 @@
               <!-- 实时流启停 -->
               <template v-if="record.mode === 'realtime'">
                 <button
-                  v-if="record.status !== 'RUNNING'"
+                  v-if="record.status === 'STOPPED'"
                   type="button"
                   class="row-action"
                   :disabled="busyKey === record.uid"
                   @click="toggleRealtime(record, true)"
                 >启动</button>
                 <button
-                  v-else
+                  v-else-if="record.status === 'RUNNING' && record.executionId"
                   type="button"
                   class="row-action danger"
                   :disabled="busyKey === record.uid"
@@ -443,6 +443,7 @@ interface UnifiedTask {
   name: string
   description?: string
   status?: string
+  executionId?: string
   liveMetrics?: any
   schedule_type?: string
   schedule_expr?: string
@@ -672,8 +673,8 @@ const confirmCreate = async () => {
 const toggleRealtime = async (rec: UnifiedTask, start: boolean) => {
   busyKey.value = rec.uid
   try {
-    await http.post(`/realtime/jobs/${rec.id}/${start ? 'start' : 'stop'}`)
-    message.success(start ? '实时流作业已启动' : '实时流作业已停止')
+    await http.post(`/realtime/jobs/${rec.id}/${start ? 'start' : 'stop'}`, start ? undefined : { executionId: rec.executionId })
+    message.success(start ? '实时流作业已启动' : '已请求停止，等待执行节点确认')
     await loadAll()
   } finally {
     busyKey.value = null
@@ -807,7 +808,7 @@ onMounted(() => {
   window.addEventListener('omni:ai-open-instance-logs', onAiOpenInstanceLogs)
   loadAll()
   pollTimer = window.setInterval(() => {
-    if (runningRealtimeCount.value > 0) loadAll()
+    if (allTasks.value.some(t => t.mode === 'realtime' && t.status !== 'STOPPED')) loadAll()
   }, 5000)
 })
 

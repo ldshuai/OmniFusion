@@ -1249,11 +1249,17 @@
 }
 .govern .detailbody {
   overflow: auto;
-  padding: 0 22px 28px;
+  padding: 0 16px 24px;
+  min-height: 0;
+  line-height: 24px;
+  line-break: strict;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
   overflow-wrap: anywhere;
 }
 .govern .detailbody h3 {
-  margin: 22px 0 10px;
+  margin: 24px 0 8px;
   font-weight: 600;
 }
 .govern .detailbody details {
@@ -1278,6 +1284,7 @@
 .govern .resize:hover {
   background: rgba(106, 161, 255, 0.35);
 }
+.govern.compact .resize { display: none; }
 .govern.wide .inspector,
 .govern.compact .inspector {
   position: absolute;
@@ -1457,7 +1464,7 @@
 
 .govern .inspector .topline {
   border-bottom: 1px solid var(--line);
-  padding: 0 16px 0 22px;
+  padding: 0 16px;
 }
 .govern .panel-tabs {
   display: flex;
@@ -1604,4 +1611,97 @@
 }
 .govern .memory-confirm .danger {
   color: var(--color-destructive);
+}
+
+/* Conversation inspector */
+.govern .inspector {
+  --muted: var(--color-text-dim);
+  --problem: #ff9298;
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif;
+}
+.govern .inspector .topline { gap: 8px; }
+.govern .inspector .panel-tabs { gap: 16px; }
+.govern .inspector .panel-tabs button { white-space: nowrap; }
+.govern .detail-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--color-surface-1);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0 12px;
+  margin-bottom: 16px;
+}
+.govern .detail-heading h2 { margin: 4px 0 0; font-size: 16px; }
+.govern .overview { padding-top: 16px; }
+.govern .overview h3,
+.govern .overview h4,
+.govern .ov-line,
+.govern .ov-actions,
+.govern .overview .ov-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.govern .overview h3 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+.govern .overview h4 { margin: 0 0 8px; font-size: 14px; font-weight: 500; }
+.govern .overview-section + .overview-section {
+  border-top: 1px solid var(--line);
+  margin-top: 24px;
+  padding-top: 16px;
+}
+.govern .ov-line { min-height: 36px; }
+.govern .ov-group .ov-line { padding: 4px 0; }
+.govern .ov-grow,
+.govern .ov-line strong { flex: 1 1 88px; min-width: 0; font-weight: 400; }
+.govern .ov-line strong { font-weight: 500; }
+.govern .ov-line .ov-grow small { display: block; }
+.govern .ov-meta { margin-left: auto; white-space: nowrap; font-weight: 400; }
+.govern .ov-note,
+.govern .ov-meta,
+.govern .overview small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.govern .ov-line > small:first-child { width: 56px; }
+.govern .ov-line label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.govern .ov-line input { margin: 0; width: 16px; height: 16px; accent-color: var(--color-primary); }
+.govern .overview .anticon,
+.govern .detail-heading .anticon { width: 16px; font-size: 16px; }
+.govern .ov-line + .ov-group,
+.govern .ov-group + .ov-group { margin-top: 16px; }
+.govern .overview button,
+.govern .detail-heading button {
+  min-height: 32px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--blue);
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.govern .overview button:disabled { color: var(--muted); opacity: 1; }
+.govern .overview .ov-toggle { padding: 0; font: inherit; color: inherit; }
+.govern .overview button:not(:disabled):hover,
+.govern .detail-heading button:hover { background: var(--color-surface-3); }
+.govern .ov-actions { justify-content: flex-end; }
+.govern .ov-steps { list-style: none; margin: 12px 0; padding: 0; }
+.govern .ov-steps li > :not(.ov-line) { padding-left: 24px; }
+.govern .ov-steps .ov-line > .anticon { color: var(--muted); }
+.govern .overview progress { margin: 4px 0; height: 8px; }
+.govern .overview .ov-current .ov-line > * { color: var(--blue); font-weight: 500; }
+.govern .overview .ov-error,
+.govern .overview button.ov-error:not(:disabled):hover { color: var(--problem); }
+.govern .ov-empty { padding: 24px 0; }
+.govern .detailbody :is(.scrolltable, table) { max-width: 100%; }
+.govern .detailbody .scrolltable { overflow: auto; }
+.govern .detailbody td { max-width: 320px; overflow-wrap: anywhere; }
+.govern .detailbody .scrolltable tr:hover { background: var(--color-surface-3); }
+@container (max-width: 312px) {
+  .govern .ov-line > .ov-actions,
+  .govern .ov-line > label,
+  .govern .ov-line > button { margin-left: auto; }
+  .govern .ov-line > .ov-actions { flex-basis: 100%; }
+  .govern .ov-group .ov-line { padding: 8px 0; }
 }

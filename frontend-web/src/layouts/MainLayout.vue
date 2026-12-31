@@ -125,7 +125,8 @@
       </a-layout-sider>
 
       <a-layout-content class="dc-main-content">
-        <router-view :key="user?.id ?? 'guest'" />
+        <!-- A different canvas needs its own graph, selection and page adapter. -->
+        <router-view :key="route.name === 'pipeline-canvas' ? (user?.id ?? 'guest') + ':' + route.path : user?.id ?? 'guest'" />
       </a-layout-content>
 
       <div class="work-dock">

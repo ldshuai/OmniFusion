@@ -18,7 +18,7 @@ class RealtimeRoutingTest {
             new CryptoService("0123456789abcdeffedcba9876543210"));
     private final DagValidator validator = new DagValidator(new OperatorRegistry());
     private final RealtimeJobManager manager = new RealtimeJobManager(null,mapper,processor,null,null,null,
-            validator,new RealtimeOperatorRegistry(),"kafka:9092");
+            validator,new RealtimeOperatorRegistry(),null,"kafka:9092");
 
     private DagNode node(String id, String op, Map<String,Object> params) {
         return new DagNode(id,op,id,new Position(0,0),params);

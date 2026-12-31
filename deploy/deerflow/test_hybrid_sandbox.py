@@ -147,6 +147,30 @@ class HybridSandboxProviderTest(unittest.TestCase):
             sb.update_file("/app/backend/.deer-flow/users/u1/threads/t1/user-data/outputs/a.png", b"png")
             aio_sb.update_file.assert_called_once_with("/mnt/user-data/outputs/a.png", b"png")
 
+    def test_read_download_glob_grep_forward_base_sandbox_signatures(self):
+        hybrid, _, local_sb, factory, aio_provider, _ = self._make_providers()
+        local_sb.download_file.return_value = b"abc"
+        local_sb.glob.return_value = (["/mnt/user-data/uploads/a.csv"], False)
+        local_sb.grep.return_value = "match"
+        with patch.dict(os.environ, SQL_ANALYST_ENABLED="true"):
+            sid = hybrid.acquire("t1", user_id="u1")
+            sb = hybrid.get(sid)
+            self.assertEqual(
+                sb.read_file("/mnt/user-data/outputs/big.json", start_line=10, end_line=40),
+                "local-content",
+            )
+            local_sb.read_file.assert_called_once_with(
+                "/mnt/user-data/outputs/big.json", start_line=10, end_line=40
+            )
+            self.assertEqual(sb.download_file("/mnt/user-data/outputs/a.bin", max_bytes=1024), b"abc")
+            local_sb.download_file.assert_called_once_with("/mnt/user-data/outputs/a.bin", max_bytes=1024)
+            sb.glob(path="/mnt/user-data/uploads", pattern="*.csv", max_results=50)
+            local_sb.glob.assert_called_once_with("/mnt/user-data/uploads", "*.csv", max_results=50)
+            sb.grep(path="/mnt/user-data/uploads", pattern="ST001", glob="*.csv")
+            local_sb.grep.assert_called_once_with("/mnt/user-data/uploads", "ST001", glob="*.csv")
+            factory.assert_not_called()
+            aio_provider.acquire.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

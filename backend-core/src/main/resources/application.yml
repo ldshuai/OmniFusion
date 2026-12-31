@@ -77,3 +77,10 @@ dc:
     allowed-tools: ${OMNI_AI_ALLOWED_TOOLS:etl.catalog,ops.failureSummary,ops.instance,quality.compare,quality.suggest,catalog.search,catalog.aggregate,etl.propose}
     max-concurrent-runs: ${OMNI_AI_MAX_CONCURRENT_RUNS:1}
     gateway-timeout-seconds: ${OMNI_AI_GATEWAY_TIMEOUT_SECONDS:60}
+
+# Enable only after all writers are upgraded. Pending reconciliations remain active.
+omni:
+  control:
+    guarded-stop: ${OMNI_CONTROL_GUARDED_STOP:false}
+    plan-cancel: ${OMNI_CONTROL_PLAN_CANCEL:false}
+    instance-stop: ${OMNI_CONTROL_INSTANCE_STOP:false}

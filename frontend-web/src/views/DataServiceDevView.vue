@@ -90,6 +90,10 @@
               />
             </div>
             <a-space :size="8" wrap>
+              <a-button size="small" @click="metricDrawerOpen = true">
+                <template #icon><LineChartOutlined /></template>
+                业务指标口径
+              </a-button>
               <a-button size="small" @click="openFullLineage">
                 <template #icon><ApartmentOutlined /></template>
                 全平台血缘图谱
@@ -682,9 +686,12 @@
     </a-modal>
 
     <!-- ==================== 字段字典与敏感分级抽屉 ==================== -->
-    <a-drawer v-model:open="dictDrawerOpen" :title="`字段业务字典与敏感分级 - ${dictTarget?.name || ''}`" width="84%">
+    <a-drawer v-model:open="dictDrawerOpen" :title="`字段业务字典与敏感分级 - ${dictTarget?.name || ''}`" width="88%">
       <template #extra>
-        <a-button type="primary" size="small" :loading="dictSaving" @click="saveColumnDict">保存字典与脱敏配置</a-button>
+        <a-space :size="10">
+          <span v-if="dictDirty" style="font-size: 12px; color: var(--color-warning)">有未保存的语义修改</span>
+          <a-button type="primary" size="small" :loading="dictSaving" @click="saveColumnDict">保存字典与脱敏配置</a-button>
+        </a-space>
       </template>
       <a-table :dataSource="dictRows" :columns="dictEditCols" rowKey="column_name" size="small" :pagination="false">
         <template #bodyCell="{ column, record }">
@@ -721,9 +728,41 @@
           <template v-else-if="column.key === 'description'">
             <a-input v-model:value="record.description" size="small" />
           </template>
+          <template v-else-if="column.key === 'semantics'">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+              <span
+                class="mono-text"
+                :style="{
+                  fontSize: '12px',
+                  color: semanticSummaryTone(record),
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: '148px'
+                }"
+                :title="semanticSummaryTooltip(record)"
+              >
+                {{ semanticSummaryLabel(record) }}
+              </span>
+              <button type="button" class="row-action" @click="openFieldSemanticModal(record)">配置</button>
+            </div>
+          </template>
         </template>
       </a-table>
     </a-drawer>
+
+    <FieldSemanticModal
+      v-model:open="fieldSemModalOpen"
+      :resource="dictTarget"
+      :column="fieldSemTarget"
+      :same-datasource-resources="sameDatasourceResources"
+      @apply="applyFieldSemantics"
+    />
+
+    <SemanticMetricDrawer
+      v-model:open="metricDrawerOpen"
+      :resources="resources"
+    />
 
     <!-- ==================== 自动表级血缘抽屉 ==================== -->
     <a-drawer v-model:open="lineageDrawerOpen" :title="lineageTitle" width="84%">
@@ -1514,6 +1553,8 @@ import { catalogTime, countProductsByTag } from '../components/service/catalogDi
 import LineageGraphPanel from '../components/service/LineageGraphPanel.vue'
 import ServiceMonitorPanel from '../components/service/ServiceMonitorPanel.vue'
 import ResourceProfilePanel from '../components/service/ResourceProfilePanel.vue'
+import FieldSemanticModal from '../components/service/FieldSemanticModal.vue'
+import SemanticMetricDrawer from '../components/service/SemanticMetricDrawer.vue'
 import { usePageAdapter } from '../assistant/usePageAdapter'
 
 // ==================== Top-level State ====================
@@ -1872,12 +1913,13 @@ const approvalCols = [
   { title: '操作', key: 'actions', width: 145, align: 'right' as const }
 ]
 const dictEditCols = [
-  { title: '物理列名', key: 'column_name', width: 155 },
-  { title: '数据类型', key: 'data_type', width: 120 },
-  { title: '业务中文名', key: 'cn_name', width: 160 },
-  { title: '敏感分级', key: 'sensitivity', width: 120 },
-  { title: '默认脱敏策略', key: 'default_mask_rule', width: 155 },
-  { title: '业务说明', key: 'description' }
+  { title: '物理列名', key: 'column_name', width: 150 },
+  { title: '数据类型', key: 'data_type', width: 112 },
+  { title: '业务中文名', key: 'cn_name', width: 150 },
+  { title: '敏感分级', key: 'sensitivity', width: 112 },
+  { title: '默认脱敏策略', key: 'default_mask_rule', width: 146 },
+  { title: '业务说明', key: 'description' },
+  { title: '语义 / 关联', key: 'semantics', width: 210 }
 ]
 const versionCols = [
   { title: '版本号', key: 'version_no', width: 84 },
@@ -1945,7 +1987,8 @@ const runScanDatasource = async () => {
   scanLoading.value = true
   try {
     const res: any = await http.post('/service/resources/scan', scanForm)
-    message.success(`扫描完成：同步 ${res.scannedTables} 张表、${res.syncedColumns} 个字段`)
+    const fkMsg = res.importedForeignKeys ? `、自动导入 ${res.importedForeignKeys} 条物理外键` : ''
+    message.success(`扫描完成：同步 ${res.scannedTables} 张表、${res.syncedColumns} 个字段${fkMsg}`)
     scanModalOpen.value = false
     loadBase()
   } finally {
@@ -1955,11 +1998,73 @@ const runScanDatasource = async () => {
 
 const dictDrawerOpen = ref(false)
 const dictSaving = ref(false)
+const dictDirty = ref(false)
 const dictTarget = ref<any>(null)
 const dictRows = ref<any[]>([])
+const fieldSemModalOpen = ref(false)
+const fieldSemTarget = ref<any>(null)
+const metricDrawerOpen = ref(false)
+
+const sameDatasourceResources = computed(() => {
+  const dsId = dictTarget.value?.datasource_id
+  if (!dsId) return resources.value
+  return resources.value.filter((r) => Number(r.datasource_id) === Number(dsId))
+})
+
+const semanticSummaryLabel = (rec: any) => {
+  const mode = String(rec?.value_source_type || 'NONE').toUpperCase()
+  if (mode === 'FOREIGN_KEY' && rec?.foreign_key?.targetTable) {
+    return `→ ${rec.foreign_key.targetTable}.${rec.foreign_key.targetColumn}`
+  }
+  if (mode === 'MANUAL' && Array.isArray(rec?.enum_values) && rec.enum_values.length > 0) {
+    return `枚举 (${rec.enum_values.length}项)`
+  }
+  if (Array.isArray(rec?.synonyms) && rec.synonyms.length > 0) {
+    return `同义词 (${rec.synonyms.length})`
+  }
+  return '未设置'
+}
+
+const semanticSummaryTone = (rec: any) => {
+  const label = semanticSummaryLabel(rec)
+  return label === '未设置' ? 'var(--text-muted)' : 'var(--color-info)'
+}
+
+const semanticSummaryTooltip = (rec: any) => {
+  const parts: string[] = []
+  if (Array.isArray(rec?.synonyms) && rec.synonyms.length) {
+    parts.push(`同义词：${rec.synonyms.join('、')}`)
+  }
+  const mode = String(rec?.value_source_type || 'NONE').toUpperCase()
+  if (mode === 'FOREIGN_KEY' && rec?.foreign_key?.targetTable) {
+    const labelCol = rec.foreign_key.targetLabelColumn ? `（展示列: ${rec.foreign_key.targetLabelColumn}）` : ''
+    parts.push(`关联：${rec.foreign_key.targetTable}.${rec.foreign_key.targetColumn}${labelCol}`)
+  } else if (mode === 'MANUAL' && Array.isArray(rec?.enum_values) && rec.enum_values.length) {
+    parts.push(
+      `枚举：${rec.enum_values
+        .slice(0, 5)
+        .map((e: any) => `${e.code}=${e.label || ''}`)
+        .join('，')}`,
+    )
+  }
+  return parts.join(' | ') || '点击配置字段同义词、枚举值或外键表关联'
+}
+
+const openFieldSemanticModal = (rec: any) => {
+  fieldSemTarget.value = rec
+  fieldSemModalOpen.value = true
+}
+
+const applyFieldSemantics = (patch: Record<string, any>) => {
+  if (!fieldSemTarget.value) return
+  Object.assign(fieldSemTarget.value, patch)
+  dictDirty.value = true
+}
+
 const openColumnDict = async (rec: any) => {
   dictTarget.value = rec
   dictDrawerOpen.value = true
+  dictDirty.value = false
   dictRows.value = []
   const columns = (await http.get(`/service/resources/${rec.id}/columns`)) as any[]
   rec.dictionary_count = columns.length
@@ -1970,7 +2075,8 @@ const saveColumnDict = async () => {
   dictSaving.value = true
   try {
     await http.put(`/service/resources/${dictTarget.value.id}/columns`, dictRows.value)
-    message.success('字段业务字典与敏感脱敏策略已保存')
+    message.success('字段业务字典、语义关联与脱敏策略已保存')
+    dictDirty.value = false
     dictDrawerOpen.value = false
     loadBase()
   } finally {

@@ -72,20 +72,29 @@ class HybridSandbox(Sandbox):
         )
 
     # ---- Fast path: zero-container local reads ----
-    def read_file(self, path: str) -> str:
-        return self._local.read_file(path)
+    def read_file(
+        self,
+        path: str,
+        start_line: int | None = None,
+        end_line: int | None = None,
+    ) -> str:
+        if start_line is None and end_line is None:
+            return self._local.read_file(path)
+        return self._local.read_file(path, start_line=start_line, end_line=end_line)
 
     def list_dir(self, path: str, max_depth: int = 2) -> list[str]:
         return self._local.list_dir(path, max_depth=max_depth)
 
-    def download_file(self, path: str) -> bytes:
-        return self._local.download_file(path)
+    def download_file(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        if max_bytes is None:
+            return self._local.download_file(path)
+        return self._local.download_file(path, max_bytes=max_bytes)
 
-    def glob(self, pattern: str, path: str = "/", *args: Any, **kwargs: Any) -> list[str]:
-        return self._local.glob(pattern, path, *args, **kwargs)
+    def glob(self, path: str, pattern: str, *args: Any, **kwargs: Any) -> Any:
+        return self._local.glob(path, pattern, *args, **kwargs)
 
-    def grep(self, pattern: str, path: str = "/", *args: Any, **kwargs: Any) -> Any:
-        return self._local.grep(pattern, path, *args, **kwargs)
+    def grep(self, path: str, pattern: str, *args: Any, **kwargs: Any) -> Any:
+        return self._local.grep(path, pattern, *args, **kwargs)
 
     # ---- Isolated path: lazy AIO container for exec & writes ----
     def execute_command(self, command: str, *args: Any, **kwargs: Any) -> str:

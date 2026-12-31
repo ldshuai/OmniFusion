@@ -96,8 +96,10 @@ public class QualityTools {
             return days == null ? qualityService.dashboard() : qualityService.dashboard(days);
         });
 
-        registry.registerHandler("quality_rule_catalog", (ctx, args) ->
-                Map.of("items", qualityService.ruleCatalog()));
+        registry.registerHandler("quality_rule_catalog", (ctx, args) -> {
+            var items = qualityService.ruleCatalog();
+            return Map.of("items", items, "totalCount", items.size());
+        });
 
         registry.registerHandler("quality_table_summary", (ctx, args) ->
                 qualityService.getTableQualitySummary(reqLong(args, "datasourceId"), reqStr(args, "tableName")));

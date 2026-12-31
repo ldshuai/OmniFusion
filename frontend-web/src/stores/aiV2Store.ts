@@ -21,6 +21,8 @@ import {
   type ToolActivity,
 } from '../api/aiV2'
 import { account } from '../api/session'
+import type { InputPayload } from '../api/aiInbox'
+import { requestUuid } from '../assistant/chat/panelActions'
 import { getActivePageDescriptor } from '../assistant/PageRegistry'
 import {
   aiProjectState,
@@ -37,7 +39,17 @@ export interface DraftAttachment {
   name?: string
 }
 
+const emptyHistory = {
+  runPlanId: undefined as string | null | undefined,
+  planError: '',
+  loadingPlan: false,
+  historyError: '',
+  hasOlder: false,
+  loadingOlder: false,
+  olderError: '',
+}
 export const aiV2State = reactive({
+  ...emptyHistory,
   conversations: [] as ConversationItem[],
   loadingList: false,
   searchText: '',
@@ -64,6 +76,7 @@ export const aiV2State = reactive({
   cursor: '',
   loadingHistory: false,
   sending: false,
+  inboxRevision: undefined as number | undefined,
   pageEnabled: true,
   tools: [] as { name: string; skill: string; description: string; kind: string }[],
   withoutMemory: false,
@@ -94,14 +107,17 @@ function switchDraft(id: string) {
     regenerate: s.regenerate,
   })
   Object.assign(s, drafts.get(id) ?? { draftText: '', draftFiles: [], refs: [], skill: '', regenerate: false })
+  s.inboxRevision = undefined
   s.activeId = id
 }
 export function blankChat() {
   stopJobFeed()
   stopV2Sse()
+  beginPlanRequest(false)
   historyVersion++
   switchDraft('')
   Object.assign(aiV2State, {
+    ...emptyHistory,
     messages: [],
     activities: [],
     activePlan: null,
@@ -133,9 +149,11 @@ export function resetAllV2State() {
   stopJobFeed()
   stopV2Sse()
   drafts.clear()
+  beginPlanRequest(false)
   historyVersion++
   listVersion++
   Object.assign(aiV2State, {
+    ...emptyHistory,
     refs: [],
     skill: '',
     regenerate: false,
@@ -150,6 +168,7 @@ export function resetAllV2State() {
     loadingHistory: false,
   })
   aiV2State.conversations = []
+  aiV2State.inboxRevision = undefined
   aiV2State.activeId = ''
   aiV2State.messages = []
   aiV2State.activities = []
@@ -239,12 +258,97 @@ export async function ensureActiveConversationRestored() {
   }
 }
 
+const historyPageSize = 100
+type Snapshot = Awaited<ReturnType<typeof getMessages>>
+let planRequest = 0
+
+function beginPlanRequest(loading = true) {
+  aiV2State.loadingPlan = loading
+  return ++planRequest
+}
+
+// Pages before the initial snapshot contribute messages only. Never restore
+// an old run, job cursor or plan while the user is reading older history.
+export async function loadOlderMessages() {
+  const s = aiV2State
+  const version = historyVersion
+  const before = s.messages[0]?.ordinal
+  if (!before || !s.hasOlder || s.loadingOlder || s.loadingHistory) return
+  s.loadingOlder = true
+  s.olderError = ''
+  try {
+    const { items } = await getMessages(s.activeId, before, historyPageSize)
+    if (version !== historyVersion) return
+    const seen = new Set(s.messages.map(m => m.id))
+    const older = items.filter(m => {
+      if (seen.has(m.id) || m.ordinal >= before) return false
+      seen.add(m.id)
+      return true
+    })
+    s.messages.unshift(...older)
+    s.hasOlder = items.length === historyPageSize && older.length > 0
+  } catch {
+    if (version === historyVersion) s.olderError = '加载更早消息失败，请重试'
+  } finally {
+    if (version === historyVersion) s.loadingOlder = false
+  }
+}
+
+export function syncVerifiedPlan(snapshot: Snapshot) {
+  return resolvePlan(snapshot, beginPlanRequest())
+}
+
+async function resolvePlan(snapshot: Snapshot, request: number) {
+  const s = aiV2State
+  const binding = snapshot.activeRun?.planId
+  s.runPlanId = binding
+  s.planError = ''
+  const id = binding || snapshot.plan?.id
+  if (s.activePlan?.id !== id) s.activePlan = null
+  try {
+    if (!id) return
+    let plan = snapshot.plan
+    if (plan?.id !== id || typeof plan.canContinue !== 'boolean') {
+      if (plan?.id === id && (!s.activePlan || s.activePlan.revision <= plan.revision)) s.activePlan = plan
+      plan = await getPlan(id)
+    }
+    if (request !== planRequest) return
+    if (plan.id !== id) throw new Error('计划不匹配')
+    if (!s.activePlan || s.activePlan.revision <= plan.revision) s.activePlan = plan
+  } catch {
+    if (request === planRequest) s.planError = '无法读取计划，请刷新'
+  } finally {
+    if (request === planRequest) s.loadingPlan = false
+  }
+}
+
+export async function refreshRunPlan() {
+  const s = aiV2State
+  if (!s.activeId || s.loadingHistory || s.sending) return
+  const request = beginPlanRequest()
+  try {
+    const snapshot = await getMessages(s.activeId, undefined, 1)
+    if (request !== planRequest) return
+    if ((snapshot.activeRun?.runId || '') !== (s.runState === 'running' ? s.runId : '')) {
+      await reloadRun()
+      return
+    }
+    await resolvePlan(snapshot, request)
+  } catch {
+    if (request === planRequest) {
+      s.planError = '无法读取计划，请刷新'
+      s.loadingPlan = false
+    }
+  }
+}
+
 export async function selectV2Conversation(id: string) {
   stopJobFeed()
   stopV2Sse()
+  beginPlanRequest(false)
   const version = ++historyVersion
   switchDraft(id)
-  Object.assign(aiV2State, { messages: [], runId: '', runState: 'idle', loadingHistory: true, contextUsage: null })
+  Object.assign(aiV2State, { ...emptyHistory, messages: [], runId: '', runState: 'idle', loadingHistory: true, contextUsage: null })
   aiV2State.activities = []
   aiV2State.activePlan = null
   aiV2State.connectionNotice = ''
@@ -255,21 +359,31 @@ export async function selectV2Conversation(id: string) {
     aiV2State.selectedModel = matched.modelId
   }
 
-  let res: any
+  let res: Snapshot
   try {
-    res = await getMessages(id)
+    res = await getMessages(id, undefined, historyPageSize)
+  } catch {
+    if (version === historyVersion) aiV2State.historyError = '无法读取会话，请重试'
+    return
   } finally {
     if (version === historyVersion) aiV2State.loadingHistory = false
   }
   if (version !== historyVersion) return
+  aiV2State.inboxRevision = res.inboxRevision
   aiV2State.messages = res.items || []
   if (res.jobCursor != null) startJobFeed(id, res.jobCursor, res.jobs || [])
 
-  if (res.plan && res.plan.id) {
-    aiV2State.activePlan = res.plan
-  }
+  aiV2State.hasOlder = res.items.length === historyPageSize
+  void syncVerifiedPlan(res)
   void refreshV2ContextUsage(id)
+  restoreRun(res)
+}
+
+function restoreRun(res: Snapshot) {
+  stopV2Sse()
+  reconnectAttempts = 0
   if (res.activeRun?.state === 'running') {
+    aiV2State.connectionNotice = ''
     const activeRunId = res.activeRun.runId
     const lastSeq = Number(res.activeRun.lastSeq || 0)
     aiV2State.runId = activeRunId
@@ -292,21 +406,28 @@ export async function selectV2Conversation(id: string) {
   }
 }
 
-export async function sendV2Message(explicitText?: string, projectId?: string | null): Promise<boolean> {
+type Admission = (payload: InputPayload & { clientMessageId: string }, clearDraft: () => void) => Promise<boolean>
+
+let draftVersion = 0
+watch(() => [aiV2State.draftText, aiV2State.draftFiles, aiV2State.refs, aiV2State.skill, aiV2State.regenerate],
+  () => { draftVersion++ }, { deep: true, flush: 'sync' })
+
+export async function sendV2Message(explicitText?: string, projectId?: string | null, admit?: Admission): Promise<boolean> {
   const s = aiV2State
   if (s.sending || s.loadingHistory) return false
   s.sending = true
   try {
-    return await submit(explicitText, projectId)
+    return await submit(explicitText, projectId, admit)
   } finally {
     s.sending = false
   }
 }
-async function submit(explicitText?: string, explicitProjectId?: string | null): Promise<boolean> {
+async function submit(explicitText?: string, explicitProjectId?: string | null, admit?: Admission): Promise<boolean> {
   const text = (explicitText ?? aiV2State.draftText).trim()
-  if (!text || aiV2State.runState === 'running') return false
+  if (!text || (!admit && aiV2State.runState === 'running')) return false
 
   const before = historyVersion
+  const version = draftVersion
   const draft = aiV2State.draftText
   const attachments = explicitText === undefined ? [...aiV2State.draftFiles] : []
   const refs = explicitText === undefined ? [...aiV2State.refs] : []
@@ -342,12 +463,35 @@ async function submit(explicitText?: string, explicitProjectId?: string | null):
     if (created.modelId) aiV2State.selectedModel = created.modelId
   }
 
-  const clientMessageId = 'm-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+  const clientMessageId = requestUuid()
   const id = aiV2State.activeId
+  const payload = {
+    clientMessageId,
+    text: [skill ? '请使用技能 ' + skill + '。' : '', text].filter(Boolean).join('\n'),
+    regenerate: aiV2State.regenerate,
+    page: {
+      ...(aiV2State.pageEnabled ? getActivePageDescriptor() : {}),
+      withoutMemory: aiV2State.withoutMemory,
+    },
+    fileRefs: attachments.map((f) => f.fileRef),
+    resourceRefs: refs,
+    modelId: aiV2State.selectedModel || undefined,
+  }
+  if (admit) {
+    return admit(payload, () => {
+      if (explicitText !== undefined || version !== draftVersion || before !== historyVersion || id !== aiV2State.activeId) return
+      aiV2State.draftText = ''
+      aiV2State.draftFiles.splice(0)
+      aiV2State.refs = []
+      aiV2State.skill = ''
+      aiV2State.regenerate = false
+    })
+  }
   const userMsg: MessageItem = {
     id: clientMessageId,
     ordinal: Number(aiV2State.messages[aiV2State.messages.length - 1]?.ordinal || 0) + 1,
     role: 'user',
+    pending: true,
     body: text,
     artifacts: [
       ...attachments.map((a) => ({ kind: 'attachment', ...a })),
@@ -361,6 +505,8 @@ async function submit(explicitText?: string, explicitProjectId?: string | null):
     body: '',
   }
   aiV2State.runId = ''
+  beginPlanRequest(false)
+  aiV2State.runPlanId = undefined
   aiV2State.messages.push(userMsg, assistantMsg)
 
   aiV2State.activities = []
@@ -368,21 +514,20 @@ async function submit(explicitText?: string, explicitProjectId?: string | null):
   aiV2State.runState = 'running'
 
   try {
-    const handle = await startRun(aiV2State.activeId, {
-      clientMessageId,
-      text: [skill ? '请使用技能 ' + skill + '。' : '', text].filter(Boolean).join('\n'),
-      regenerate: aiV2State.regenerate,
-      page: {
-        ...(aiV2State.pageEnabled ? getActivePageDescriptor() : {}),
-        withoutMemory: aiV2State.withoutMemory,
-      },
-      fileRefs: attachments.map((f) => f.fileRef),
-      resourceRefs: refs,
-      modelId: aiV2State.selectedModel || undefined,
-    })
+    const handle = await startRun(aiV2State.activeId, payload)
     if (before !== historyVersion || id !== aiV2State.activeId) return true
-    if (explicitText === undefined && aiV2State.draftText === draft)
-      Object.assign(aiV2State, { draftText: '', draftFiles: [], refs: [], skill: '', regenerate: false })
+    const submitted = aiV2State.messages.find(m => m.id === clientMessageId)
+    if (submitted) submitted.pending = false
+    if (explicitText === undefined) {
+      if (aiV2State.draftText === draft) aiV2State.draftText = ''
+      // An upload started during submission still points at this draft array.
+      for (let i = aiV2State.draftFiles.length - 1; i >= 0; i--) {
+        if (attachments.includes(aiV2State.draftFiles[i])) aiV2State.draftFiles.splice(i, 1)
+      }
+      aiV2State.refs = aiV2State.refs.filter(r => !refs.includes(r))
+      if (aiV2State.skill === skill) aiV2State.skill = ''
+      aiV2State.regenerate = false
+    }
     aiV2State.runId = handle.runId
     // 每次新运行按 runId 独立从 0 计数，彻底避免第 2 轮事件被上一轮 lastSeq 过滤
     aiV2State.lastSeqByRun[handle.runId] = 0
@@ -393,21 +538,60 @@ async function submit(explicitText?: string, explicitProjectId?: string | null):
     if (before !== historyVersion) return false
     aiV2State.runState = 'failed'
     aiV2State.messages.splice(-2)
-    aiV2State.connectionNotice = '发送失败，输入已保留。请检查连接后重试。'
+    const status = err.response?.status
+    const reason = err.response?.data?.message
+    let action = '请检查连接后重试。'
+    if (attachments.length && status === 410) {
+      action = '附件引用已过期，请移除后重新上传或选择文件。'
+    } else if (status === 403) {
+      action = attachments.length && typeof reason === 'string' && reason.includes('附件')
+        ? '附件不存在或无权使用，请移除后重新选择。'
+        : '当前账号没有执行此操作的权限。'
+    }
+    aiV2State.connectionNotice = '发送失败，输入已保留。' + action
     return false
   }
 }
 
-async function reconcile(run: string) {
-  const id = aiV2State.activeId
-  const result: any = await getMessages(id).catch(() => null)
-  if (!result || id !== aiV2State.activeId || aiV2State.runId !== run || aiV2State.runState === 'running') return
+// A continuation is already committed when the snapshot request starts.
+// Keep loaded history and use the returned run handle if the snapshot fails.
+export async function reloadRun(continued?: { runId: string; planId: string }) {
+  const s = aiV2State
+  const run = s.runId
+  const id = s.activeId
+  const request = beginPlanRequest()
+  const refreshRunning = s.runState === 'running'
+  if (!refreshRunning) s.runPlanId = undefined
+  const result = await getMessages(id).catch(() => null)
+  if (request !== planRequest || s.runId !== run) return
+  if (!result) {
+    s.loadingPlan = false
+    if (s.activePlan || s.runPlanId) s.planError = '计划状态未同步，请刷新'
+    if (continued?.runId) {
+      s.connectionNotice = ''
+      s.runPlanId = continued.planId
+      s.runId = continued.runId
+      s.runState = 'running'
+      s.activities = []
+      s.messages.push({
+        id: 'resume-' + continued.runId,
+        ordinal: (s.messages[s.messages.length - 1]?.ordinal || 0) + 1,
+        role: 'assistant',
+        body: '',
+      })
+      reconnectAttempts = 0
+      subscribeV2Run(continued.runId, 0)
+    }
+    return
+  }
+  s.inboxRevision = result.inboxRevision
   const first = result.items[0]?.ordinal ?? 1
-  aiV2State.messages = [...aiV2State.messages.filter((m) => m.ordinal < first), ...result.items]
-  aiV2State.activities = []
-  aiV2State.activePlan = result.plan
+  s.messages = [...s.messages.filter((m) => m.ordinal < first), ...result.items]
+  s.activities = []
+  if (result.activeRun || refreshRunning) restoreRun(result)
   void refreshV2ContextUsage(id)
   void loadModelsAndConversations()
+  await resolvePlan(result, request)
 }
 
 export async function refreshV2ContextUsage(convId?: string) {
@@ -430,20 +614,26 @@ export async function refreshV2ContextUsage(convId?: string) {
     }
   }
 }
-export async function stopV2Run() {
-  if (!aiV2State.runId) return
-  const target = aiV2State.runId
+export async function stopV2Run(target: string) {
+  const s = aiV2State
+  const version = historyVersion
+  const current = () => version === historyVersion && target === s.runId && s.runState === 'running'
+  if (!target || !current()) return
   stopV2Sse()
   try {
-    await cancelRun(target)
-  } catch {
-    subscribeV2Run(target, aiV2State.lastSeqByRun[target] || 0)
-    return
+    const result = await cancelRun(target)
+    if (!current()) return
+    if (result.runId !== target || !['done', 'failed', 'cancelled'].includes(result.state)) throw new Error('运行状态尚未确认')
+    s.runState = 'idle'
+    s.connectionNotice = result.state === 'cancelled' ? '已停止生成' : '本轮运行已结束'
+    await reloadRun()
+  } catch (error) {
+    if (current()) {
+      s.connectionNotice = '未能确认停止结果，正在恢复连接'
+      subscribeV2Run(target, s.lastSeqByRun[target] || 0)
+      throw error
+    }
   }
-  if (target !== aiV2State.runId) return
-  aiV2State.runState = 'idle'
-  aiV2State.connectionNotice = '已停止生成'
-  void reconcile(target)
 }
 
 export function subscribeV2Run(targetRunId: string, afterSeq: number) {
@@ -509,32 +699,20 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
             summary: JSON.stringify(evt.data?.data ?? evt.data?.error ?? {}, null, 2),
           })
         }
-        // 若工具返回包含 planId，自动刷新任务计划面板
-        const maybePlanId = evt.data?.data?.id || evt.data?.data?.planId
-        if (toolName.startsWith('plan_') && typeof maybePlanId === 'string' && maybePlanId.length >= 32) {
-          void getPlan(maybePlanId)
-            .then((p) => {
-              aiV2State.activePlan = p
-            })
-            .catch(() => {})
-        }
+        // A plan returned by a tool can be historical. Only the run snapshot
+        // establishes which plan, if any, is bound to this run.
+        if (/^(omni_platform_)?plan_/.test(toolName)) void refreshRunPlan()
       } else if (evt.event === 'plan.step') {
-        const planId = evt.data?.planId
-        if (typeof planId === 'string' && planId) {
-          void getPlan(planId)
-            .then((p) => {
-              aiV2State.activePlan = p
-            })
-            .catch(() => {})
-        } else if (aiV2State.activePlan && evt.data?.stepId) {
-          const step = aiV2State.activePlan.steps.find(
-            (s) => s.stepKey === evt.data.stepId || s.id === evt.data.stepId,
-          )
+        // Step keys are local to a plan. Never apply this event to a historical plan.
+        const plan = aiV2State.activePlan
+        if (plan && aiV2State.runPlanId === plan.id && (!evt.data?.planId || evt.data.planId === plan.id)) {
+          const step = plan.steps.find(item => item.stepKey === evt.data?.stepId || item.id === evt.data?.stepId)
           if (step && evt.data.status) {
             step.state = String(evt.data.status)
             if (evt.data.data?.instanceRef) step.instanceRef = String(evt.data.data.instanceRef)
           }
         }
+        void refreshRunPlan()
       } else if (evt.event === 'artifact') {
         const last = aiV2State.messages[aiV2State.messages.length - 1]
         if (last && last.role === 'assistant') {
@@ -542,15 +720,23 @@ export function subscribeV2Run(targetRunId: string, afterSeq: number) {
           if (!evt.data.artifactId || !last.artifacts.some(a => a.artifactId === evt.data.artifactId))
             last.artifacts.push(evt.data)
         }
+      } else if (evt.event === 'sql.result') {
+        const last = aiV2State.messages[aiV2State.messages.length - 1]
+        if (last && last.role === 'assistant') {
+          if (!Array.isArray(last.sqlResults)) last.sqlResults = []
+          if (!evt.data?.snapshotId || !last.sqlResults.some(r => r.snapshotId === evt.data.snapshotId))
+            last.sqlResults.push(evt.data)
+        }
       } else if (evt.event === 'run.done') {
         aiV2State.runState = 'idle'
         stopV2Sse()
-        void reconcile(targetRunId)
+        void reloadRun()
       } else if (evt.event === 'run.failed') {
-        aiV2State.runState = 'failed'
-        aiV2State.connectionNotice = String(evt.data?.message || '运行失败')
+        const cancelled = evt.data?.state === 'cancelled'
+        aiV2State.runState = cancelled ? 'idle' : 'failed'
+        aiV2State.connectionNotice = String(evt.data?.message || (cancelled ? '已停止生成' : '运行失败'))
         stopV2Sse()
-        void reconcile(targetRunId)
+        void reloadRun()
       }
     },
   }).catch((err: any) => {
@@ -684,6 +870,8 @@ function startJobFeed(id: string, cursor: number, jobs: GisJob[]) {
             const job: GisJob = evt.data
             state.jobs[job.jobId] = job
             if (evt.event === 'gis.job.resumed' && job.resumeRunId && state.runState !== 'running') {
+              beginPlanRequest(false)
+              state.runPlanId = undefined
               state.runId = job.resumeRunId
               state.runState = 'running'
               state.activities = []
@@ -696,7 +884,7 @@ function startJobFeed(id: string, cursor: number, jobs: GisJob[]) {
               subscribeV2Run(job.resumeRunId, 0)
             }
             if (evt.event === 'gis.job.delivered' && state.runState !== 'running')
-              void reconcile(state.runId)
+              void reloadRun()
           },
         })
       } catch (e: any) {

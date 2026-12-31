@@ -53,6 +53,7 @@ public class RealtimeJobManager implements ApplicationRunner {
     private final DagValidator dagValidator;
     private final RealtimeOperatorRegistry operatorRegistry;
     private final String defaultKafkaBootstrap;
+    private final StreamExecutions executions;
 
     private final Map<Long, RunningJobContext> runningJobs = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool();
@@ -66,7 +67,9 @@ public class RealtimeJobManager implements ApplicationRunner {
             DataSourceService dataSourceService,
             DagValidator dagValidator,
             RealtimeOperatorRegistry operatorRegistry,
+            StreamExecutions executions,
             @Value("${KAFKA_BOOTSTRAP_SERVERS:kafka:9092}") String defaultKafkaBootstrap) {
+        this.executions = executions;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.processor = processor;
@@ -95,6 +98,10 @@ public class RealtimeJobManager implements ApplicationRunner {
     }
 
     static class RunningJobContext {
+        final UUID execution = UUID.randomUUID();
+        int activeSources;
+        int activeMessages;
+        String outcome;
         final AtomicBoolean running = new AtomicBoolean(true);
         final AtomicLong inCount = new AtomicLong(0);
         final AtomicLong outCount = new AtomicLong(0);
@@ -107,6 +114,7 @@ public class RealtimeJobManager implements ApplicationRunner {
 
         RunningJobContext(Plan plan) {
             this.plan = plan;
+            this.activeSources = plan.sources.size();
             for (var n : plan.ordered) stats.put(n.id(),new NodeStats());
         }
 
@@ -240,23 +248,31 @@ public class RealtimeJobManager implements ApplicationRunner {
         }
     }
 
+    private static final String CURRENT = """
+            , e.execution_id AS "executionId", e.stop_requested_at AS "stopRequestedAt",
+              e.state AS "executionState" FROM rt_stream_job j
+              LEFT JOIN ai_stream_execution e ON j.id=e.job_id AND e.ended_at IS NULL
+            """;
+
+    private void projectStatus(Map<String,Object> row) {
+        if ("unknown".equals(row.get("executionState")) ||
+                ("RUNNING".equals(row.get("status")) && row.get("executionId")==null)) row.put("status","UNKNOWN");
+        else if (row.get("stopRequestedAt")!=null) row.put("status","STOPPING");
+    }
+
     public List<Map<String, Object>> list() {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, name, status, metrics_json, created_at, updated_at FROM rt_stream_job ORDER BY id DESC");
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT j.id,name,status,metrics_json,created_at,updated_at " + CURRENT + " ORDER BY j.id DESC");
         for (Map<String, Object> r : rows) {
             Long id = ((Number) r.get("id")).longValue();
             RunningJobContext ctx = runningJobs.get(id);
-            if (ctx != null && ctx.running.get()) {
-                r.put("status", "RUNNING");
-                r.put("liveMetrics", ctx.metrics());
-            } else {
-                r.put("status", "STOPPED");
-            }
+            projectStatus(r);
+            if (ctx != null && ctx.execution.equals(r.get("executionId"))) r.put("liveMetrics", ctx.metrics());
         }
         return rows;
     }
 
     public Map<String, Object> getById(Long id) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM rt_stream_job WHERE id = ?", id);
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT j.* " + CURRENT + " WHERE j.id = ?", id);
         if (rows.isEmpty()) throw new BusinessException(404, "实时流任务不存在: " + id);
         Map<String, Object> rec = rows.get(0);
         try {
@@ -265,8 +281,8 @@ public class RealtimeJobManager implements ApplicationRunner {
             rec.put("dag", new DagDefinition("1.0", List.of(), List.of()));
         }
         RunningJobContext ctx = runningJobs.get(id);
-        rec.put("status", ctx != null && ctx.running.get() ? "RUNNING" : "STOPPED");
-        if (ctx != null) rec.put("liveMetrics",ctx.metrics());
+        projectStatus(rec);
+        if (ctx != null && ctx.execution.equals(rec.get("executionId"))) rec.put("liveMetrics",ctx.metrics());
         else {
             try { rec.put("liveMetrics",objectMapper.readTree(Objects.toString(rec.get("metrics_json"),"{}"))); }
             catch (Exception ignored) { rec.put("liveMetrics",Map.of()); }
@@ -290,25 +306,23 @@ public class RealtimeJobManager implements ApplicationRunner {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.context.ApplicationEventPublisher events;
 
+    @org.springframework.transaction.annotation.Transactional
     public void delete(Long id) {
-        stopJob(id);
+        if (jdbc.queryForList("SELECT id FROM rt_stream_job WHERE id=? AND status='STOPPED' FOR UPDATE",id).isEmpty())
+            throw new BusinessException(409,"请确认实时作业已停止后再删除");
         // Keep the terminal row available to synchronous listeners before physical removal.
         events.publishEvent(new StreamDeleting(id));
         jdbc.update("DELETE FROM rt_stream_job WHERE id = ?", id);
     }
 
-    public Map<String, Object> startJob(Long id) {
-        if (runningJobs.containsKey(id) && runningJobs.get(id).running.get()) {
-            return Map.of("status", "RUNNING", "message", "作业已在运行中");
-        }
-        Map<String, Object> rec = getById(id);
-        DagDefinition dag = (DagDefinition) rec.get("dag");
-        Plan plan = plan(dag);
+    public synchronized Map<String,Object> startJob(Long id, Long owner, UUID operation) {
+        Plan plan = plan((DagDefinition)getById(id).get("dag"));
         RunningJobContext ctx = new RunningJobContext(plan);
+        executions.reserve(id,owner,operation,ctx.execution);
         ctx.log("启动 " + plan.sources.size() + " 个实时来源");
         runningJobs.put(id, ctx);
-        jdbc.update("UPDATE rt_stream_job SET status = 'RUNNING', updated_at = NOW() WHERE id = ?", id);
         for (DagNode source : plan.sources) executor.submit(() -> {
+            Exception failure = null;
             try {
                 switch (source.operatorKey()) {
                     case "rt_kafka_source" -> runKafkaLoop(ctx, source);
@@ -317,26 +331,56 @@ public class RealtimeJobManager implements ApplicationRunner {
                     default -> throw new BusinessException("未知实时源 " + source.operatorKey());
                 }
             } catch (Exception e) {
-                if (ctx.running.get()) ctx.sourceError(source,e);
+                failure = e;
             } finally {
-                if (ctx.running.get()) finish(id,ctx);
+                sourceEnded(id,ctx,source,failure);
             }
         });
-        return Map.of("status", "RUNNING", "message", "实时流作业已启动");
+        return Map.of("status","RUNNING","executionId",ctx.execution.toString(),"message","实时流作业已启动");
     }
 
-    private void finish(Long id, RunningJobContext ctx) {
-        if (!runningJobs.remove(id,ctx)) return;
-        ctx.shutdown();
-        ctx.log("实时流作业已停止");
-        jdbc.update("UPDATE rt_stream_job SET status = 'STOPPED', metrics_json = CAST(? AS JSONB), updated_at = NOW() WHERE id = ?",
-                toJson(ctx.metrics()), id);
+    private synchronized void sourceEnded(Long id, RunningJobContext ctx, DagNode source, Exception failure) {
+        ctx.activeSources--;
+        if (ctx.running.get() && failure!=null) {
+            ctx.sourceError(source,failure);
+            ctx.outcome="failed";
+            ctx.shutdown();
+        } else if (ctx.running.get() && ctx.activeSources==0) {
+            ctx.outcome="succeeded";
+            ctx.shutdown();
+        }
+        finishIfDrained(id,ctx);
     }
 
-    public Map<String,Object> stopJob(Long id) {
-        var ctx = runningJobs.get(id);
-        if (ctx != null) finish(id,ctx);
-        return Map.of("status","STOPPED");
+    private void finishIfDrained(Long id, RunningJobContext ctx) {
+        if (ctx.activeSources!=0 || ctx.outcome==null) return;
+        synchronized (ctx) {
+            if (ctx.activeMessages!=0) return;
+        }
+        executions.finish(id,ctx.execution,ctx.outcome,toJson(ctx.metrics()));
+        runningJobs.remove(id,ctx);
+    }
+
+    public Map<String,Object> stopJob(Long id, Long owner, UUID execution) {
+        return stopJob(id,owner,execution,null);
+    }
+
+    public synchronized Map<String,Object> stopJob(Long id, Long owner, UUID execution, UUID operation) {
+        executions.requestStop(id,owner,execution,operation);
+        return Map.of("status","STOPPING","executionId",execution,"stopState","requested");
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=1000)
+    public synchronized void pollStops() {
+        var requests = executions.heartbeat(runningJobs.values().stream().map(c -> c.execution).toList());
+        runningJobs.forEach((id,ctx) -> {
+            if (ctx.running.get() && requests.contains(ctx.execution) && executions.claim(ctx.execution)) {
+                ctx.outcome="cancelled";
+                ctx.shutdown();
+            }
+            // 来源退出和已进入的写入都完成后才发布终态，数据库短暂故障也在此重试。
+            finishIfDrained(id,ctx);
+        });
     }
 
     public Map<String,Object> simulateMessage(Long id, String jsonMessage, boolean sendViaKafka, String sourceNodeId) {
@@ -434,9 +478,10 @@ public class RealtimeJobManager implements ApplicationRunner {
                 String body = new String(delivery.getBody(), StandardCharsets.UTF_8);
                 handleRawMessage(ctx, body, source);
             };
-            String consumerTag = ch.basicConsume(queue, true, cb, tag -> {});
-            ctx.stoppers.add(() -> { try { ch.basicCancel(consumerTag); } catch (Exception ignored) {} });
+            ch.basicConsume(queue, true, cb, tag -> {});
+
             while (ctx.running.get()) {
+                if (!ch.isOpen()) throw new BusinessException("RabbitMQ 来源已关闭");
                 Thread.sleep(500);
             }
         }
@@ -452,8 +497,18 @@ public class RealtimeJobManager implements ApplicationRunner {
         }
         HttpClient client = HttpClient.newHttpClient();
         StringBuilder frameBuf = new StringBuilder();
+        CompletableFuture<Integer> closure = new CompletableFuture<>();
         WebSocket ws = client.newWebSocketBuilder()
                 .buildAsync(URI.create(url), new WebSocket.Listener() {
+                    @Override
+                    public CompletionStage<?> onClose(WebSocket ws, int code, String reason) {
+                        closure.complete(code);
+                        return null;
+                    }
+                    @Override
+                    public void onError(WebSocket ws, Throwable error) {
+                        closure.completeExceptionally(error);
+                    }
                     @Override
                     public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
                         frameBuf.append(data);
@@ -468,16 +523,34 @@ public class RealtimeJobManager implements ApplicationRunner {
         ctx.log("已连接 WebSocket 实时源: " + source.label());
         try {
             while (ctx.running.get()) {
-                if (ws.isInputClosed()) throw new BusinessException("WebSocket 来源已关闭");
-                Thread.sleep(500);
+                try {
+                    if (closure.get(500,TimeUnit.MILLISECONDS)==WebSocket.NORMAL_CLOSURE) return;
+                    throw new BusinessException("WebSocket 来源异常关闭");
+                } catch (TimeoutException waiting) {
+                    // Continue only while the same execution is active.
+                }
             }
         } finally {
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "stop");
+            if (!closure.isDone() && !ws.isOutputClosed()) {
+                try { ws.sendClose(WebSocket.NORMAL_CLOSURE,"stop").get(2,TimeUnit.SECONDS); }
+                finally { if (!ws.isOutputClosed()) ws.abort(); }
+            }
         }
     }
 
     private void handleRawMessage(RunningJobContext ctx, String rawJson, DagNode source) {
-        if (!ctx.running.get()) return;
+        synchronized (ctx) {
+            if (!ctx.running.get()) return;
+            ctx.activeMessages++;
+        }
+        try {
+            processMessage(ctx,rawJson,source);
+        } finally {
+            synchronized (ctx) { ctx.activeMessages--; }
+        }
+    }
+
+    private void processMessage(RunningJobContext ctx, String rawJson, DagNode source) {
         ctx.inCount.incrementAndGet();
         ctx.lastMessageAt = Instant.now().toString();
         try {

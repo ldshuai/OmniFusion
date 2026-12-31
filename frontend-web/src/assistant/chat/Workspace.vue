@@ -1,7 +1,7 @@
 <template>
-  <div class="govern" :class="{ compact, hasDetail: !!detail, wide }">
+  <div lang="zh-Hans" class="govern" :class="{ compact, hasDetail: !!detail, wide }">
     <div class="shade" v-if="rail && !compact" @click="rail = false" />
-    <aside class="rail" v-if="rail && !compact">
+    <aside class="rail" :inert="covered" v-if="rail && !compact">
       <div class="brand">
         <Brand /> 数据治理助手<button class="ic" aria-label="收起会话列表" @click="rail = false">
           <MenuFoldOutlined />
@@ -60,7 +60,7 @@
         <router-link to="/datasources"><ArrowLeftOutlined /> 返回平台</router-link>
       </div>
     </aside>
-    <main class="stage" :class="{ empty: !showNonChatView && empty }">
+    <main class="stage" :inert="covered" :class="{ empty: !showNonChatView && empty }">
       <header class="topline">
         <button v-if="!compact && !rail" class="ic" aria-label="展开会话列表" @click="rail = true">
           <MenuUnfoldOutlined />
@@ -77,13 +77,13 @@
         </button>
         <a-select
           v-if="compact && !s.activeId && activeProjects.length"
-          v-model:value="ps.compactProjectId"
+          :value="s.pendingProjectId || undefined"
           size="small"
           style="width: 132px"
           placeholder="选择项目"
           allow-clear
           :options="activeProjects.map((p) => ({ value: p.id, label: p.name }))"
-          @change="(val: any) => (s.pendingProjectId = val ? String(val) : '')"
+          @change="(val: any) => (ps.compactProjectId = s.pendingProjectId = val ? String(val) : '')"
         />
         <router-link
           v-if="compact && compactJumpProjectId"
@@ -94,8 +94,8 @@
           <FolderOutlined /> 管理项目
         </router-link>
         <button v-if="compact || !rail" class="ic" title="新建对话" @click="fresh"><FormOutlined /></button>
-        <button v-if="!showNonChatView" class="subtle" @click="inspect({ panel: true })">
-          <ProfileOutlined /><span v-if="!compact">任务与上下文</span>
+        <button v-if="!showNonChatView" aria-label="会话面板" title="会话面板" class="subtle" @click="inspect({ panel: true })">
+          <ProfileOutlined /><span v-if="!compact">会话面板</span>
         </button>
         <a-dropdown v-if="!compact" :trigger="['click']">
           <button class="ic" aria-label="更多选项"><MoreOutlined /></button>
@@ -123,10 +123,11 @@
       <template v-else>
       <div class="viewport" ref="viewport" v-show="!empty" @scroll="track">
         <div class="column">
-          <button v-if="Number(s.messages[0]?.ordinal) > 1" class="subtle older" @click="older">
-            查看更早消息
+          <button v-if="s.hasOlder" :disabled="s.loadingOlder" class="subtle older" @click="older">
+            {{ s.loadingOlder ? '正在加载' : s.olderError ? '重试加载更早消息' : '查看更早消息' }}
           </button>
           <a-spin v-if="s.loadingHistory" />
+          <button v-else-if="s.historyError" class="subtle" @click="select(s.activeId)">{{ s.historyError }}</button>
           <article v-for="(m, i) in s.messages" :key="m.id" :class="m.role">
             <template v-if="m.role === 'user'">
               <div class="bubble">{{ m.body }}</div>
@@ -137,7 +138,8 @@
                   type="button"
                   class="res-pill"
                   :class="['kind-' + (r.resourceType || 'datasource'), { stale: r.stale }]"
-                  :title="r.stale ? '该资源当前可能已不存在' : '点击前往对应业务页面'"
+                  :title="r.stale ? '该资源当前可能已不存在' : '查看资源'"
+                  :disabled="!!r.stale"
                   @click="openResource(r)"
                 >
                   <component :is="resourceIcon(r.resourceType)" />
@@ -175,9 +177,17 @@
               <div class="by"><Brand />数据治理助手</div>
               <Prose :text="m.body" @inspect="inspect" />
               <span class="pulse" v-if="busy && i === s.messages.length - 1">生成中…</span>
+              <SqlResultVisualizer
+                v-for="snap in m.sqlResults || []"
+                :key="snap.snapshotId || snap.executedSql"
+                :result="snap"
+                compact
+                @expand="inspect({ name: snap.datasourceName ? snap.datasourceName + ' · 查询结果' : 'SQL 查询结果', data: snap })"
+                @fill="fill"
+              />
               <div v-for="a in m.artifacts" :key="a.artifactId || a.id">
                 <GisAttachment v-if="(a.kind === 'gis' || a.kind === 'sql') && a.artifactId" :conversation="s.activeId" :file="a" />
-                <button v-else class="subtle" @click="inspect(a.resourceRef ? { file: a } : { data: a })">
+                <button v-else class="subtle" @click="inspect(fileDetail(a))">
                   {{ a.name || '查看产物' }}
                 </button>
               </div>
@@ -220,10 +230,10 @@
             </template>
           </article>
           <GisJobs />
-          <div v-if="s.activePlan" class="progress" @click="inspect({ panel: true })">
-            <ProfileOutlined /> {{ s.activePlan.goal }} · {{ completed }}/{{ s.activePlan.steps.length }}
-            <progress :value="completed" :max="s.activePlan.steps.length || 1" />
-          </div>
+          <button v-if="s.activePlan" class="progress" @click="inspect({ panel: true })">
+            <ProfileOutlined /> {{ s.activePlan.goal }} · {{ s.activePlan.steps.length ? completed + '/' + s.activePlan.steps.length : '等待生成步骤' }}
+            <progress v-if="s.activePlan.steps.length" :value="completed" :max="s.activePlan.steps.length" />
+          </button>
           <div v-if="!busy && s.messages[s.messages.length - 1]?.role === 'assistant'" class="follow">
             <button v-for="x in suggestions" :key="x" @click="fill(x)">{{ x }} <ArrowRightOutlined /></button>
           </div>
@@ -271,18 +281,33 @@
       :detail-key="detailKey"
       :wide="wide"
       @wide="wide = !wide"
-      @close="closePanel"
+      @close="dismissPanel"
       @inspect="inspect"
       @fill="fill"
-      @refs="editor?.open('refs')"
     />
+    <a-modal
+      :open="!!target" :title="target?.title"
+      :closable="!checking" :keyboard="!checking" :mask-closable="false"
+      :footer="null" @cancel="!checking && dismiss()"
+    >
+      <p v-if="warning" role="alert">{{ warning }}</p>
+      <p style="overflow-wrap:anywhere">{{ target?.description }}</p>
+      <p v-if="target?.command?.action !== 'instance'">已提交的业务任务不会自动停止或回滚。</p>
+      <p v-if="inbox.items.value.length && (target?.legacyRun || target?.command?.action === 'run')">
+        前序取消后，关联待办默认保留并等待确认。选择“前序取消时撤回”的待办将自动撤回。
+      </p>
+      <a-space>
+        <a-button ref="safeAction" :disabled="checking" @click="dismiss">{{ target?.safe }}</a-button>
+        <a-button danger :loading="checking" @click="confirmStop">{{ target?.confirm }}</a-button>
+      </a-space>
+    </a-modal>
     <a-modal v-model:open="renaming" title="重命名会话" @ok="rename" ok-text="保存" cancel-text="取消"
       ><a-input v-model:value="newTitle" maxlength="80" @pressEnter="rename"
     /></a-modal>
   </div>
 </template>
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, provide, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import GisAttachment from './GisAttachment.vue'
 import GisJobs from './GisJobs.vue'
@@ -321,12 +346,13 @@ import {
   selectV2Conversation,
   blankChat,
   moreChats,
+  loadOlderMessages,
   loadModelsAndConversations,
   updateV2ConversationMeta,
   exportV2ConversationFile,
   deleteV2ConversationById,
 } from '../../stores/aiV2Store'
-import { getMessages, type ConversationItem, type MessageItem } from '../../api/aiV2'
+import type { ConversationItem, MessageItem } from '../../api/aiV2'
 import { importPlatformFileToProject } from '../../api/aiProjects'
 import {
   activeProjects,
@@ -341,11 +367,14 @@ import {
   type ProjectDetailTab,
 } from '../../stores/aiProjectStore'
 import http from '../../api/http'
-import { copy, clean, examples, domains, formatTokens, tokenUsage } from './helpers'
+import SqlResultVisualizer from '../../components/SqlResultVisualizer.vue'
+import { provideRunControl } from './useRunControl'
+import { completedSteps, copy, clean, examples, domains, formatTokens, tokenUsage } from './helpers'
 import Composer from './Composer.vue'
 import Activity from './Activity.vue'
 import Brand from './Brand.vue'
 import Prose from './Prose.vue'
+import { businessTarget, fileDetail, resourceTypes } from './panelData'
 import Inspector from './Inspector.vue'
 import ProjectRailSection from './projects/ProjectRailSection.vue'
 import ProjectDetailView from './projects/ProjectDetailView.vue'
@@ -366,19 +395,37 @@ function resourceIcon(type?: string) {
   if (type === 'quality_plan') return SafetyCertificateOutlined
   return DatabaseOutlined
 }
-function openResource(r: any) {
-  const type = r?.resourceType || r?.kind
-  openAiSidebar()
-  if (type === 'etl_pipeline' && r?.id) {
-    void router.push(`/pipelines/etl/${r.id}`)
-  } else if (type === 'quality_plan') {
-    void router.push('/quality')
-  } else {
-    void router.push('/datasources')
+async function openResource(r: any) {
+  if (r.stale) return
+  const resource = { ...r, kind: r.resourceType }
+  if (!Object.prototype.hasOwnProperty.call(resourceTypes, resource.kind)) {
+    inspect({ name: r.label, summary: '暂时无法访问此资源' })
+    return
+  }
+  const target = businessTarget({ kind: resource.kind, id: resource.id })
+  if (!target) {
+    inspect({ name: r.label, resource })
+    return
+  }
+  try {
+    await router.push(target.path)
+    if (router.currentRoute.value.fullPath === target.path) await openAiSidebar()
+  } catch {
+    message.warning('暂时无法打开该页面')
   }
 }
-const rail = ref(innerWidth >= 1024),
-  topic = ref('etl'),
+const overlayScreen = matchMedia('(max-width: 1023px)')
+const overlayMode = ref(overlayScreen.matches)
+const desktopRail = ref(true)
+const mobileRail = ref(false)
+const rail = computed({
+  get: () => overlayMode.value ? mobileRail.value : desktopRail.value,
+  set: (open: boolean) => {
+    if (overlayMode.value) mobileRail.value = open
+    else desktopRail.value = open
+  },
+})
+const topic = ref('etl'),
   following = ref(true),
   settings = ref(false),
   renaming = ref(false),
@@ -387,10 +434,22 @@ const rail = ref(innerWidth >= 1024),
   detail = ref<any>(),
   detailKey = ref(0),
   wide = ref(false)
+const smallScreen = matchMedia('(max-width: 767px)')
+const narrow = ref(smallScreen.matches)
+const covered = computed(() => !!detail.value && (wide.value || props.compact || narrow.value))
+function updateWidth() {
+  narrow.value = smallScreen.matches
+  overlayMode.value = overlayScreen.matches
+  mobileRail.value = false
+}
+for (const screen of [smallScreen, overlayScreen]) {
+  screen.addEventListener('change', updateWidth)
+  onUnmounted(() => screen.removeEventListener('change', updateWidth))
+}
 const viewport = ref<HTMLElement>(),
   editor = ref<InstanceType<typeof Composer>>()
 const busy = computed(() => s.runState === 'running' || s.sending)
-const empty = computed(() => !s.messages.length && !s.loadingHistory)
+const empty = computed(() => !s.messages.length && !s.loadingHistory && !s.historyError)
 const showNonChatView = computed(() => !props.compact && ps.viewMode !== 'chat')
 const activeConversationProject = computed(() =>
   findProjectById(activeConversation.value?.projectId || (!s.activeId ? s.pendingProjectId : null)),
@@ -400,16 +459,31 @@ const pendingActiveProject = computed(() => {
   const found = findProjectById(s.pendingProjectId)
   return found && found.status === 'active' ? found : null
 })
-const compactJumpProjectId = computed(() => activeConversation.value?.projectId || ps.compactProjectId || '')
+const compactJumpProjectId = computed(() => s.activeId ? activeConversation.value?.projectId : s.pendingProjectId)
 const headerTitle = computed(() => {
   if (props.compact) return '数据治理助手'
   if (ps.viewMode === 'project') return currentProject.value?.name || '项目详情'
   if (ps.viewMode === 'trash') return '文档回收站'
   return activeConversation.value?.title || (s.activeId ? '当前会话' : '新对话')
 })
-const completed = computed(
-  () => s.activePlan?.steps.filter((x) => ['done', 'completed', 'succeeded'].includes(x.state)).length || 0,
-)
+const completed = computed(() => s.activePlan ? completedSteps(s.activePlan) : 0)
+const { target, warning, checking, dismiss, confirmStop, inbox } = provideRunControl()
+watch(inbox.focusList, () => { if (covered.value) closePanel() })
+const safeAction = ref()
+watch(target, async (pending) => {
+  if (!pending) return
+  await nextTick()
+  requestAnimationFrame(() => safeAction.value?.$el?.focus())
+})
+provide('loadOlder', older)
+provide('panelProject', activeConversationProject)
+provide('openProject', () => {
+  const project = activeConversationProject.value
+  if (!project) return
+  closePanel()
+  if (props.compact) void router.push({ path: '/assistant', query: { project: project.id, tab: 'threads' } })
+  else openProjectView(project.id, 'threads')
+})
 const suggestions = computed(() => {
   const text = s.messages[s.messages.length - 1]?.body || ''
   return /算子|ETL/i.test(text)
@@ -438,7 +512,17 @@ function closeNarrow() {
   if (innerWidth < 1024) rail.value = false
   closePanel()
 }
+let trigger: HTMLElement | null = null
+function dismissPanel() {
+  const from = trigger
+  closePanel()
+  nextTick(() => {
+    if (from?.isConnected && from.getClientRects().length) from.focus({ preventScroll: true })
+    else editor.value?.focus()
+  })
+}
 function closePanel() {
+  trigger = null
   detail.value = null
   wide.value = false
   settings.value = false
@@ -464,14 +548,14 @@ function syncRouteQuery(nextQuery: Record<string, string>) {
   }
 }
 function clearPendingProject() {
-  if (s.sending) return
+  if (s.sending && !inbox.pending.value) return
   s.pendingProjectId = ''
   s.connectionNotice = ''
   syncRouteQuery({})
   editor.value?.focus()
 }
 function fresh() {
-  if (s.sending) return
+  if (s.sending && !inbox.pending.value) return
   openChatView()
   s.pendingProjectId = props.compact ? ps.compactProjectId || '' : ''
   blankChat()
@@ -480,7 +564,7 @@ function fresh() {
   editor.value?.focus()
 }
 function startNewProjectChat(projectId: string, syncUrl = true) {
-  if (s.sending) return
+  if (s.sending && !inbox.pending.value) return
   const target = findProjectById(projectId)
   if (!target || target.status !== 'active') {
     message.warning('目标项目不存在或已归档，无法新建对话')
@@ -500,7 +584,7 @@ async function openConvFromProject(id: string) {
   await select(id)
 }
 async function select(id: string) {
-  if (s.sending) return
+  if (s.sending && !inbox.pending.value) return
   openChatView()
   s.pendingProjectId = ''
   syncRouteQuery({})
@@ -556,14 +640,17 @@ async function rename() {
   renaming.value = false
 }
 function inspect(x: any) {
+  if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.stage, .rail')) {
+    trigger = document.activeElement
+  }
   settings.value = false
   detail.value = x
   detailKey.value++
 }
 function fill(text: string) {
   s.draftText = text
+  if (covered.value || innerWidth < 1024) closePanel()
   editor.value?.focus()
-  if (innerWidth < 1024) closePanel()
 }
 function quote(m: MessageItem) {
   fill('关于「' + m.body.slice(0, 140) + '」\n')
@@ -614,18 +701,21 @@ function bottom() {
   })
 }
 async function older() {
-  const id = s.activeId,
-    el = viewport.value!,
-    h = el.scrollHeight
-  const res = await getMessages(id, s.messages[0].ordinal)
-  if (id !== s.activeId) return
-  s.messages.unshift(...res.items.filter((x) => !s.messages.some((y) => x.id === y.id)))
+  const el = viewport.value
+  if (!el || s.loadingOlder) return
+  const id = s.activeId
+  const anchor = el.querySelector('article')
+  const top = anchor?.getBoundingClientRect().top
+  await loadOlderMessages()
   await nextTick()
-  el.scrollTop += el.scrollHeight - h
+  if (id === s.activeId && anchor?.isConnected && top != null) {
+    el.scrollTop += anchor.getBoundingClientRect().top - top
+  }
 }
 watch(
   () => ps.viewMode,
   (mode) => {
+    if (mode !== 'chat' && !props.compact) closePanel()
     if (mode !== 'chat' && !props.compact && route.query.newChatProject) {
       syncRouteQuery({})
     }
@@ -638,7 +728,9 @@ watch(
     if (id && !props.compact && route.query.newChatProject) {
       syncRouteQuery({})
     }
-    if (!(s.sending && !previous && id)) closeNarrow()
+    // Restoring the saved session may finish just after the user opens the overview.
+    const initialOverview = !previous && id && detail.value?.panel
+    if (!initialOverview && !(s.sending && !previous && id)) closeNarrow()
     bottom()
   },
 )

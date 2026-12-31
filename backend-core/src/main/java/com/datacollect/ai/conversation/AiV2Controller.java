@@ -3,6 +3,7 @@ package com.datacollect.ai.conversation;
 import com.datacollect.ai.execution.PlanService;
 import com.datacollect.ai.sandbox.GisArtifacts;
 import com.datacollect.ai.sql.SqlAnalysisArtifacts;
+import com.datacollect.ai.sql.SqlResultSnapshots;
 import com.datacollect.ai.sandbox.GisJobFeed;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import com.datacollect.ai.gateway.DeerFlowSessionClient;
@@ -33,6 +34,8 @@ import java.util.*;
 @RequestMapping("/api/ai/v2")
 public class AiV2Controller {
 
+    @Autowired
+    private FollowUpService followUps;
     private final ConversationService conversationService;
     private final DeerFlowSessionClient deerFlow;
     private final PageBridge pageBridge;
@@ -44,6 +47,12 @@ public class AiV2Controller {
     private final GisArtifacts gisArtifacts;
     private final SqlAnalysisArtifacts sqlArtifacts;
     private final GisJobFeed gisFeed;
+    private SqlResultSnapshots sqlResultSnapshots;
+
+    @Autowired(required = false)
+    public void setSqlResultSnapshots(SqlResultSnapshots sqlResultSnapshots) {
+        this.sqlResultSnapshots = sqlResultSnapshots;
+    }
 
     @PostMapping("/canvas-snapshots")
     public Result<Map<String, String>> snapshot(@AuthenticationPrincipal AuthPrincipal user,
@@ -173,6 +182,19 @@ public class AiV2Controller {
         return gisArtifacts.download(owner, id, artifactId);
     }
 
+    @GetMapping("/sql-snapshots/{snapshotId}")
+    public Result<Map<String, Object>> getSqlSnapshot(
+            @AuthenticationPrincipal AuthPrincipal user,
+            @PathVariable UUID snapshotId
+    ) {
+        long owner = requireUser(user);
+        if (sqlResultSnapshots == null) {
+            throw new BusinessException(404, "SQL 查询结果快照不存在");
+        }
+        return Result.ok(sqlResultSnapshots.findOwned(owner, snapshotId)
+                .orElseThrow(() -> new BusinessException(404, "SQL 查询结果快照不存在或无权访问")));
+    }
+
     @GetMapping("/conversations/{id}/messages")
     public Result<Map<String, Object>> getMessages(
             @AuthenticationPrincipal AuthPrincipal user,
@@ -283,6 +305,56 @@ public class AiV2Controller {
                 .body(Result.ok(conversationService.registerAttachment(ownerId, conversationId, resourceRef, mime, file.getSize())));
     }
 
+    @ExceptionHandler(FollowUpService.Problem.class)
+    public ResponseEntity<Result<?>> followUpError(FollowUpService.Problem problem) {
+        return ResponseEntity.status(problem.getCode()).body(new Result<>(problem.getCode(),problem.getMessage(),
+                Map.of("reasonCode",problem.reason),System.currentTimeMillis()));
+    }
+
+    @GetMapping("/conversations/{id}/inbox")
+    public ResponseEntity<?> inbox(@AuthenticationPrincipal AuthPrincipal user,@PathVariable UUID id,
+            @RequestParam(defaultValue="0") int cursor,@RequestParam(defaultValue="20") int limit,
+            @RequestHeader(value="If-None-Match",required=false) String etag) {
+        var result=followUps.inbox(requireUser(user),id);
+        var items=(List<?>)result.get("items");
+        int from=Math.min(items.size(),Math.max(0,cursor));
+        int end=Math.min(items.size(),from+Math.min(20,Math.max(1,limit)));
+        result.put("items",items.subList(from,end));
+        if(end<items.size())result.put("nextCursor",end);
+        String tag="\""+ConversationService.sha256(user.toString()+id+result+cursor+":"+limit)+"\"";
+        if(tag.equals(etag))return ResponseEntity.status(304).eTag(tag).build();
+        return ResponseEntity.ok().eTag(tag).header("Cache-Control","private, no-cache").body(Result.ok(result));
+    }
+
+    @GetMapping("/conversations/{id}/submissions")
+    public Result<?> submission(@AuthenticationPrincipal AuthPrincipal user,@PathVariable UUID id,@RequestParam String clientMessageId) {
+        return Result.ok(followUps.lookup(requireUser(user),id,clientMessageId));
+    }
+
+    @GetMapping("/conversations/{id}/inbox/commands/{requestId}")
+    public Result<?> commandResult(@AuthenticationPrincipal AuthPrincipal user,@PathVariable UUID id,@PathVariable UUID requestId) {
+        return Result.ok(followUps.commandResult(requireUser(user),id,requestId));
+    }
+
+    @PatchMapping("/conversations/{id}/inbox/{entryId}")
+    public Result<?> editEntry(@AuthenticationPrincipal AuthPrincipal user,@PathVariable UUID id,@PathVariable UUID entryId,
+                               @RequestBody Map<String,Object> body) {
+        return Result.ok(followUps.command(requireUser(user),id,"edit",entryId,body));
+    }
+
+    @PostMapping("/conversations/{id}/inbox/{entryId}/withdraw")
+    public Result<?> withdrawEntry(@AuthenticationPrincipal AuthPrincipal user,@PathVariable UUID id,@PathVariable UUID entryId,
+                                   @RequestBody Map<String,Object> body) {
+        return Result.ok(followUps.command(requireUser(user),id,"withdraw",entryId,body));
+    }
+
+    @PostMapping("/conversations/{id}/inbox/{action:clear|drain}")
+    public ResponseEntity<?> controlQueue(@AuthenticationPrincipal AuthPrincipal user,@PathVariable UUID id,@PathVariable String action,
+                                          @RequestBody Map<String,Object> body) {
+        return ResponseEntity.status(action.equals("clear")?200:202)
+                .body(Result.ok(followUps.command(requireUser(user),id,action,null,body)));
+    }
+
     @PostMapping("/conversations/{id}/runs")
     @SuppressWarnings("unchecked")
     public ResponseEntity<Result<Map<String, Object>>> startRun(
@@ -307,6 +379,12 @@ public class AiV2Controller {
         if (Boolean.TRUE.equals(body.get("regenerate"))) {
             scopes = scopes.stream().filter(name -> toolRegistry.findDefinition(name)
                     .map(t -> "read".equals(t.kind())).orElse(false)).toList();
+        }
+        if (followUps!=null && (followUps.managed(id,ownerId,clientMsgId) || body.containsKey("replyToRunId") || body.containsKey("whenBusy") || body.containsKey("whenIdle")
+                || body.containsKey("expectedRunId") || body.containsKey("appendToQueue")
+                || body.containsKey("expectedInboxRevision") || body.containsKey("onAbort")
+                || body.containsKey("expectedPlanId") || body.containsKey("expectedPlanRevision"))) {
+            return ResponseEntity.accepted().body(Result.ok(followUps.submit(ownerId,id,body,scopes)));
         }
         if (scopes.isEmpty()) {
             throw new BusinessException(403, "当前账号未授予任何可用的治理工具权限");
@@ -334,6 +412,45 @@ public class AiV2Controller {
             try { afterSeq = Long.parseLong(lastEventId.trim()); } catch (NumberFormatException ignored) {}
         }
         return conversationService.subscribeRunEvents(requireUser(user), runId, afterSeq);
+    }
+
+    @Autowired
+    private com.datacollect.ai.execution.ExecutionControlService controls;
+
+    @GetMapping("/panel-capabilities")
+    public Result<?> panelCapabilities(@AuthenticationPrincipal AuthPrincipal user) {
+        var result = new LinkedHashMap<>(controls.capabilities(requireUser(user)));
+        if(followUps!=null)result.putAll(followUps.capabilities(requireUser(user)));
+        return Result.ok(result);
+    }
+
+    @GetMapping("/control-requests/{requestId}")
+    public Result<?> controlRequest(@AuthenticationPrincipal AuthPrincipal user, @PathVariable UUID requestId) {
+        return Result.ok(controls.lookup(requireUser(user),requestId));
+    }
+
+    @PostMapping("/runs/{runId}/stop")
+    public ResponseEntity<?> stop(@AuthenticationPrincipal AuthPrincipal user, @PathVariable UUID runId,
+                                  @RequestBody Map<String,Object> body) {
+        return controlResult(controls.stop(requireUser(user),runId,body));
+    }
+
+    @PostMapping("/plans/{planId}/cancel")
+    public ResponseEntity<?> cancel(@AuthenticationPrincipal AuthPrincipal user, @PathVariable UUID planId,
+                                    @RequestBody Map<String,Object> body) {
+        return controlResult(controls.cancelPlan(requireUser(user),planId,body));
+    }
+
+    @PostMapping("/instances/{instanceRef}/stop")
+    public ResponseEntity<?> stopInstance(@AuthenticationPrincipal AuthPrincipal user, @PathVariable String instanceRef,
+                                          @RequestBody Map<String,Object> body) {
+        return controlResult(controls.stopInstance(requireUser(user),instanceRef,body));
+    }
+
+    private ResponseEntity<?> controlResult(Map<String,Object> result) {
+        boolean pending = "pending".equals(result.get("upstreamState"))
+                || "requested".equals(result.get("stopState")) || "unknown".equals(result.get("stopState"));
+        return ResponseEntity.status(pending ? HttpStatus.ACCEPTED : HttpStatus.OK).body(Result.ok(result));
     }
 
     @PostMapping("/runs/{runId}/cancel")

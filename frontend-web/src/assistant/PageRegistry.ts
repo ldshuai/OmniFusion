@@ -1,3 +1,4 @@
+import { computed, shallowRef, triggerRef } from 'vue'
 import http from '../api/http'
 import { streamSse } from '../api/aiV2'
 
@@ -60,7 +61,7 @@ function initDuplicateTabGuard() {
 }
 initDuplicateTabGuard()
 
-let activePageRef = ''
+const activePageRef = shallowRef('')
 let activeAdapter: PageAdapter | null = null
 let streamAbort: AbortController | null = null
 let reconnectTimer: number | undefined
@@ -78,16 +79,42 @@ export function setPageNavigator(fn: PageNavigator | null) {
 }
 
 export function getActivePageRef(): string {
-  return activePageRef
+  return activePageRef.value
 }
 
+const pageNames: Record<Exclude<RouteKey, 'assistant.home'>, string> = {
+  'source.list': '数据源管理',
+  'file.browser': '文件管理',
+  'pipeline.hub': '采集与整编',
+  'etl.canvas': '离线 ETL 画布',
+  'realtime.canvas': '实时整编画布',
+  'spider.canvas': '数据采集画布',
+  'form.workbench': '数据填报',
+  'quality.dashboard': '数据质量',
+  'service.dev': '数据服务',
+  'portal.product': '数据产品',
+}
+
+// 只有登记成功的页面可关联。画布上下文在计算属性内读取，节点选择和改名无需提升版本号。
+export const activePageDisplay = computed(() => {
+  if (!activePageRef.value || !activeAdapter || activeAdapter.routeKey === 'assistant.home') return
+  const name = pageNames[activeAdapter.routeKey]
+  if (!activeAdapter.routeKey.endsWith('.canvas')) return { name, selection: '' }
+  const context = activeAdapter.getContext?.() || {}
+  const label = String(context.selectedNodeLabel || '').trim()
+  return {
+    name: String(context.name || '').trim() || name,
+    selection: context.selectedNodeId ? (label ? `已选中“${label}”` : '已选中节点') : '',
+  }
+})
+
 export function getActivePageDescriptor() {
-  if (!activeAdapter || !activePageRef) return undefined
+  if (!activeAdapter || !activePageRef.value) return undefined
   const context = activeAdapter.getContext?.() || {}
   return {
     dirty: Boolean(context.dirty),
     selection: context.selectedNodeId ? [context.selectedNodeId] : [],
-    pageRef: activePageRef,
+    pageRef: activePageRef.value,
     tabId,
     routeKey: activeAdapter.routeKey,
     targetRef: activeAdapter.targetRef,
@@ -97,14 +124,16 @@ export function getActivePageDescriptor() {
 
 export function setLocalPageRevision(revision: number, targetRef?: string): void {
   if (!activeAdapter) return
+  if (activeAdapter.revision === revision && (targetRef === undefined || targetRef === activeAdapter.targetRef)) return
   activeAdapter.revision = revision
   if (targetRef !== undefined) {
     activeAdapter.targetRef = targetRef
   }
+  triggerRef(activePageRef)
 }
 
 async function flushPageRevision(pageRef: string, revision: number, targetRef: string): Promise<void> {
-  if (!pageRef || pageRef !== activePageRef) return
+  if (!pageRef || pageRef !== activePageRef.value) return
   if (lastSyncedPageRef === pageRef && lastSyncedRevision === revision && lastSyncedTargetRef === targetRef) {
     return
   }
@@ -113,6 +142,7 @@ async function flushPageRevision(pageRef: string, revision: number, targetRef: s
       revision,
       targetRef
     })
+    if (pageRef !== activePageRef.value) return
     lastSyncedPageRef = pageRef
     lastSyncedRevision = revision
     lastSyncedTargetRef = targetRef
@@ -126,9 +156,10 @@ export async function notifyPageRevision(
   targetRef?: string,
   options?: { immediate?: boolean; debounceMs?: number }
 ): Promise<void> {
-  if (!activeAdapter || !activePageRef) return
+  if (!activeAdapter) return
   setLocalPageRevision(revision, targetRef)
-  const pageRef = activePageRef
+  if (!activePageRef.value) return
+  const pageRef = activePageRef.value
   const finalTarget = activeAdapter.targetRef
 
   if (revisionSyncTimer) {
@@ -150,45 +181,49 @@ export async function registerPageAdapter(adapter: PageAdapter): Promise<string>
   const incomingPriority = adapter.priority || 'view'
   // 防止 MainLayout 兜底注册覆盖同路由已挂载的精细化业务视图适配器
   if (incomingPriority === 'layout' && activeAdapter?.priority === 'view' && activeAdapter.routeKey === adapter.routeKey) {
-    return activePageRef
+    return activePageRef.value
   }
 
   const myEpoch = ++registerEpoch
-  await unregisterInternal(false)
-  if (myEpoch !== registerEpoch) return activePageRef
 
   const caps = Array.from(new Set([...(adapter.capabilities || []), 'get_context', 'navigate']))
   const normalized: PageAdapter = { ...adapter, priority: incomingPriority, capabilities: caps }
   activeAdapter = normalized
+  await unregisterInternal(false)
+  if (myEpoch !== registerEpoch) return activePageRef.value
 
   try {
+    const { revision, targetRef } = normalized
     const res: any = await http.post('/ai/v2/pages', {
       tabId,
       routeKey: normalized.routeKey,
-      targetRef: normalized.targetRef,
-      revision: normalized.revision,
+      targetRef,
+      revision,
       capabilities: normalized.capabilities
     })
     if (myEpoch !== registerEpoch) {
       if (res?.pageRef) {
         void http.delete(`/ai/v2/pages/${encodeURIComponent(res.pageRef)}`).catch(() => {})
       }
-      return activePageRef
+      return activePageRef.value
     }
-    activePageRef = res?.pageRef || ''
-    if (activePageRef) {
-      lastSyncedPageRef = activePageRef
-      lastSyncedRevision = normalized.revision
-      lastSyncedTargetRef = normalized.targetRef
-      startCommandLoop(activePageRef, myEpoch)
-      resolveMountWaiters(normalized.routeKey, activePageRef, normalized.revision, normalized.targetRef)
+    activePageRef.value = res?.pageRef || ''
+    if (activePageRef.value) {
+      lastSyncedPageRef = activePageRef.value
+      lastSyncedRevision = revision
+      lastSyncedTargetRef = targetRef
+      if (revision !== normalized.revision || targetRef !== normalized.targetRef) {
+        void flushPageRevision(activePageRef.value, normalized.revision, normalized.targetRef)
+      }
+      startCommandLoop(activePageRef.value, myEpoch)
+      resolveMountWaiters(normalized.routeKey, activePageRef.value, normalized.revision, normalized.targetRef)
     }
   } catch {
     if (myEpoch === registerEpoch) {
-      activePageRef = ''
+      activePageRef.value = ''
     }
   }
-  return activePageRef
+  return activePageRef.value
 }
 
 export async function unregisterPageAdapter(expectedRouteKey?: RouteKey): Promise<void> {
@@ -212,8 +247,8 @@ async function unregisterInternal(clearAdapter: boolean): Promise<void> {
     streamAbort.abort()
     streamAbort = null
   }
-  const ref = activePageRef
-  activePageRef = ''
+  const ref = activePageRef.value
+  activePageRef.value = ''
   lastSyncedPageRef = ''
   lastSyncedRevision = -1
   lastSyncedTargetRef = ''
@@ -288,7 +323,7 @@ function startCommandLoop(pageRef: string, epoch: number, attempt = 0) {
       if (!commandId || handledCommands.has(commandId)) return
       handledCommands.add(commandId)
 
-      if (!activeAdapter || pageRef !== activePageRef) {
+      if (!activeAdapter || pageRef !== activePageRef.value) {
         return
       }
       if (cmd.tabId && cmd.tabId !== tabId) {
@@ -314,18 +349,18 @@ function startCommandLoop(pageRef: string, epoch: number, attempt = 0) {
         try {
           const mountPromise = waitForRouteMount(destRouteKey, destTargetRef, 4000)
           await navigatorFn(destRouteKey, destTargetRef)
-          if (activeAdapter?.routeKey === destRouteKey && activePageRef && (!destTargetRef || activeAdapter.targetRef === destTargetRef)) {
-            resolveMountWaiters(destRouteKey, activePageRef, activeAdapter.revision, activeAdapter.targetRef)
+          if (activeAdapter?.routeKey === destRouteKey && activePageRef.value && (!destTargetRef || activeAdapter.targetRef === destTargetRef)) {
+            resolveMountWaiters(destRouteKey, activePageRef.value, activeAdapter.revision, activeAdapter.targetRef)
           }
           const mounted = await mountPromise
-          if (!mounted || mounted.pageRef !== activePageRef) {
+          if (!mounted || mounted.pageRef !== activePageRef.value) {
             await sendAck(pageRef, { commandId, status: 'timeout', pageRef, message: '目标页尚未完成挂载' })
             return
           }
           await sendAck(pageRef, {
             commandId,
             status: 'applied',
-            pageRef: mounted?.pageRef || activePageRef,
+            pageRef: mounted?.pageRef || activePageRef.value,
             routeKey: destRouteKey,
             targetRef: mounted?.targetRef || destTargetRef || '',
             revision: mounted?.revision ?? (activeAdapter?.revision || 1)
@@ -412,13 +447,13 @@ function startCommandLoop(pageRef: string, epoch: number, attempt = 0) {
       }
     }
   }).catch(() => {
-    if (controller.signal.aborted || epoch !== registerEpoch || pageRef !== activePageRef) {
+    if (controller.signal.aborted || epoch !== registerEpoch || pageRef !== activePageRef.value) {
       return
     }
     // 超过 5 分钟心跳超时或网络抖动时自动重连，避免长驻页面静默离线
     const delay = Math.min(10000, 1000 * Math.pow(2, Math.min(attempt, 3)))
     reconnectTimer = window.setTimeout(() => {
-      if (epoch === registerEpoch && pageRef === activePageRef) {
+      if (epoch === registerEpoch && pageRef === activePageRef.value) {
         startCommandLoop(pageRef, epoch, attempt + 1)
       }
     }, delay)

@@ -161,6 +161,24 @@ def _upgrade_sql_analyst(user):
     marker.touch()
 
 
+def _refresh_sql_analyst_skill(user, marker_name):
+    marker = user / marker_name
+    if marker.exists():
+        return
+    if not (user / ".omni-sql-analyst-v1").exists():
+        return
+    dest = user / "skills/custom"
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in SQL_ANALYST_SKILLS:
+        seed_skill = SKILLS_SEED / name / "SKILL.md"
+        if not seed_skill.is_file():
+            continue
+        target_dir = dest / name
+        target_dir.mkdir(parents=True, exist_ok=True)
+        _replace_config(target_dir / "SKILL.md", seed_skill.read_text(encoding="utf-8"))
+    marker.touch()
+
+
 def prepare(owner=None):
     EXTENSIONS.parent.mkdir(parents=True, exist_ok=True)
     if not EXTENSIONS.exists():
@@ -193,6 +211,8 @@ def prepare(owner=None):
         _upgrade_postgis(user)
     if os.getenv("SQL_ANALYST_ENABLED", "false").lower() == "true":
         _upgrade_sql_analyst(user)
+        _refresh_sql_analyst_skill(user, ".omni-sql-analyst-v2")
+        _refresh_sql_analyst_skill(user, ".omni-sql-analyst-v3")
 
 
 def _parse_max_promoted(raw: str | None, default: int = 20) -> int:

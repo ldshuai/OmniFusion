@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
@@ -15,6 +16,10 @@ import java.util.*;
  */
 @Service
 public class PlanService {
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private ExecutionControlService controls;
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
@@ -33,11 +38,12 @@ public class PlanService {
         }
         var plan = createPlan(owner, conversation, goal, steps);
         UUID id = UUID.fromString(plan.get("id").toString());
+        PlanStateTransitions.lockConversations(jdbc, owner, conversation, conversation);
         if (jdbc.update("""
             UPDATE ai_run SET plan_id=? WHERE id=? AND conversation_id=? AND state='running' AND plan_id IS NULL
             """, id, runId, conversation) != 1) throw new BusinessException(409,"运行已结束或已绑定计划");
-        jdbc.update("UPDATE ai_plan SET basis_message_id=(SELECT basis_message_id FROM ai_run WHERE id=?) WHERE id=?",runId,id);
-        return plan;
+        jdbc.update("UPDATE ai_plan SET state='running',basis_message_id=(SELECT basis_message_id FROM ai_run WHERE id=?) WHERE id=?",runId,id);
+        return getPlan(owner, id);
     }
 
     @Transactional
@@ -53,9 +59,12 @@ public class PlanService {
                 "INSERT INTO ai_plan (id, conversation_id, owner_id, goal, revision, state) VALUES (?, ?, ?, ?, 1, 'planned')",
                 planId, conversationId, ownerId, goal.trim()
         );
+        PlanStateTransitions.lockConversations(jdbc, ownerId, conversationId, conversationId);
         for (Map<String, Object> s : safeSteps) {
             String key = String.valueOf(s.getOrDefault("stepKey", s.getOrDefault("key", "")));
             if (key.isBlank()) throw new BusinessException(400, "步骤缺少 stepKey");
+            if (s.containsKey("dependsOn") && !(s.get("dependsOn") instanceof List<?>))
+                throw new BusinessException(400, "步骤依赖必须为数组");
             String deps = toJson(s.getOrDefault("dependsOn", List.of()));
             String intent = toJson(s.getOrDefault("intent", Map.of()));
             jdbc.update(
@@ -66,22 +75,50 @@ public class PlanService {
         return getPlan(ownerId, planId);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String, Object> getPlan(Long ownerId, UUID planId) {
+        Map<String, Object> plan = loadPlan(ownerId, planId);
+        String reason = continueBlockedReason(planId, plan.get("state"));
+        plan.put("canContinue", reason == null);
+        plan.put("continueBlockedReason", reason);
+        if (controls != null) controls.decorate(ownerId, plan);
+        return plan;
+    }
+
+    // 步骤详情只包含最近一条回执，继续执行还需要检查更早的未决操作。
+    private String continueBlockedReason(UUID planId, Object state) {
+        if ("cancelled".equals(state)) return "计划已取消，无法继续执行";
+        if ("succeeded".equals(state)) return "计划已完成";
+        if (PlanStateTransitions.unsettled(jdbc, planId)) return "仍有步骤正在执行或操作结果待确认，请稍后刷新";
+        if (PlanStateTransitions.active(jdbc, planId)) return "计划已有活动运行，请等待回答结束";
+        if (jdbc.queryForList("SELECT 1 FROM ai_step WHERE plan_id=? LIMIT 1", planId).isEmpty())
+            return "等待生成步骤，请先创建包含执行步骤的计划";
+        var ready = jdbc.queryForList("""
+                SELECT 1 FROM ai_step s JOIN ai_plan p ON p.id=s.plan_id WHERE p.id=? AND
+                """ + PlanStateTransitions.CLAIMABLE + " LIMIT 1", planId);
+        return ready.isEmpty() ? "前置步骤未完成，请调整计划" : null;
+    }
+
+    private Map<String, Object> loadPlan(Long ownerId, UUID planId) {
         List<Map<String, Object>> plans = jdbc.queryForList(
                 "SELECT id, conversation_id, owner_id, goal, revision, state, created_at, updated_at " +
-                "FROM ai_plan WHERE id = ? AND owner_id = ?",
+                "FROM ai_plan WHERE id = ? AND owner_id = ? AND EXISTS " +
+                "(SELECT 1 FROM ai_conversation c WHERE c.id=ai_plan.conversation_id AND c.owner_id=ai_plan.owner_id AND c.deleted_at IS NULL)",
                 planId, ownerId
         );
         if (plans.isEmpty()) throw new BusinessException(404, "计划不存在或无权访问");
         Map<String, Object> p = plans.get(0);
-        List<Map<String, Object>> steps = jdbc.queryForList(
-                "SELECT s.id, s.step_key, s.depends_on, s.intent, s.state, s.instance_ref, s.last_error, s.updated_at, " +
-                "  (SELECT o.id FROM ai_operation o WHERE o.step_id = s.id ORDER BY o.updated_at DESC LIMIT 1) AS op_id, " +
-                "  (SELECT o.state FROM ai_operation o WHERE o.step_id = s.id ORDER BY o.updated_at DESC LIMIT 1) AS op_state, " +
-                "  (SELECT o.receipt FROM ai_operation o WHERE o.step_id = s.id ORDER BY o.updated_at DESC LIMIT 1) AS op_receipt " +
-                "FROM ai_step s WHERE s.plan_id = ? ORDER BY s.created_at ASC, s.step_key ASC",
-                planId
-        );
+        List<Map<String, Object>> steps = jdbc.queryForList("""
+                SELECT s.id, s.step_key, s.depends_on, s.intent, s.state, s.instance_ref, s.last_error,
+                       op.id AS op_id, op.state AS op_state, op.receipt AS op_receipt
+                FROM ai_step s
+                LEFT JOIN LATERAL (
+                    SELECT id, state, receipt FROM ai_operation
+                    WHERE step_id = s.id AND owner_id = ?
+                    ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1
+                ) op ON TRUE
+                WHERE s.plan_id = ? ORDER BY s.created_at ASC, s.step_key ASC
+                """, ownerId, planId);
         List<Map<String, Object>> stepViews = new ArrayList<>();
         for (Map<String, Object> s : steps) {
             Map<String, Object> v = new LinkedHashMap<>();
@@ -108,10 +145,44 @@ public class PlanService {
     }
 
     @Transactional
+    public Map<String,Object> updateFromTool(Long owner, UUID runId, UUID planId, long rev, List<Map<String,Object>> steps) {
+        UUID source = PlanStateTransitions.lockPlan(jdbc, planId, owner);
+        UUID target = jdbc.queryForObject("SELECT conversation_id FROM ai_run WHERE id=?",UUID.class,runId);
+        PlanStateTransitions.lockConversations(jdbc, owner, source, target);
+        if (jdbc.queryForList("""
+                SELECT id FROM ai_run WHERE id=? AND state='running' AND (plan_id IS NULL OR plan_id=?) FOR UPDATE
+                """,runId,planId).isEmpty()) throw new BusinessException(409,"运行已结束或不属于该计划");
+        return updatePendingSteps(owner,planId,rev,steps);
+    }
+
+    public Map<String,Object> cancelFromTool(Long owner, UUID runId, Map<String,Object> args) {
+        UUID planId;
+        try { planId=UUID.fromString(String.valueOf(args.get("planId"))); }
+        catch (IllegalArgumentException ex) { throw new BusinessException(400,"计划 ID 无效"); }
+        // 仅信任当前运行的原始用户消息，模型生成的参数和历史计划的 basis 均不能代表本次授权。
+        String command = "取消计划 " + planId + " 版本 " + args.get("revision") +
+                (args.get("expectedRunId")==null ? " 无绑定" :
+                        " 同时停止会话 " + args.get("expectedRunConversationId") + " 运行 " + args.get("expectedRunId"));
+        if (jdbc.queryForList("""
+                SELECT r.id FROM ai_run r JOIN ai_conversation c ON c.id=r.conversation_id
+                JOIN ai_message m ON m.id=r.basis_message_id AND m.conversation_id=c.id
+                WHERE r.id=? AND r.state='running' AND c.owner_id=? AND c.deleted_at IS NULL
+                    AND m.role='user' AND trim(m.body)=?
+                """,runId,owner,command).isEmpty())
+            throw new BusinessException(403,"缺少针对当前计划版本和绑定的用户授权，请在任务面板确认");
+        var body = new LinkedHashMap<>(args);
+        body.remove("planId");
+        return controls.cancelPlanFromTool(owner,planId,body,runId);
+    }
+
+    @Transactional
     public Map<String, Object> updatePendingSteps(Long ownerId, UUID planId, long expectedRevision, List<Map<String, Object>> updates) {
-        Map<String, Object> current = getPlan(ownerId, planId);
-        if ("cancelled".equals(current.get("state"))) {
-            throw new BusinessException(409, "计划已取消，禁止修改步骤");
+        UUID source = PlanStateTransitions.lockPlan(jdbc, planId, ownerId);
+        PlanStateTransitions.lockConversations(jdbc, ownerId, source, source);
+        jdbc.queryForList("SELECT id FROM ai_step WHERE plan_id=? ORDER BY id FOR UPDATE", UUID.class, planId);
+        Map<String, Object> current = loadPlan(ownerId, planId);
+        if (Set.of("cancelled","succeeded").contains(current.get("state"))) {
+            throw new BusinessException(409, "计划已结束，禁止修改步骤");
         }
         long rev = ((Number) current.get("revision")).longValue();
         if (rev != expectedRevision) {
@@ -125,7 +196,8 @@ public class PlanService {
             // 仅允许调整尚未执行的 pending 步骤；对非 pending 步骤显式拒绝 409
             int touched = jdbc.update(
                     "UPDATE ai_step SET intent = CAST(? AS JSONB), updated_at = NOW() " +
-                    "WHERE plan_id = ? AND step_key = ? AND state = 'pending'",
+                    "WHERE plan_id = ? AND step_key = ? AND state = 'pending' " +
+                    "AND NOT EXISTS (SELECT 1 FROM ai_operation o WHERE o.step_id=ai_step.id OR o.action_key='step:' || ai_step.id::text)",
                     toJson(u.getOrDefault("intent", Map.of())), planId, key
             );
             if (touched == 0) {
@@ -170,31 +242,6 @@ public class PlanService {
     }
 
     @Transactional
-    public Map<String, Object> cancelPlan(Long ownerId, UUID planId) {
-        getPlan(ownerId, planId);
-        int cancelledSteps = jdbc.update(
-                "UPDATE ai_step SET state = 'cancelled', updated_at = NOW() WHERE plan_id = ? AND state = 'pending'",
-                planId
-        );
-        jdbc.update(
-                "UPDATE ai_plan SET state = 'cancelled', revision = revision + 1, updated_at = NOW() WHERE id = ? AND owner_id = ?",
-                planId, ownerId
-        );
-        return Map.of("planId", planId.toString(), "cancelledPendingSteps", cancelledSteps, "state", "cancelled");
-    }
-
-    @Transactional
-    public boolean cancelActiveRun(Long ownerId, UUID runId) {
-        var runs = jdbc.queryForList("""
-                UPDATE ai_run r SET state='cancelled',updated_at=now() FROM ai_conversation c
-                WHERE r.id=? AND r.conversation_id=c.id AND c.owner_id=? AND r.state='running'
-                RETURNING r.plan_id
-                """, runId, ownerId);
-        if (runs.isEmpty()) return false;
-        if (runs.get(0).get("plan_id") instanceof UUID planId) cancelPlan(ownerId, planId);
-        return true;
-    }
-
     public Map<String, Object> continueInConversation(Long ownerId, UUID planId, UUID targetConversationId, long expectedRevision) {
         return continueInConversation(ownerId, planId, targetConversationId, expectedRevision, null);
     }
@@ -202,27 +249,17 @@ public class PlanService {
     @Transactional
     @SuppressWarnings("unchecked")
     public Map<String, Object> continueInConversation(Long ownerId, UUID planId, UUID targetConversationId, long expectedRevision, String userText) {
-        Map<String, Object> plan = getPlan(ownerId, planId);
-        if ("cancelled".equals(plan.get("state"))) {
-            throw new BusinessException(409, "计划已取消，无法继续执行");
-        }
+        UUID source = PlanStateTransitions.lockPlan(jdbc, planId, ownerId);
+        PlanStateTransitions.lockConversations(jdbc, ownerId, source, targetConversationId);
+        Map<String, Object> plan = loadPlan(ownerId, planId);
         long rev = ((Number) plan.get("revision")).longValue();
         if (rev != expectedRevision) {
             throw new BusinessException(409, "计划版本冲突，请先刷新计划状态");
         }
-        Integer ownsConv = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ai_conversation WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
-                Integer.class, targetConversationId, ownerId
-        );
-        if (ownsConv == null || ownsConv == 0) {
-            throw new BusinessException(403, "目标会话不存在或无权继续");
-        }
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM ai_step WHERE plan_id=? AND state IN ('accepted','running','unknown'))
-                OR EXISTS(SELECT 1 FROM ai_operation o JOIN ai_step s ON s.id=o.step_id
-                          WHERE s.plan_id=? AND o.state IN ('pending','unknown','accepted'))
-                """, Boolean.class, planId, planId))) throw new BusinessException(409, "原步骤尚在执行或待对账");
-        if ("succeeded".equals(plan.get("state"))) throw new BusinessException(409, "计划已完成");
+        String reason = continueBlockedReason(planId, plan.get("state"));
+        if (reason != null) throw new BusinessException(409, reason);
+        if (!jdbc.queryForList("SELECT id FROM ai_run WHERE conversation_id=? AND state='running' FOR UPDATE",
+                targetConversationId).isEmpty()) throw new BusinessException(409, "目标会话正在生成回答，请稍后重试");
         int bumped = jdbc.update(
                 "UPDATE ai_plan SET state = 'running', revision = revision + 1, updated_at = NOW() " +
                 "WHERE id = ? AND owner_id = ? AND revision = ? AND state NOT IN ('succeeded','cancelled')",
@@ -238,16 +275,16 @@ public class PlanService {
         for (Map<String, Object> s : steps) {
             String sk = String.valueOf(s.get("stepKey"));
             String st = String.valueOf(s.get("state"));
-            if ("succeeded".equals(st)) doneKeys.add(sk);
-            else if (!"cancelled".equals(st)) remainingKeys.add(sk + "(" + st + ")");
+            if ("pending".equals(st)) remainingKeys.add(sk);
+            else doneKeys.add(sk + "(" + st + ")");
         }
         StringBuilder prompt = new StringBuilder("继续执行任务计划 ").append(planId)
                 .append("（目标：").append(plan.get("goal")).append("）。");
         if (!doneKeys.isEmpty()) {
-            prompt.append("已完成步骤（禁止重复执行）：").append(String.join(", ", doneKeys)).append("。");
+            prompt.append("已结束步骤（禁止重复执行）：").append(String.join(", ", doneKeys)).append("。");
         }
         if (!remainingKeys.isEmpty()) {
-            prompt.append("待继续步骤：").append(String.join(", ", remainingKeys)).append("。");
+            prompt.append("待继续步骤（仅当前置步骤全部成功时执行）：").append(String.join(", ", remainingKeys)).append("。");
         }
         if (userText != null && !userText.isBlank()) {
             prompt.append("用户补充要求：").append(userText.trim());

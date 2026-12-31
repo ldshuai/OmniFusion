@@ -16,3 +16,5 @@ description: 失败汇总、实例对比、运维诊断和消息时使用。
 message_list、message_mark_read、message_mark_all_read、ops_list_instances、ops_wait_instance、ops_node_logs、ops_rerun、ops_failure_summary、ops_diagnose
 
 等待异步任务完成时优先使用 `ops_wait_instance(instanceId, timeoutSeconds=30)`（事件驱动单次等待），禁止连续高频轮询 `ops_list_instances`；若超时仍在运行，结束本轮并告知用户等待站内完成通知即可。
+
+排查失败任务时严格控制查询收敛：同一时间窗只调用 1 次 `ops_list_instances` 或 `ops_failure_summary`，仅对最近 2–3 个不重复失败实例各调用 1 次 `ops_diagnose` 与 `ops_node_logs`，禁止对同一实例循环重复诊断。

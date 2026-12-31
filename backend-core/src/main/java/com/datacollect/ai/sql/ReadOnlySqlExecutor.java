@@ -52,8 +52,14 @@ public interface ReadOnlySqlExecutor {
             String schema,
             String tablePattern,
             List<String> tableNames,
-            int limit
-    ) {}
+            int limit,
+            boolean includeColumns,
+            String keyword
+    ) {
+        public SchemaFilter(String schema, String tablePattern, List<String> tableNames, int limit) {
+            this(schema, tablePattern, tableNames, limit, true, null);
+        }
+    }
 
     record ColumnInfo(
             String name,
@@ -71,8 +77,20 @@ public interface ReadOnlySqlExecutor {
             String tableType,
             String comment,
             long estimatedRows,
-            List<ColumnInfo> columns
-    ) {}
+            List<ColumnInfo> columns,
+            List<String> indexes
+    ) {
+        public TableSchemaInfo(
+                String schema,
+                String tableName,
+                String tableType,
+                String comment,
+                long estimatedRows,
+                List<ColumnInfo> columns
+        ) {
+            this(schema, tableName, tableType, comment, estimatedRows, columns, List.of());
+        }
+    }
 
     record SchemaDescription(
             String dialect,

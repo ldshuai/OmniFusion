@@ -52,6 +52,9 @@ public class GisDelivery {
             """,job);
         if (rows.isEmpty()) return;
         var row=rows.get(0);
+        UUID conversation=(UUID)row.get("conversation_id");
+        // The candidate snapshot predates the lock. This also protects the notice-only path.
+        if (!jdbc.queryForList("SELECT id FROM ai_run WHERE conversation_id=? AND state='running'",conversation).isEmpty()) return;
         long owner=(long)row.get("owner_id");
         boolean allowed=row.get("deleted_at")==null && Objects.equals(row.get("owner_id"),row.get("current_owner"))
                 && Objects.equals(row.get("thread_id"),row.get("current_thread"))
@@ -72,6 +75,7 @@ public class GisDelivery {
             jdbc.update("UPDATE ai_gis_job SET delivery_state='resuming',resume_run_id=? WHERE job_id=?",run,job);
         }
         jdbc.update("DELETE FROM ai_gis_resume WHERE job_id=?",job);
+        conversations.wakeAfterGisDelivery(conversation);
     }
 
     // Snapshot requests can block on an offline Runner. Keep the shared heartbeat scheduler free.
@@ -94,12 +98,12 @@ public class GisDelivery {
     public void reconcile() {
         if (!access.enabled()) return;
         // A dead Core cannot complete its run. Live instances renew every 25 seconds.
-        jdbc.update("""
-            UPDATE ai_run r SET state='failed',updated_at=now()
+        jdbc.queryForList("""
+            SELECT r.id FROM ai_run r
             WHERE state='running' AND updated_at < now()-interval '3 minutes'
             AND EXISTS (SELECT 1 FROM ai_gis_job j WHERE (j.origin_run_id=r.id OR j.resume_run_id=r.id)
                 AND j.delivery_state IN ('waiting','pending_resume','inline','resuming'))
-            """);
+            """,UUID.class).forEach(conversations::expireGisRun);
         jdbc.update("""
             WITH interrupted AS (
                 UPDATE ai_gis_job j SET delivery_state=CASE WHEN r.state='failed' THEN 'pending_resume' ELSE 'suppressed' END

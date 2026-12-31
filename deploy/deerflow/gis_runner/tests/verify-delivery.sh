@@ -1,7 +1,26 @@
 #!/usr/bin/env bash
 # Run on Linux Docker, using only disposable state and synthetic data.
 set -euo pipefail
+# Each invocation creates a complete database, object store, runner and JVM stack.
+# Keep the lock through cleanup, even when different suites are launched together.
+exec 9<"$0"
+flock -n 9 || { echo "Another GIS delivery test is running" >&2; exit 75; }
 cd "$(dirname "$0")/../../../.."
+db_limits=()
+store_limits=()
+runner_limits=()
+sandbox_memory=8g
+sandbox_cpus=4
+if [[ ${GIS_TEST_LOW_MEMORY:-false} == true ]]; then
+  db_limits=(--memory=320m --memory-swap=320m --cpus=1)
+  store_limits=(--memory=384m --memory-swap=384m --cpus=1)
+  runner_limits=(--memory=448m --memory-swap=448m --cpus=1)
+  sandbox_memory=1200m
+  sandbox_cpus=2
+  export MAVEN_OPTS="${MAVEN_OPTS:-} -Xmx448m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC"
+  export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx384m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC"
+  set -- "$@" -DforkCount=1 -DreuseForks=true
+fi
 root=$(mktemp -d)
 prefix="gis4-$(openssl rand -hex 5)"
 bridge=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
@@ -24,6 +43,13 @@ cleanup() {
 }
 mkdir -p "$root"/{home,shape,backend-core}
 trap cleanup EXIT
+runner_config="$PWD/deploy/deerflow/gis-config.yaml"
+if [[ ${GIS_TEST_LOW_MEMORY:-false} == true ]]; then
+  # Evict the previous thread's idle sandbox before creating another one.
+  # Do not modify the deployment config or change the Runner's job queue.
+  sed '/^sandbox:$/a\  replicas: 1' "$runner_config" > "$root/gis-config.yaml"
+  runner_config="$root/gis-config.yaml"
+fi
 cp -r backend-core/{pom.xml,src} "$root/backend-core/"
 ln -s "$PWD/shared-spatial" "$root/shared-spatial"
 cat >"$root/fixture.geojson" <<'JSON'
@@ -34,15 +60,15 @@ export GIS_TEST_ROOT="$root" GIS_TEST_WAIT_RECYCLE=true
 GIS_TEST_PASSWORD=$(openssl rand -hex 24)
 GIS_TEST_TOKEN=$(openssl rand -hex 32)
 export GIS_TEST_PASSWORD GIS_TEST_TOKEN
-docker run --rm -d --name "$prefix-db" -e POSTGRES_PASSWORD="$GIS_TEST_PASSWORD" \
+docker run --rm -d "${db_limits[@]}" --name "$prefix-db" -e POSTGRES_PASSWORD="$GIS_TEST_PASSWORD" \
   -p 127.0.0.1::5432 postgis/postgis:17-3.5
-docker run --rm -d --name "$prefix-minio" -e MINIO_ROOT_USER=gischeck -e MINIO_ROOT_PASSWORD="$GIS_TEST_PASSWORD" \
+docker run --rm -d "${store_limits[@]}" --name "$prefix-minio" -e MINIO_ROOT_USER=gischeck -e MINIO_ROOT_PASSWORD="$GIS_TEST_PASSWORD" \
   -p "$bridge"::9000 "${GIS_TEST_MINIO_IMAGE:-minio/minio:latest}" server /data
 if [[ ${GIS_TEST_POSTGIS:-false} == true ]]; then
   GIS_TEST_DB_MARKER=$(openssl rand -hex 16)
   export GIS_TEST_DB_MARKER
   export GIS_TEST_DB_SECRET="${GIS_TEST_DB_MARKER} @:/?#%+=&'\\中文"
-  docker run --rm -d --name "$prefix-spatial" -e POSTGRES_PASSWORD="$GIS_TEST_PASSWORD" \
+  docker run --rm -d "${db_limits[@]}" --name "$prefix-spatial" -e POSTGRES_PASSWORD="$GIS_TEST_PASSWORD" \
     -e GIS_TEST_DB_SECRET -e POSTGRES_DB=spatial -p "$bridge"::5432 postgis/postgis:17-3.5
   export GIS_TEST_DB_ENDPOINT="$bridge:$(port spatial 5432)"
   for ((i=0;i<60;i++)); do
@@ -67,13 +93,13 @@ work_mount=(-e GIS_REQUIRE_WORK_QUOTA=false)
 if [[ -n ${GIS_WORK_HOST_ROOT:-} ]]; then
   work_mount=(-e GIS_WORK_HOST_ROOT -e GIS_REQUIRE_WORK_QUOTA=true --mount "type=bind,src=$GIS_WORK_HOST_ROOT,dst=/app/gis-work")
 fi
-docker run --rm -d "${work_mount[@]}" --name "$prefix-runner" --add-host host.docker.internal:host-gateway -p 127.0.0.1::8090 \
+docker run --rm -d "${runner_limits[@]}" "${work_mount[@]}" --name "$prefix-runner" --add-host host.docker.internal:host-gateway -p 127.0.0.1::8090 \
   -e DEER_FLOW_PROJECT_ROOT=/app -e DEER_FLOW_HOME=/app/backend/.deer-flow -e DEER_FLOW_HOST_BASE_DIR="$root/home" \
   -e DEER_FLOW_CONFIG_PATH=/app/backend/gis-config.yaml -e DEER_FLOW_SANDBOX_HOST=host.docker.internal \
-  -e DEER_FLOW_SANDBOX_CPUS=4 -e DEER_FLOW_SANDBOX_MEMORY=8g -e GIS_SANDBOX_IMAGE="${GIS_SANDBOX_IMAGE:-omnifusion/gis-aio-sandbox:1.1.0}" \
+  -e DEER_FLOW_SANDBOX_CPUS="$sandbox_cpus" -e DEER_FLOW_SANDBOX_MEMORY="$sandbox_memory" -e GIS_SANDBOX_IMAGE="${GIS_SANDBOX_IMAGE:-omnifusion/gis-aio-sandbox:1.1.0}" \
   -e GIS_CONTAINER_PREFIX="$prefix-sandbox" -e GIS_ENABLED=true -e GIS_RUNNER_TOKEN="$GIS_TEST_TOKEN" \
   -e OMNI_CORE_CALLBACK_URL="$GIS_TEST_CALLBACK" -v "$root/home:/app/backend/.deer-flow" \
-  -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/deploy/deerflow/gis-config.yaml:/app/backend/gis-config.yaml:ro" \
+  -v /var/run/docker.sock:/var/run/docker.sock -v "$runner_config:/app/backend/gis-config.yaml:ro" \
   "${GIS_RUNNER_IMAGE:-omnifusion/gis-runner:local}"
 export GIS_TEST_RUNNER="http://127.0.0.1:$(port runner 8090)"
 export GIS_TEST_JDBC_URL="jdbc:postgresql://127.0.0.1:$(port db 5432)/postgres"

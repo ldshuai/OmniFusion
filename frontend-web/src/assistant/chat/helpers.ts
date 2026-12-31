@@ -1,3 +1,5 @@
+import { fileDetail } from './panelData'
+export { completedSteps } from './panelData'
 import { aiV2State as s } from '../../stores/aiV2Store'
 import { message } from 'ant-design-vue'
 export const domains: Record<string, string> = {
@@ -33,7 +35,7 @@ export function clean(v: any) {
     .replace(/https?:\/\/[^\s"']+\/(?:mcp|internal)\S*/g, '[内部接口]')
 }
 export function title(t: string) {
-  const key = t.replace(/^omni_platform_/, '')
+  const key = String(t || '').replace(/^omni_platform_/, '')
   return (
     (
       {
@@ -42,6 +44,18 @@ export function title(t: string) {
         ls: '查看文件目录',
         artifact: '会话产物',
         etl_list_operators: '查询离线 ETL 算子目录',
+        etl_create_pipeline: '创建 ETL 流程',
+        etl_run_pipeline: '运行 ETL 流程',
+        quality_create_plan: '创建质量方案',
+        quality_run_plan: '执行质量检查',
+        quality_export_errors: '导出质量错误清单',
+        form_export_excel: '导出 Excel 模板',
+        form_export_html: '导出离线填报模板',
+        sql_publish_outputs: '发布 SQL 分析成果',
+        sandbox_publish_outputs: '发布 GIS 成果',
+        realtime_create: '创建实时流程',
+        spider_create: '创建采集流程',
+        datasource_create: '创建数据源',
       } as any
     )[key] ||
     s.tools.find((x) => x.name === key)?.description.split(/[。；]/)[0] ||
@@ -62,7 +76,7 @@ export function steps(turn: any) {
     if (!event.data) continue
     if (event.kind === 'artifact') {
       const a = event.data
-      list.push({ tool: 'artifact', status: 'ok', ...(a.resourceRef ? { file: a } : { data: a }) })
+      list.push({ tool: 'artifact', status: 'ok', ...fileDetail(a) })
       continue
     }
     const d = event.data,
@@ -71,12 +85,17 @@ export function steps(turn: any) {
     if (event.kind === 'tool.result') {
       const step = list.find((x) => x.tool === tool && x.status === 'running') || { tool }
       if (!list.includes(step)) list.push(step)
-      Object.assign(step, { status: d.status || 'ok', data: d.data, operationId: d.operationId })
+      Object.assign(step, {
+        status: d.receipt?.state || d.status || 'ok',
+        data: d.data,
+        operationId: d.operationId || d.receipt?.id || d.receipt?.operationId,
+        receipt: d.receipt,
+      })
     }
   }
   for (const op of turn?.operations || []) {
     const step = list.find((x) => x.operationId === op.id)
-    if (step) step.receipt = op
+    if (step) Object.assign(step, { receipt: op, status: op.state || step.status })
     else
       list.push({
         tool: op.tool,

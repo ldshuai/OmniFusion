@@ -15,6 +15,7 @@ import java.util.*;
 public class ResultProjector {
 
     private static final int MAX_LIST_ITEMS = 100;
+    private static final int MAX_TABLE_CATALOG_ITEMS = 500;
     private static final int MAX_SQL_ROWS = 1000;
     private static final int MAX_STRING_LEN = 2000;
     private static final int MAX_INLINE_BASE64_LEN = 90000;
@@ -24,7 +25,8 @@ public class ResultProjector {
     private static final Set<String> PRESERVE_EMPTY_KEYS = Set.of(
             "items", "logs", "tables", "nodes", "edges", "columns", "categories",
             "errors", "error", "data", "result", "sourcePort", "targetPort",
-            "rows", "redactedColumns", "notices"
+            "rows", "redactedColumns", "notices", "indexes", "matchedMetrics",
+            "logicalRelations", "semanticMetrics"
     );
     private static final Set<String> SENSITIVE_KEYS = Set.of(
             "password", "passwd", "pwd", "secret", "appsecret", "token",
@@ -115,6 +117,8 @@ public class ResultProjector {
                     out.put(k, txt.length() > MAX_PREVIEW_TEXT_LEN ? txt.substring(0, MAX_PREVIEW_TEXT_LEN) + "...(truncated)" : txt);
                 } else if ("rows".equals(k) && e.getValue() instanceof Collection<?> rowCol) {
                     out.put(k, sanitizeCollection(rowCol, depth + 1, MAX_SQL_ROWS));
+                } else if ("tables".equals(k) && e.getValue() instanceof Collection<?> tableCol) {
+                    out.put(k, sanitizeCollection(tableCol, depth + 1, MAX_TABLE_CATALOG_ITEMS));
                 } else {
                     Object sanitized = sanitize(e.getValue(), depth + 1);
                     if (depth >= 1 && !PRESERVE_EMPTY_KEYS.contains(k) && isIgnorableEmpty(sanitized)) {

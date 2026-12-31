@@ -66,12 +66,16 @@ class GisPostgresTest {
     MockEnvironment env;
 
     @BeforeEach void setup() throws Exception {
-        var source=new DriverManagerDataSource(System.getenv("GIS_TEST_JDBC_URL"),"postgres",System.getenv("GIS_TEST_PASSWORD"));
+        var source=new DriverManagerDataSource(System.getenv("GIS_TEST_JDBC_URL"),System.getenv().getOrDefault("GIS_TEST_USER","postgres"),System.getenv("GIS_TEST_PASSWORD"));
         jdbc=new JdbcTemplate(source);
         jdbc.execute("CREATE SCHEMA "+schema);
         source.setSchema(schema);
         tx=new TransactionTemplate(new DataSourceTransactionManager(source));
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V19__ai_conversations_runs_receipts.sql"),
+                new ClassPathResource("db/migration/V20__ai_plans_and_steps.sql"),
+                new ClassPathResource("db/migration/V23__ai_run_bindings.sql"),
+                new ClassPathResource("db/migration/V31__sql_result_snapshots.sql"),
+                new ClassPathResource("db/migration/V33__ai_execution_control.sql"),
                 new ClassPathResource("db/migration/V27__gis_sandbox_jobs.sql")).execute(source);
         jdbc.execute(new ClassPathResource("db/migration/V28__gis_publication_and_events.sql").getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
         jdbc.execute(new ClassPathResource("db/migration/V29__gis_datasource_refs.sql").getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
@@ -203,6 +207,8 @@ class GisPostgresTest {
         assertEquals("succeeded",jobs.status(ctx,id).get("execution_state"));
         jdbc.update("UPDATE ai_run SET state='done'");
         jdbc.update("INSERT INTO ai_run(id,conversation_id,client_message_id,request_digest) VALUES (?,?,'next','digest')",UUID.randomUUID(),conversation);
+        // Simulate an already selected candidate after the next run acquired the conversation.
+        tx.executeWithoutResult(ignored -> ReflectionTestUtils.invokeMethod(delivery,"resume",id));
         delivery.drain();
         assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ai_gis_resume",Integer.class));
         verifyNoInteractions(gateway);
@@ -549,12 +555,12 @@ class GisPostgresTest {
         var next=executeAsync(second,queued,ok);
         awaitState(queued,"queued");
         assertTrue(jdbc.queryForObject("SELECT download_expires_at<now() FROM ai_gis_job WHERE job_id=?",Boolean.class,queued));
-        var done=running.get(30,TimeUnit.SECONDS);
+        var done=running.get(75,TimeUnit.SECONDS);
         assertEquals("inline",done.get("delivery_state"));
         assertEquals("succeeded",done.get("execution_state"));
         var publish=Map.<String,Object>of("jobId",first.toString(),"paths",List.of("sites.gpkg","report.json"));
         assertEquals(call(ctx,"sandbox_publish_outputs",publish),call(ctx,"sandbox_publish_outputs",publish));
-        assertEquals("succeeded",next.get(30,TimeUnit.SECONDS).get("execution_state"));
+        assertEquals("succeeded",next.get(75,TimeUnit.SECONDS).get("execution_state"));
         assertTrue(jdbc.queryForObject("SELECT download_expires_at>now() FROM ai_gis_job WHERE job_id=?",Boolean.class,queued));
         assertEquals(2,jdbc.queryForObject("SELECT count(*) FROM ai_gis_publication",Integer.class));
         assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM ai_gis_resume",Integer.class));
@@ -568,6 +574,12 @@ class GisPostgresTest {
         assertEquals(1,jdbc.queryForObject("SELECT count(*) FROM ai_message WHERE role='assistant' AND jsonb_array_length(artifacts)=2",Integer.class));
         assertEquals("delivered",jobs.status(ctx,first).get("delivery_state"));
         var failure=jobs.execute(sibling,Map.of("jobId",competing,"script","echo secret_fixture >&2; exit 17"));
+        // A busy Runner can finish after the inline wait budget. Observe the
+        // original job instead of treating a pending delivery as its final state.
+        if (Set.of("queued","running").contains(failure.get("execution_state"))) {
+            awaitState(competing,"failed");
+            failure=jobs.status(sibling,competing);
+        }
         assertEquals("failed",failure.get("execution_state"));
         assertEquals("GIS_EXECUTION_FAILED",failure.get("error"));
         assertFalse(failure.toString().contains("secret_fixture"));
@@ -653,10 +665,14 @@ class GisPostgresTest {
                         ++index,file.getFileName().toString(),bucket,key,Files.size(file));
             }
         }
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V20__ai_plans_and_steps.sql"),
-                new ClassPathResource("db/migration/V23__ai_run_bindings.sql")).execute(jdbc.getDataSource());
         staging=new SandboxStagingService(jdbc,access,new GisStorage(minio,env),json,env,new GisDataSources(jdbc,env,crypto));
-        jobs=new GisJobs(jdbc,tx,json,access,staging,new GisRunnerClient(env),scenario == Scenario.POSTGIS ? 90 : scenario == Scenario.QUEUE ? 20 : 0);
+        // Single-replica tests include sandbox eviction and cold starts in the inline window.
+        int waitSeconds = switch (scenario) {
+            case POSTGIS -> 90;
+            case QUEUE -> Boolean.parseBoolean(System.getenv("GIS_TEST_LOW_MEMORY")) ? 60 : 20;
+            default -> 0;
+        };
+        jobs=new GisJobs(jdbc,tx,json,access,staging,new GisRunnerClient(env),waitSeconds);
         delivery=new GisDelivery(jdbc,tx,jobs,access,conversations);
         var artifacts=new GisArtifacts(jdbc,tx,minio,json,env,access);
         var feed=new GisJobFeed(jdbc,json,access);

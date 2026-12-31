@@ -18,12 +18,14 @@ export interface ConversationItem {
 }
 
 export interface MessageItem {
+  pending?: boolean
   id: string
   ordinal: number
   role: 'user' | 'assistant' | string
   body: string
   turn?: any
   artifacts?: any[]
+  sqlResults?: any[]
   createdAt?: string
 }
 
@@ -37,17 +39,37 @@ export interface ToolActivity {
   data?: any
 }
 
+export interface StopControl {
+  supported: boolean
+  allowed: boolean
+  reason?: string | null
+  requestId?: string | null
+  stopState?: string | null
+}
+
 export interface PlanStep {
+  executionId?: string | null
+  stopControl?: StopControl
   id: string
   stepKey: string
   dependsOn: string[]
   intent: Record<string, any>
   state: string
   instanceRef?: string
+  operationId?: string | null
+  operationState?: string | null
+  resultSummary?: Record<string, any>
   lastError?: Record<string, any>
 }
 
 export interface PlanDetail {
+  control?: {
+    canCancel: boolean
+    blockedReason?: string | null
+    boundRun: { runId: string; conversationId: string; title: string } | null
+  }
+  canContinue?: boolean
+  continueBlockedReason?: string | null
   id: string
   conversationId: string
   goal: string
@@ -116,9 +138,11 @@ export async function moveConversationToProject(
 export async function getMessages(conversationId: string, before?: number, limit = 100): Promise<{
   items: MessageItem[]
   jobs?: GisJob[]
+  inboxRevision?: number
   jobCursor?: number
   lastSeq: number
-  activeRun: { runId: string; state: string; lastSeq: number } | null
+  plan?: PlanDetail | null
+  activeRun: { runId: string; state: string; lastSeq: number; planId?: string | null; partialBody?: string } | null
 }> {
   return (await http.get(`/ai/v2/conversations/${conversationId}/messages`, { params: { before, limit } })) as any
 }
@@ -201,8 +225,8 @@ export async function startRun(conversationId: string, payload: {
   return (await http.post(`/ai/v2/conversations/${conversationId}/runs`, payload)) as any
 }
 
-export async function cancelRun(runId: string): Promise<void> {
-  await http.post(`/ai/v2/runs/${runId}/cancel`)
+export async function cancelRun(runId: string): Promise<{runId: string; state: string}> {
+  return http.post<any, {runId: string; state: string}>(`/ai/v2/runs/${runId}/cancel`)
 }
 
 export async function getPlan(planId: string): Promise<PlanDetail> {
@@ -214,14 +238,14 @@ export async function continuePlan(planId: string, payload: {
   revision: number
   page?: Record<string, unknown>
   text?: string
-}): Promise<any> {
-  return (await http.post(`/ai/v2/plans/${planId}/continue`, payload)) as any
+}): Promise<{ runId: string; eventsUrl: string }> {
+  return http.post<any, { runId: string; eventsUrl: string }>(`/ai/v2/plans/${planId}/continue`, payload)
 }
 
 export async function uploadAttachmentFile(
   file: File,
   conversationId?: string, progress?: (pct:number)=>void
-): Promise<{ fileRef: string; resourceRef: string; status: string }> {
+): Promise<{ fileRef: string; resourceRef: string; status: string; name?: string }> {
   const form = new FormData()
   form.append('file', file)
   if (conversationId) form.append('conversationId', conversationId)
@@ -248,7 +272,7 @@ export async function registerAttachment(payload: {
   resourceRef: string
   mime?: string
   sizeBytes?: number
-}): Promise<{ fileRef: string; resourceRef: string; status: string }> {
+}): Promise<{ fileRef: string; resourceRef: string; status: string; name?: string }> {
   return (await http.post('/ai/v2/files', payload)) as any
 }
 
@@ -337,8 +361,12 @@ export async function fetchGisArtifact(conversation: string, artifact: GisArtifa
   const expectedMime = artifact.mimeType?.split(';')[0]?.trim()
   const disposition = response.headers.get('Content-Disposition') || ''
   if (!response.ok || actualMime !== expectedMime ||
-      (!disposition.startsWith('attachment') && !disposition.startsWith('inline'))) throw new Error('成果暂不可用')
+      (!disposition.startsWith('attachment') && !disposition.startsWith('inline'))) throw Object.assign(new Error('成果暂不可用'), { status: response.status })
   const blob = await response.blob()
   if (blob.size !== artifact.sizeBytes) throw new Error('下载不完整')
   return blob
+}
+
+export async function getSqlSnapshot(snapshotId: string) {
+  return http.get(`/ai/v2/sql-snapshots/${encodeURIComponent(snapshotId)}`)
 }
