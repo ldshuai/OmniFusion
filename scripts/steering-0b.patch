@@ -1,0 +1,93 @@
+--- a/app/gateway/services.py
++++ b/app/gateway/services.py
+@@ -2804,6 +2804,14 @@
+         # so import-lock waiters cannot starve unrelated default-executor work.
+         # Keep this before admission so import failures cannot create a run.
+         agent_factory = agent_factory_override
++        # A trusted host route may bind a narrower graph and input controller.
++        # No JSON/metadata option, session capability or coordinator grant.
++        profile = getattr(request.state, "restricted_run_profile", None)
++        if profile is not None:
++            if not is_internal_caller or agent_factory is not None or run_ctx.agent_runs is not None:
++                raise HTTPException(403, "Incompatible restricted profile")
++            run_ctx = replace(run_ctx, restricted_profile=profile)
++            agent_factory = profile.agent_factory
+         if agent_factory is None:
+             agent_factory = await run_assembly(resolve_agent_factory, body.assistant_id)
+         admitted_origin = evidence_origin or ("unknown" if is_internal_caller else "interactive")
+--- a/packages/harness/deerflow/runtime/runs/worker.py
++++ b/packages/harness/deerflow/runtime/runs/worker.py
+@@ -835,6 +835,7 @@
+     scheduled_task_runtime: Mapping[str, Any] | None = field(default=None)
+     # Host-only preflight under durable run ownership; failures reject execution.
+     verify_artifacts: Any | None = field(default=None)
++    restricted_profile: Any | None = field(default=None)
+ 
+ 
+ def _install_runtime_context(config: dict, runtime_context: dict[str, Any]) -> None:
+@@ -1584,7 +1585,10 @@
+         # runtime-internal channel; user code must not depend on the key name.
+         if journal is not None:
+             runtime_ctx["__run_journal"] = journal
+-        if ctx.agent_runs is not None and run_manager.input_store is not None and not runtime_ctx.get("non_interactive"):
++        profile = ctx.restricted_profile
++        if profile is not None and (runtime_ctx.get("non_interactive") or run_manager.input_store is None or checkpointer is None):
++            raise PermissionError("Restricted input controller unavailable")
++        if (profile is not None or ctx.agent_runs is not None) and run_manager.input_store is not None and not runtime_ctx.get("non_interactive"):
+             from .input_control import RunInputControl
+             from .inputs import INPUT_CONTEXT_KEY, RunInputs
+ 
+@@ -1596,8 +1600,11 @@
+                 if journal is not None and not record.ownership_lost:
+                     journal.record_steered_response(message)
+ 
++            inputs = RunInputs(run_manager.input_store, run_id, record.user_id, run_manager.worker_id)
++            if profile is not None:
++                inputs = profile.bind_inputs(inputs, thread_id, thread_incarnation, checkpointer)
+             input_control = RunInputControl(
+-                RunInputs(run_manager.input_store, run_id, record.user_id, run_manager.worker_id),
++                inputs,
+                 agent_runs=ctx.agent_runs,
+                 thread_id=thread_id,
+                 checkpointer=checkpointer,
+--- a/packages/harness/deerflow/runtime/runs/inputs.py
++++ b/packages/harness/deerflow/runtime/runs/inputs.py
+@@ -47,7 +47,12 @@
+     async def _change(self, change, *, owned=False):
+         if owned and self.worker_id is None:
+             raise InputConflict("Run input application requires its owning worker")
+-        return await self.store.mutate_run_inputs(self.run_id, change, user_id=self.user_id, owner_worker_id=self.worker_id if owned else None)
++        def native_change(state, row):
++            if state.get("restricted"):
++                raise InputConflict("Restricted input route required")
++            change(state, row)
++
++        return await self.store.mutate_run_inputs(self.run_id, native_change, user_id=self.user_id, owner_worker_id=self.worker_id if owned else None)
+ 
+     async def submit(
+         self,
+--- a/app/gateway/run_inputs.py
++++ b/app/gateway/run_inputs.py
+@@ -225,6 +225,8 @@
+     rows = await store.list_input_runs(thread_id, user_id=user_id)
+     items = []
+     for row in reversed(rows):
++        if (row.get("run_inputs") or {}).get("restricted"):
++            continue
+         inputs = RunInputs(store, row["run_id"], user_id)
+         for entry in (row.get("run_inputs") or {}).get("items", []):
+             entry = await _recover_unpublished_input(inputs, thread_id, entry)
+@@ -242,7 +244,12 @@
+     # returns 32 unresolved rows and no receipts for submission reconciliation;
+     # that trade-off follows the priority the issue asks for.
+     keep = sorted(range(len(items)), key=lambda i: (items[i]["status"] in ("applied", "cancelled"), -i))[:32]
+-    return {"items": [items[i] for i in sorted(keep)], "active_run_id": await store.active_input_run(thread_id, user_id=user_id)}
++    active = await store.active_input_run(thread_id, user_id=user_id)
++    if active:
++        current = await store.get(active, user_id=user_id)
++        if not current or (current.get("run_inputs") or {}).get("restricted"):
++            active = None
++    return {"items": [items[i] for i in sorted(keep)], "active_run_id": active}
+ 
+ 
+ class QueuedInputPaused(InputConflict):
