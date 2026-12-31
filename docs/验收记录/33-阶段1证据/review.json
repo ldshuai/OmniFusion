@@ -1,0 +1,145 @@
+{
+  "cancellation_fixture": [
+    "fixture e1c999af-5020-496a-ac9e-c5e1c767393f 34d7d74d-acb0-4058-ad16-09322105894e acc167c3-c211-4113-aaac-84272dc64ae8",
+    "pending CONTROL_PENDING 2",
+    "failed OUTCOME_UNKNOWN 2",
+    "PASS acknowledged withdraw=aborted keep=queued; clear OK"
+  ],
+  "jar_sha256": "a9593fda9efacf4832965a748849279830a2971a37320d99877e16e8f5283b0f",
+  "frontend_index_sha256": "ecb128a5be68f292c8dad50db6d76fa0ca8006c554502068a3004cdfdf2ca376",
+  "database": "fu33-db/upgradecheck",
+  "runs": {
+    "final-live": [
+      {
+        "seq": 1,
+        "created_at": "2026-12-31T04:37:10.620937+00:00",
+        "id": "6f65af7a-d6e3-4b28-a569-fa96ac08468a",
+        "upstream_run_id": "12376605-8983-4c29-88b5-dc3f2e142979",
+        "target_run_id": null,
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "started",
+        "answer_linked": true,
+        "terminal_events": 1
+      },
+      {
+        "seq": 2,
+        "created_at": "2026-12-31T04:37:14.465262+00:00",
+        "id": "8f0d32cf-04fd-4d81-81e6-0c0260b43dea",
+        "upstream_run_id": "efc2aa64-24ce-418b-b4b1-bc45f1c964de",
+        "target_run_id": "6f65af7a-d6e3-4b28-a569-fa96ac08468a",
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "queued",
+        "answer_linked": true,
+        "terminal_events": 1
+      },
+      {
+        "seq": 3,
+        "created_at": "2026-12-31T04:37:15.824999+00:00",
+        "id": "ede7d198-cb48-4bc1-aa79-24df88138f05",
+        "upstream_run_id": "895d4ea3-3f5f-4bbb-b17a-2bd21f908832",
+        "target_run_id": "8f0d32cf-04fd-4d81-81e6-0c0260b43dea",
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "started",
+        "answer_linked": true,
+        "terminal_events": 1
+      }
+    ],
+    "final-clarification": [
+      {
+        "seq": 1,
+        "created_at": "2026-12-31T04:37:18.676135+00:00",
+        "id": "8676ce35-8694-4ad2-88e9-fe488328055e",
+        "upstream_run_id": "f6d31946-763e-4ad0-beb7-95d158d7f868",
+        "target_run_id": null,
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "started",
+        "answer_linked": true,
+        "terminal_events": 1
+      },
+      {
+        "seq": 2,
+        "created_at": "2026-12-31T04:37:38.621843+00:00",
+        "id": "82656699-365f-4908-baeb-91c679148302",
+        "upstream_run_id": "e40f833f-7616-4339-a6e9-8685224db3ad",
+        "target_run_id": "8676ce35-8694-4ad2-88e9-fe488328055e",
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "queued",
+        "answer_linked": true,
+        "terminal_events": 1
+      },
+      {
+        "seq": 3,
+        "created_at": "2026-12-31T04:37:21.810744+00:00",
+        "id": "f2bb1b50-ed4e-4aae-b879-4e0dbbc7aff1",
+        "upstream_run_id": "fe6706e7-18c5-4954-b17c-b8dbd60e330b",
+        "target_run_id": "8676ce35-8694-4ad2-88e9-fe488328055e",
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "started",
+        "answer_linked": true,
+        "terminal_events": 1
+      },
+      {
+        "seq": 4,
+        "created_at": "2026-12-31T04:37:36.893293+00:00",
+        "id": "03d2212b-309c-4ec9-bd38-bdaddfc2a841",
+        "upstream_run_id": "f9f98135-3a90-4dff-bf28-26a0d13f4bae",
+        "target_run_id": "f2bb1b50-ed4e-4aae-b879-4e0dbbc7aff1",
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "started",
+        "answer_linked": true,
+        "terminal_events": 1
+      }
+    ],
+    "chrome-live": [
+      {
+        "seq": 1,
+        "created_at": "2026-12-31T04:40:54.097158+00:00",
+        "id": "2a840de4-8b45-4899-805e-f38145b9de65",
+        "upstream_run_id": "a4b48e2b-d141-469d-b903-4d1931195a38",
+        "target_run_id": null,
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "started",
+        "answer_linked": true,
+        "terminal_events": 1
+      },
+      {
+        "seq": 2,
+        "created_at": "2026-12-31T04:40:58.954673+00:00",
+        "id": "b4349457-4026-469e-9c71-88a1681de652",
+        "upstream_run_id": "f4ee32aa-8f29-4cbb-ac64-ab0a8e331124",
+        "target_run_id": "2a840de4-8b45-4899-805e-f38145b9de65",
+        "dispatch": "settled",
+        "interaction_state": "clear",
+        "state": "done",
+        "status": "done",
+        "admission": "queued",
+        "answer_linked": true,
+        "terminal_events": 1
+      }
+    ]
+  }
+}

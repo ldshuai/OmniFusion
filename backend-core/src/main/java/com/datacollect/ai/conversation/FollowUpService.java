@@ -155,6 +155,8 @@ public class FollowUpService {
         checkHard(id);
         if(system)return;
         if(gis(id))throw conflict("DISPATCH_PENDING","请等待 GIS 交付");
+        var pending=queue(id);
+        if(!pending.isEmpty())refresh(id,pending);
         if(!queue(id).isEmpty() && (!"held".equals(schedule(id).get("state"))
                 || Boolean.TRUE.equals(schedule(id).get("valid_grant"))))
             throw conflict("DISPATCH_PENDING","会话有排队任务，请勿插队");
@@ -250,12 +252,17 @@ public class FollowUpService {
             UUID run=(UUID)row.get("dispatched_run_id");
             out.put("runId",run);
             out.put("eventsUrl","/api/ai/v2/runs/"+run+"/events");
-            var dispatchRow=one("SELECT state FROM ai_run_dispatch WHERE run_id=?",run);
-            if(dispatchRow!=null)out.put("resolution","verifying".equals(dispatchRow.get("state"))?"unknown":"known");
+            var dispatchRow=one("SELECT state,interaction_state FROM ai_run_dispatch WHERE run_id=?",run);
+            boolean unknown=dispatchRow==null || "verifying".equals(dispatchRow.get("state")) ||
+                    ("settled".equals(dispatchRow.get("state")) && "unknown".equals(dispatchRow.get("interaction_state")));
+            out.put("resolution",unknown?"unknown":"known");
+            out.put("allowedActions",List.of("viewRun"));
         }else if("queued".equals(row.get("status"))){
             var s=schedule(id);
             out.put("state",s.get("state"));
             out.put("reasonCode",s.get("reason"));
+            out.put("resolution","OUTCOME_UNKNOWN".equals(s.get("reason"))?"unknown":"known");
+            out.put("allowedActions","queued".equals(row.get("status")) ? List.of("viewInbox","withdraw") : List.of());
         }
         return out;
     }
@@ -265,6 +272,7 @@ public class FollowUpService {
         var conv=lock(owner,id);
         String key=text(body.get("clientMessageId"));
         if(key.startsWith("gis-completed:")||key.startsWith("plan-cont-")||key.length()>256)throw invalid();
+        if(body.containsKey("whenBusy")!=body.containsKey("whenIdle"))throw invalid();
         var canonical=new LinkedHashMap<>(body);
         canonical.put("clientMessageId",key);
         canonical.put("text",text(body.get("text")));
@@ -288,7 +296,6 @@ public class FollowUpService {
             if(!hash.equals(prior.get("original_digest")))throw conflict("KEY_CONFLICT","同一提交标识的内容已变化");
             return receipt(prior,true);
         }
-        if(body.containsKey("whenBusy")!=body.containsKey("whenIdle"))throw invalid();
         boolean append=Boolean.TRUE.equals(body.get("appendToQueue"));
         boolean follow="followUp".equals(body.get("whenBusy"));
         String idle=text(body.getOrDefault("whenIdle","start"));
@@ -412,7 +419,8 @@ public class FollowUpService {
         if(!pending.isEmpty()){
             Object batch=pending.get(0).get("batch_id");
             d=gate.evaluate(id,sources(id,batch));
-            if(d.cancelled()){
+            String hard=hardBlock(id);
+            if(d.cancelled() && hard==null){
                 int n=db.update("""
                     UPDATE ai_conversation_inbox SET status='unanswered',reason='aborted',revision=revision+1,
                       settled_at=now(),updated_at=now() WHERE conversation_id=? AND batch_id=?
@@ -420,7 +428,6 @@ public class FollowUpService {
                     """,id,batch);
                 if(n>0){changed(id);return refresh(id,queue(id));}
             }
-            String hard=hardBlock(id);
             if(hard==null && gis(id))hard="GIS_PENDING";
             if(hard==null && !consuming(number(pending.get(0).get("owner_id"))))hard="SCHEDULING_DISABLED";
             if(hard!=null)d=new FollowUpGate.Decision("OUTCOME_UNKNOWN".equals(hard)?"held":"waiting",hard,List.of(hard),false,false);
@@ -490,6 +497,8 @@ public class FollowUpService {
                 item.put("text","权限或会话归属已变化，可撤回此待办");
                 item.put("redacted",true);
             }
+            item.put("allowedActions",!item.containsKey("redacted") && accepting(owner)
+                    ? List.of("edit","withdraw") : List.of("withdraw"));
             item.put("status",r.get("status"));
             item.put("targetRunId",r.get("target_run_id"));
             item.put("onAbort",r.get("on_abort"));

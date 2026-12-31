@@ -93,12 +93,14 @@ class FollowUpGateTest {
             VALUES (1,?,'run_stop','abc','abc',?,'{"upstreamState":"pending"}')
             """,UUID.randomUUID(),run);
         assertFalse(result().canDrain());
-        assertTrue(result().cancelled());
+        assertFalse(result().cancelled());
+        assertEquals("CONTROL_PENDING",result().reasonCode());
         jdbc.update("UPDATE ai_control_request SET result='{\"upstreamState\":\"failed\"}'");
         assertEquals("OUTCOME_UNKNOWN",result().reasonCode());
         assertFalse(result().canDrain());
         jdbc.update("UPDATE ai_control_request SET result='{\"upstreamState\":\"acknowledged\"}'");
         assertEquals("PREDECESSOR_CANCELLED",result().reasonCode());
+        assertTrue(result().cancelled());
         assertTrue(result().canDrain());
     }
 
@@ -349,6 +351,13 @@ class FollowUpGateTest {
         withdraw.put("onAbort","withdraw");
         service.submit(1,cid,withdraw,List.of("read"));
         jdbc.update("UPDATE ai_run SET state='cancelled'");
+        jdbc.update("""
+            INSERT INTO ai_control_request(owner_id,request_id,action,target,input_digest,run_id,result)
+            VALUES (1,?,'run_stop','abc','abc',?,'{"upstreamState":"pending"}')
+            """,UUID.randomUUID(),run);
+        service.submit(1,cid,follow("pending"),List.of("read"));
+        assertEquals("queued",service.lookup(1,cid,"withdraw").get("status"));
+        jdbc.update("UPDATE ai_control_request SET result='{\"upstreamState\":\"acknowledged\"}'");
         service.submit(1,cid,follow("wake"),List.of("read"));
         assertEquals("unanswered",service.lookup(1,cid,"withdraw").get("status"));
         assertEquals("queued",service.lookup(1,cid,"keep").get("status"));
@@ -391,5 +400,21 @@ class FollowUpGateTest {
             assertEquals(400,assertThrows(FollowUpService.Problem.class,()->service.submit(1,cid,request,List.of("read"))).getCode());
         }
         assertEquals(0,jdbc.queryForObject("SELECT count(*) FROM ai_conversation_inbox",Integer.class));
+    }
+
+    @Test void successfulUpstreamBeforeLateStopIsNotACancelAcknowledgement() {
+        var service=inbox();
+        jdbc.update("UPDATE ai_run SET state='cancelled'");
+        jdbc.update("""
+            INSERT INTO ai_control_request(owner_id,request_id,action,target,input_digest,run_id,result)
+            VALUES (1,?,'run_stop','abc','abc',?,'{"upstreamState":"failed","upstreamTerminal":"success"}')
+            """,UUID.randomUUID(),run);
+        assertFalse(result().cancelled());
+        assertEquals("held",result().state());
+        assertTrue(result().canDrain());
+        var request=new java.util.HashMap<>(follow("late"));
+        request.put("onAbort","withdraw");
+        assertEquals("queued",service.submit(1,cid,request,List.of("read")).get("status"));
+        assertEquals("RUN_FAILED",service.inbox(1,cid).get("reasonCode"));
     }
 }

@@ -250,6 +250,18 @@ public class RunDispatchService {
                     UPDATE ai_inbox_schedule SET wake_at=now(),inbox_revision=inbox_revision+1 WHERE conversation_id=?
                     """,payload.conversation);
                 settle(lease,evidence.interaction());
+                // The original POST can finish before its delayed ID reaches a local stop.
+                // The verified terminal result closes notification retries, not the business task.
+                if (Set.of("success","error","timeout").contains(evidence.status())) {
+                    jdbc.update("""
+                            UPDATE ai_control_request q SET updated_at=now(),
+                                result=result || jsonb_build_object('upstreamState','failed','upstreamTerminal',?::text)
+                            FROM ai_run r
+                            WHERE q.run_id=r.id AND r.id=? AND r.state='cancelled' AND r.upstream_run_id=?
+                              AND q.result->>'upstreamState' IN ('pending','failed')
+                              AND NOT jsonb_exists(q.result,'upstreamTerminal')
+                            """,evidence.status(),lease.run,evidence.upstreamId());
+                }
             });
         }
     }

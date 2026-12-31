@@ -86,7 +86,11 @@ public class FollowUpGate {
         FROM source s WHERE NOT EXISTS(SELECT 1 FROM runs r,input i WHERE r.id=s.id AND r.conversation_id=i.cid)
         UNION ALL
         SELECT 'run',r.id::text,
-               CASE WHEN r.direct AND r.state='done' AND NOT EXISTS(
+               CASE WHEN r.state='cancelled' AND EXISTS(
+                   SELECT FROM ai_control_request q WHERE q.run_id=r.id AND q.result->>'upstreamState'='failed'
+                     AND q.result->>'upstreamTerminal' IN ('success','error','timeout'))
+                 THEN 'failed'
+                 WHEN r.direct AND r.state='done' AND NOT EXISTS(
                    SELECT 1 FROM ai_message m WHERE m.id=r.answer_message_id AND m.conversation_id=r.conversation_id
                      AND m.role='assistant' AND (m.body ~ '[^[:space:]]' OR m.artifacts<>'[]'::jsonb))
                  THEN 'no_answer' ELSE r.state END,r.latest AND r.direct,r.direct
@@ -152,11 +156,15 @@ public class FollowUpGate {
         UNION ALL
         SELECT 'control',q.request_id::text,
                CASE WHEN q.result->>'upstreamState'='failed' OR q.result->>'stopState'='unknown'
-                    THEN 'unknown' ELSE 'pending' END,false,true
+                    THEN 'unknown' ELSE 'pending' END,
+               EXISTS(SELECT FROM source s WHERE s.latest AND (s.id=q.run_id OR s.plan_id=q.plan_id))
+                 OR EXISTS(SELECT FROM ops o WHERE o.latest AND o.id=q.operation_id),true
         FROM ai_control_request q,input i
         WHERE (q.conversation_id=i.cid OR q.run_id IN (SELECT id FROM runs) OR q.plan_id IN (SELECT id FROM plans)
                OR q.operation_id IN (SELECT id FROM ops))
-          AND (q.result->>'upstreamState' IN ('pending','failed') OR q.result->>'stopState' IN ('requested','unknown'))
+          AND (q.result->>'upstreamState'='pending' OR q.result->>'stopState' IN ('requested','unknown')
+               OR (q.result->>'upstreamState'='failed' AND coalesce(q.result->>'upstreamTerminal','')
+                   NOT IN ('success','error','timeout')))
         UNION ALL
         SELECT 'gis',j.job_id::text,j.execution_state,false,true
         FROM ai_gis_job j WHERE j.execution_state<>'staged' AND EXISTS(
@@ -178,11 +186,13 @@ public class FollowUpGate {
 
     private static final class Assessment {
         private final Set<String> blockers = new TreeSet<>();
-        private boolean unknown, waiting, failed, cancelled;
+        private boolean unknown, waiting, failed, cancelled, cancellationUnconfirmed;
         private String failureReason, waitReason;
 
         void add(String kind, String key, String state, boolean latest, boolean related) {
             if (SUCCESS.contains(state)) return;
+            // A local stop is recorded before the asynchronous cancellation acknowledgement.
+            if (latest && "control".equals(kind)) cancellationUnconfirmed = true;
             boolean inFlight = WAIT.contains(state);
             if (!related && !inFlight) return;
             // Opaque, deterministic confirmation keys. A change of object or outcome invalidates the grant.
@@ -216,6 +226,10 @@ public class FollowUpGate {
         Decision decision() {
             String state = unknown || failed ? "held" : waiting ? "waiting" : "ready";
             String reason = unknown ? "OUTCOME_UNKNOWN" : failed ? failureReason : waitReason;
+            if (cancelled && cancellationUnconfirmed) {
+                return new Decision(unknown ? "held" : "waiting", unknown ? "OUTCOME_UNKNOWN" : "CONTROL_PENDING",
+                        List.copyOf(blockers), false, false);
+            }
             return new Decision(state, reason, List.copyOf(blockers), failed && !unknown && !waiting, cancelled);
         }
     }

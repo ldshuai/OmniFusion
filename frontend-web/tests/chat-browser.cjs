@@ -86,14 +86,28 @@ const assert = require('node:assert/strict')
     await click('.chips span>button:last-child')
     console.log('PASS CSV preview and download (fixture)')
     if (await page.locator('.historyrow:not([class*="proj-"])').count()) {
+      // A new conversation can be empty after a rejected or cancelled first submission.
+      // Select an actual answered conversation before asserting the prose survives reload.
+      const history = await (await page.request.get(url + '/api/ai/v2/conversations')).json()
+      let answered
+      for (const row of history.data.items.filter(c => !c.projectId && !c.archived)) {
+        const button = page.getByRole('button', { name: row.title, exact: true })
+        if (await button.count() !== 1) continue
+        const messages = await (await page.request.get(url + '/api/ai/v2/conversations/' + row.id + '/messages')).json()
+        if (messages.data.items.some(m => m.role === 'assistant' && m.body?.trim())) {
+          answered = button
+          break
+        }
+      }
+      assert.ok(answered, 'Draft isolation needs a uniquely titled conversation with an assistant answer')
       await input.fill('独立草稿')
-      await click('.historyrow:not([class*="proj-"])>button')
+      await answered.click()
       await first('.prose').waitFor()
       await page.reload({ waitUntil: 'domcontentloaded' })
       await first('.prose').waitFor()
       await click('.start')
       await input.fill('独立草稿')
-      await click('.historyrow:not([class*="proj-"])>button')
+      await answered.click()
       await first('.prose').waitFor()
       await click('.start')
       assert.equal(await input.inputValue(), '独立草稿')
@@ -213,13 +227,25 @@ const assert = require('node:assert/strict')
     await snap('mobile-memory')
     await click('[aria-label="关闭记忆设置"]')
     await page.setViewportSize({ width: 1366, height: 850 })
-    await click('[aria-label="展开会话列表"]')
+    await first('[aria-label="收起会话列表"]').waitFor()
     await click('.start')
     await page.route('**/api/ai/v2/conversations', route => route.request().method() === 'POST'
       ? route.fulfill({ json: { code: 0, data: { id: 'draft-fixture', title: '草稿测试' } } })
       : route.continue())
-    await page.route('**/api/ai/v2/conversations/*/runs', route => route.fulfill({
-      json: { code: 0, data: { runId: 'tools-fixture' } },
+    let activeRun = null
+    await page.route('**/conversations/draft-fixture/runs', route => {
+      activeRun = { runId: 'tools-fixture', state: 'running', lastSeq: 0, partialBody: '' }
+      return route.fulfill({ status: 202, json: { code: 0, data: {
+        admission: 'started', status: 'placed', runId: activeRun.runId,
+        eventsUrl: '/api/ai/v2/runs/tools-fixture/events', reused: false,
+      } } })
+    })
+    await page.route('**/conversations/draft-fixture/messages*', route => route.fulfill({
+      json: { code: 0, data: { activeRun, inboxRevision: activeRun ? 2 : 1,
+        items: activeRun ? [{ id: 'q', ordinal: 1, role: 'user', body: '测试首次提问' }] : [] } },
+    }))
+    await page.route('**/conversations/draft-fixture/inbox*', route => route.fulfill({
+      json: { code: 0, data: { items: [], activeRunId: activeRun?.runId, inboxRevision: activeRun ? 2 : 1 } },
     }))
     await page.route('**/api/ai/v2/runs/tools-fixture/events', route => route.fulfill({
       contentType: 'text/event-stream',
